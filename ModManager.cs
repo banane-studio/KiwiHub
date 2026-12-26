@@ -1,0 +1,577 @@
+using System.IO.Compression;
+
+namespace KiwiHub;
+
+public static class ModManager
+{
+    public const string DisabledDir = ".disabled";
+    public const int MaxZipEntries = 20000;
+    public const long MaxZipTotalBytes = 2L * 1024 * 1024 * 1024;
+    public const long MaxZipEntryBytes = 512L * 1024 * 1024;
+    public const long MaxZipRatioBytes = 64L * 1024 * 1024;
+    public const long MaxZipRatio = 200;
+
+    public static bool AllowedTopLevel(string rel) => Loaders.BepInExIL2CPP.IsAllowed(rel) || Loaders.BepInExMono.IsAllowed(rel);
+
+    private static string? SafeRelative(string entryName)
+    {
+        var rel = entryName.Replace('\\', '/').TrimStart('/');
+        if (rel.Length == 0 || rel.Contains(':') || rel.StartsWith('/')) return null;
+        var parts = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Any(p => p == ".." || p == ".")) return null;
+        return string.Join('\\', parts);
+    }
+
+    private static string Full(string root, string rel) => Path.GetFullPath(Path.Combine(root, rel));
+
+    private static bool Inside(string root, string path)
+    {
+        var r = Path.GetFullPath(root).TrimEnd('\\') + '\\';
+        return Path.GetFullPath(path).StartsWith(r, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsMetadata(string rel) =>
+        !rel.Contains('\\') && (rel.Equals("manifest.json", StringComparison.OrdinalIgnoreCase)
+            || rel.Equals("icon.png", StringComparison.OrdinalIgnoreCase)
+            || rel.StartsWith("LICENSE", StringComparison.OrdinalIgnoreCase)
+            || rel.EndsWith(".md", StringComparison.OrdinalIgnoreCase));
+
+    private static void CheckArchiveLimits(ZipArchive zip)
+    {
+        if (zip.Entries.Count > MaxZipEntries)
+            throw new InvalidOperationException($"Archive trop volumineuse (plus de {MaxZipEntries} entrees).");
+        long declared = 0;
+        foreach (var e in zip.Entries)
+        {
+            if (string.IsNullOrEmpty(e.Name)) continue;
+            if (e.Length > MaxZipEntryBytes)
+                throw new InvalidOperationException("Archive refusee : fichier decompresse trop volumineux (" + e.Name + ").");
+            declared += e.Length;
+            if (declared > MaxZipTotalBytes)
+                throw new InvalidOperationException("Archive refusee : taille decompressee superieure a 2 Go.");
+            if (e.CompressedLength > 0 && e.Length > MaxZipRatioBytes && e.Length / Math.Max(1, e.CompressedLength) > MaxZipRatio)
+                throw new InvalidOperationException("Archive refusee : taux de compression anormal (zip-bomb) sur " + e.Name + ".");
+        }
+    }
+
+    private static long CopyEntryLimited(ZipArchiveEntry entry, string dest, long remainingTotal)
+    {
+        long written = 0;
+        using var input = entry.Open();
+        using var output = File.Create(dest);
+        var buffer = new byte[81920];
+        int n;
+        while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            written += n;
+            if (written > MaxZipEntryBytes)
+                throw new InvalidOperationException("Archive refusee : fichier decompresse trop volumineux (" + entry.FullName + ").");
+            if (written > remainingTotal)
+                throw new InvalidOperationException("Archive refusee : taille decompressee superieure a 2 Go.");
+            output.Write(buffer, 0, n);
+        }
+        return written;
+    }
+
+    // Dossiers racine utilises par les mods BepInEx 5 sur Thunderstore (plugins/, patchers/, ...) -> BepInEx\...
+    private static readonly string[] BepInExRootDirs = { "plugins", "patchers", "config", "monomod", "core" };
+
+    /// <summary>Convertit un chemin relatif de zip vers le chemin cible du layout (mappe plugins/ -> BepInEx\plugins pour BepInEx).</summary>
+    private static string MapEntry(LoaderLayout layout, string rel)
+    {
+        if (!layout.IsBepInEx) return rel;
+        foreach (var dir in BepInExRootDirs)
+            if (rel.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase))
+                return Path.Combine("BepInEx", rel);
+        return rel;
+    }
+
+    private static bool IsKnownTop(LoaderLayout layout, string top)
+    {
+        if (layout.AllowedTopLevel.Any(a => a.Equals(top, StringComparison.OrdinalIgnoreCase))) return true;
+        return layout.IsBepInEx && BepInExRootDirs.Any(d => d.Equals(top, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Extrait un zip vers destRoot selon le layout (liste blanche, zip-slip, limites anti zip-bomb, dossier racine unique retire).</summary>
+    public static List<string> ExtractZip(string zipPath, string destRoot, LoaderLayout? layout = null, string? flatDirName = null)
+    {
+        layout ??= Loaders.BepInExIL2CPP;
+        var files = new List<string>();
+        Directory.CreateDirectory(destRoot);
+
+        using var zip = ZipFile.OpenRead(zipPath);
+        CheckArchiveLimits(zip);
+
+        // Beaucoup de packs (BepInExPack, etc.) ont un dossier racine unique a retirer.
+        // On ne le retire que si le contenu restant contient bien un dossier/fichier reconnu par le layout
+        // (sinon un dossier de donnees comme Models/ serait perdu).
+        var relNames = zip.Entries.Select(e => e.FullName.Replace('\\', '/').TrimStart('/').Replace('/', '\\'))
+            .Where(n => n.Length > 0 && !n.EndsWith('\\')).ToList();
+        var dirTops = relNames.Where(n => n.Contains('\\')).Select(n => n.Split('\\')[0])
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        string? strip = null;
+        if (dirTops.Count == 1 && !IsKnownTop(layout, dirTops[0]))
+        {
+            var prefix = dirTops[0] + "\\";
+            bool revealsKnown = relNames.Any(n =>
+            {
+                if (!n.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+                var inner = n[prefix.Length..];
+                if (inner.Length == 0 || (!inner.Contains('\\') && IsMetadata(inner))) return false;
+                return layout.IsAllowed(MapEntry(layout, inner));
+            });
+            if (revealsKnown) strip = prefix;
+        }
+
+        // MelonLoader : un sous-dossier direct de Mods\ n'est scanne que s'il contient manifest.json.
+        // On conserve donc le manifest.json racine des mods "flat" (pas celui du pack loader, qui contient MelonLoader\).
+        bool keepManifest = layout.Id == Loaders.MelonLoader.Id && flatDirName != null
+            && !relNames.Any(n => layout.IsAllowed(MapEntry(layout, n)));
+
+        long totalActual = 0;
+        foreach (var entry in zip.Entries)
+        {
+            if (string.IsNullOrEmpty(entry.Name)) continue; // dossier
+            var name = entry.FullName.Replace('\\', '/').TrimStart('/');
+            if (strip != null && name.StartsWith(strip.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase)) name = name[strip.Length..];
+            var rel = SafeRelative(name);
+            if (rel == null)
+            {
+                AppPaths.Log("Entree zip refusee : " + entry.FullName);
+                throw new InvalidOperationException("Chemin dangereux dans l'archive : " + entry.FullName);
+            }
+            if (!rel.Contains('\\') && !(keepManifest && rel.Equals("manifest.json", StringComparison.OrdinalIgnoreCase)) && IsMetadata(rel)) continue;
+            rel = MapEntry(layout, rel);
+            if (!layout.IsAllowed(rel))
+            {
+                // Mod "flat" Thunderstore : DLL/dossiers de donnees hors structure -> dossier du mod dans le dossier plugins du layout
+                if (flatDirName != null)
+                    rel = Path.Combine(layout.FlatDir(flatDirName), rel);
+                else
+                    continue;
+            }
+
+            var dest = Full(destRoot, rel);
+            if (!Inside(destRoot, dest)) throw new InvalidOperationException("Chemin hors du dossier cible : " + rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            try
+            {
+                totalActual += CopyEntryLimited(entry, dest, MaxZipTotalBytes - totalActual);
+            }
+            catch
+            {
+                try { if (File.Exists(dest)) File.Delete(dest); } catch { }
+                throw;
+            }
+            files.Add(rel);
+        }
+        return files;
+    }
+
+    public static List<string> TopLevelZipEntries(string zipPath)
+    {
+        using var zip = ZipFile.OpenRead(zipPath);
+        CheckArchiveLimits(zip);
+        return zip.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
+    }
+
+    public static string? ResolveDependencyId(IModSource source, List<CatalogMod> catalog, string dep) =>
+        source.ResolveDependencyId(catalog, dep);
+
+    public static async Task<List<string>> InstallAsync(
+        GameConfig game,
+        string profileDir,
+        IModSource source,
+        List<CatalogMod> catalog,
+        CatalogMod package,
+        IProgress<string>? progress = null,
+        CancellationToken ct = default,
+        IProgress<double>? percent = null,
+        bool injectGameDir = true,
+        CatalogVersion? knownPackageVersion = null)
+    {
+        var plan = new List<(CatalogMod Mod, CatalogVersion Ver)>();
+        var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        async Task VisitAsync(CatalogMod mod, CatalogVersion? known)
+        {
+            if (visited.Contains(mod.Id) || !visiting.Add(mod.Id)) return;
+            var ver = known ?? mod.Latest;
+            if (ver == null)
+            {
+                var versions = await source.GetVersionsAsync(game, mod, ct);
+                ver = versions.FirstOrDefault();
+            }
+            if (ver != null)
+            {
+                foreach (var dep in ver.Dependencies)
+                {
+                    var depId = source.ResolveDependencyId(catalog, dep);
+                    if (string.IsNullOrWhiteSpace(depId)) continue;
+                    if (depId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                    var depMod = catalog.FirstOrDefault(m => m.Id.Equals(depId, StringComparison.OrdinalIgnoreCase));
+                    if (depMod == null) depMod = await source.GetModAsync(game, depId, ct);
+                    if (depMod == null) continue;
+                    await VisitAsync(depMod, null);
+                }
+            }
+            visiting.Remove(mod.Id);
+            if (ver != null && visited.Add(mod.Id)) plan.Add((mod, ver));
+        }
+
+        await VisitAsync(package, knownPackageVersion ?? package.Latest);
+
+        // Verification de compatibilite AVANT toute ecriture
+        foreach (var (mod, ver) in plan)
+        {
+            var error = source.CompatibilityError(game, mod, ver);
+            if (error != null) throw new InvalidOperationException(error);
+        }
+
+        var log = new List<string>();
+        foreach (var (mod, ver) in plan)
+        {
+            progress?.Report($"Installation de {mod.Name} {ver.Version}…");
+            percent?.Report(0);
+            await InstallOneAsync(game, profileDir, source, mod, ver, progress, ct, percent, injectGameDir);
+            log.Add($"{mod.Name} {ver.Version}");
+        }
+        return log;
+    }
+
+    public static async Task InstallOneAsync(GameConfig game, string profileDir, IModSource source, CatalogMod mod, CatalogVersion ver,
+        IProgress<string>? progress = null, CancellationToken ct = default, IProgress<double>? percent = null, bool injectGameDir = true)
+    {
+        var mods = InstalledStore.Load(profileDir);
+        var existing = mods.FirstOrDefault(m => m.Source.Equals(source.Id, StringComparison.OrdinalIgnoreCase) && m.EffectiveProjectId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase));
+        if (existing != null && existing.VersionNumber == ver.Version) { percent?.Report(1); return; }
+        if (existing != null) Uninstall(profileDir, existing);
+
+        var fileName = string.IsNullOrWhiteSpace(ver.FileName) ? $"{mod.Id}-{ver.Version}.bin" : ver.FileName;
+        var progressPct = progress == null && percent == null ? null : new Progress<double>(p =>
+        {
+            percent?.Report(p);
+            progress?.Report($"Téléchargement de {mod.Name}… {p * 100:0} %");
+        });
+        var zipPath = await source.DownloadAsync(ver, fileName, ver.FileSize, progressPct, ct);
+
+        var layout = Loaders.For(game);
+        List<string> files;
+        if (layout.IsMinecraft)
+            files = InstallMinecraftFile(zipPath, fileName, profileDir, layout);
+        else
+            files = ExtractZip(zipPath, profileDir, layout, flatDirName: mod.Name);
+
+        if (files.Count == 0)
+            throw new InvalidOperationException($"Aucun fichier installable dans {mod.Name} {ver.Version} (structure inattendue).");
+
+        mods = InstalledStore.Load(profileDir);
+        mods.Add(new InstalledMod
+        {
+            Namespace = source.Id == "thunderstore" ? mod.Author : source.Id,
+            Name = mod.Name,
+            FullName = mod.Id,
+            ProjectId = mod.Id,
+            VersionNumber = ver.Version,
+            Source = source.Id,
+            DownloadUrl = ver.DownloadUrl,
+            Dependencies = ver.Dependencies.ToList(),
+            Files = files,
+            Enabled = true,
+            InstalledAt = DateTime.Now
+        });
+        InstalledStore.Save(profileDir, mods);
+        AppPaths.Log($"Installe : {mod.Name} {ver.Version} ({source.Id}, {files.Count} fichiers)");
+
+        if (injectGameDir && layout.InjectsGameDir && Loaders.IsLoaderPackage(mod))
+        {
+            try { InjectionManager.EnsureDoorstop(game, profileDir, layout); }
+            catch (Exception ex) { AppPaths.Log("Injection loader impossible : " + ex.Message); }
+        }
+    }
+
+    private static List<string> InstallMinecraftFile(string downloadedPath, string fileName, string profileDir, LoaderLayout layout)
+    {
+        var safe = HttpDownloader.SafeFileName(string.IsNullOrWhiteSpace(fileName) ? Path.GetFileName(downloadedPath) : fileName);
+        var ext = Path.GetExtension(safe).ToLowerInvariant();
+        if (ext == ".zip")
+        {
+            try
+            {
+                var entries = TopLevelZipEntries(downloadedPath);
+                var looksLikeArchive = entries.Any(e =>
+                {
+                    var first = e.Replace('\\', '/').Split('/')[0];
+                    return first.Equals("mods", StringComparison.OrdinalIgnoreCase) || first.Equals("config", StringComparison.OrdinalIgnoreCase)
+                        || first.Equals("resourcepacks", StringComparison.OrdinalIgnoreCase) || first.Equals("shaderpacks", StringComparison.OrdinalIgnoreCase);
+                });
+                if (looksLikeArchive)
+                {
+                    var extracted = ExtractZip(downloadedPath, profileDir, layout);
+                    if (extracted.Count > 0) return extracted;
+                }
+            }
+            catch (InvalidOperationException) { throw; }
+            catch { }
+        }
+
+        var rel = Path.Combine(layout.PluginDir, safe);
+        var dest = Full(profileDir, rel);
+        if (!Inside(profileDir, dest)) throw new InvalidOperationException("Chemin hors du profil : " + rel);
+        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+        File.Copy(downloadedPath, dest, true);
+        return new List<string> { rel };
+    }
+
+    public static void Uninstall(string profileDir, InstalledMod mod)
+    {
+        var mods = InstalledStore.Load(profileDir);
+        bool IsTarget(InstalledMod m) => m.Source.Equals(mod.Source, StringComparison.OrdinalIgnoreCase) && m.EffectiveProjectId.Equals(mod.EffectiveProjectId, StringComparison.OrdinalIgnoreCase);
+        var others = mods.Where(m => !IsTarget(m)).ToList();
+        var shared = new HashSet<string>(others.SelectMany(m => m.Files), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rel in mod.Files)
+        {
+            if (shared.Contains(rel)) continue;
+            foreach (var candidate in new[] { Full(profileDir, rel), Full(Path.Combine(profileDir, DisabledDir), rel) })
+            {
+                try { if (File.Exists(candidate)) File.Delete(candidate); } catch (Exception ex) { AppPaths.Log("Suppression impossible " + candidate + " : " + ex.Message); }
+            }
+        }
+        PruneEmptyDirs(profileDir);
+        PruneEmptyDirs(Path.Combine(profileDir, DisabledDir));
+
+        mods.RemoveAll(IsTarget);
+        InstalledStore.Save(profileDir, mods);
+        AppPaths.Log($"Desinstalle : {mod.Name} {mod.VersionNumber} ({mod.Source})");
+    }
+
+    public static void SetEnabled(string profileDir, InstalledMod mod, bool enabled)
+    {
+        if (mod.Enabled == enabled) return;
+        var mods = InstalledStore.Load(profileDir);
+        bool IsTarget(InstalledMod m) => m.Source.Equals(mod.Source, StringComparison.OrdinalIgnoreCase) && m.EffectiveProjectId.Equals(mod.EffectiveProjectId, StringComparison.OrdinalIgnoreCase);
+        var others = mods.Where(m => !IsTarget(m)).ToList();
+        var shared = new HashSet<string>(others.SelectMany(m => m.Files), StringComparer.OrdinalIgnoreCase);
+        var disabledRoot = Path.Combine(profileDir, DisabledDir);
+
+        foreach (var rel in mod.Files)
+        {
+            if (shared.Contains(rel)) continue;
+            var active = Full(profileDir, rel);
+            var parked = Full(disabledRoot, rel);
+            if (enabled && File.Exists(parked))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(active)!);
+                File.Move(parked, active, true);
+            }
+            else if (!enabled && File.Exists(active))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(parked)!);
+                File.Move(active, parked, true);
+            }
+        }
+        if (enabled) PruneEmptyDirs(disabledRoot);
+
+        mod.Enabled = enabled;
+        var stored = mods.FirstOrDefault(IsTarget);
+        if (stored != null) stored.Enabled = enabled;
+        InstalledStore.Save(profileDir, mods);
+    }
+
+    /// <summary>Desactive l'entree installee a l'index donne (cible les doublons d'identifiant sans ambiguite).</summary>
+    public static bool DisableAt(string profileDir, int index)
+    {
+        var mods = InstalledStore.Load(profileDir);
+        if (index < 0 || index >= mods.Count) return false;
+        var mod = mods[index];
+        if (!mod.Enabled) return false;
+        var others = mods.Where((_, i) => i != index).ToList();
+        var shared = new HashSet<string>(others.SelectMany(m => m.Files), StringComparer.OrdinalIgnoreCase);
+        var disabledRoot = Path.Combine(profileDir, DisabledDir);
+        foreach (var rel in mod.Files)
+        {
+            if (shared.Contains(rel)) continue;
+            var active = Full(profileDir, rel);
+            if (!File.Exists(active)) continue;
+            var parked = Full(disabledRoot, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(parked)!);
+            File.Move(active, parked, true);
+        }
+        mods[index].Enabled = false;
+        InstalledStore.Save(profileDir, mods);
+        AppPaths.Log($"Desactive : {mod.Name} {mod.VersionNumber} ({mod.Source})");
+        return true;
+    }
+
+    private static void PruneEmptyDirs(string root)
+    {
+        if (!Directory.Exists(root)) return;
+        foreach (var dir in Directory.GetDirectories(root, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length))
+        {
+            try { if (!Directory.Exists(dir)) continue; if (!Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir); } catch { }
+        }
+    }
+
+    public static InstalledMod ImportLocal(string profileDir, string path, LoaderLayout? layout = null, IProgress<string>? progress = null)
+    {
+        layout ??= Loaders.BepInExIL2CPP;
+        if (!File.Exists(path) && !Directory.Exists(path)) throw new FileNotFoundException("Fichier introuvable", path);
+        var name = Path.GetFileNameWithoutExtension(path.TrimEnd('\\', '/'));
+        if (Directory.Exists(path)) name = new DirectoryInfo(path).Name;
+        var fullName = "local-" + name;
+
+        var mods = InstalledStore.Load(profileDir);
+        var existing = mods.FirstOrDefault(m => m.Source == "local" && m.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
+        if (existing != null) Uninstall(profileDir, existing);
+
+        var files = new List<string>();
+        if (File.Exists(path) && Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            var entries = TopLevelZipEntries(path);
+            if (layout.IsMinecraft)
+            {
+                bool hasLayout = entries.Any(e => layout.IsAllowed(e));
+                if (hasLayout)
+                {
+                    files = ExtractZip(path, profileDir, layout);
+                }
+                else
+                {
+                    using var zip = ZipFile.OpenRead(path);
+                    foreach (var e in zip.Entries)
+                    {
+                        if (string.IsNullOrEmpty(e.Name)) continue;
+                        if (!e.Name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) && !e.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
+                        var safeName = HttpDownloader.SafeFileName(e.Name);
+                        var rel = Path.Combine(layout.PluginDir, safeName);
+                        var dest = Full(profileDir, rel);
+                        if (!Inside(profileDir, dest)) throw new InvalidOperationException("Chemin hors du profil : " + rel);
+                        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                        CopyEntryLimited(e, dest, MaxZipTotalBytes);
+                        files.Add(rel);
+                    }
+                    if (files.Count == 0) throw new InvalidOperationException("Archive sans .jar ni dossier mods/config.");
+                }
+            }
+            else
+            {
+                var hasBepInEx = layout.IsBepInEx && entries.Any(e => e.StartsWith("BepInEx/", StringComparison.OrdinalIgnoreCase));
+                if (hasBepInEx || entries.Any(e => layout.IsAllowed(e)))
+                {
+                    files = ExtractZip(path, profileDir, layout, flatDirName: name);
+                }
+                else
+                {
+                    using var zip = ZipFile.OpenRead(path);
+                    var dlls = zip.Entries.Where(e => e.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (dlls.Count == 0) throw new InvalidOperationException("Archive sans DLL ni dossier BepInEx.");
+                    foreach (var e in dlls)
+                    {
+                        var fileName = Path.GetFileName(e.Name);
+                        var rel = Path.Combine(layout.FlatDir(name), fileName);
+                        var dest = Full(profileDir, rel);
+                        if (!Inside(profileDir, dest)) throw new InvalidOperationException("Chemin hors du profil : " + rel);
+                        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                        CopyEntryLimited(e, dest, MaxZipTotalBytes);
+                        files.Add(rel);
+                    }
+                }
+            }
+        }
+        else if (File.Exists(path) && (Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase) || (layout.IsMinecraft && Path.GetExtension(path).Equals(".jar", StringComparison.OrdinalIgnoreCase))))
+        {
+            var rel = layout.IsMinecraft ? Path.Combine(layout.PluginDir, HttpDownloader.SafeFileName(Path.GetFileName(path))) : Path.Combine(layout.FlatDir(name), Path.GetFileName(path));
+            var dest = Full(profileDir, rel);
+            if (!Inside(profileDir, dest)) throw new InvalidOperationException("Chemin hors du profil : " + rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.Copy(path, dest, true);
+            files.Add(rel);
+        }
+        else if (Directory.Exists(path))
+        {
+            foreach (var file in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
+            {
+                var relFrom = Path.GetRelativePath(path, file);
+                var rel = layout.IsAllowed(relFrom) ? relFrom : Path.Combine(layout.FlatDir(name), relFrom);
+                var dest = Full(profileDir, rel);
+                if (!Inside(profileDir, dest)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.Copy(file, dest, true);
+                files.Add(rel);
+            }
+        }
+        else throw new InvalidOperationException("Format non gere (zip, dll ou dossier attendu).");
+
+        var mod = new InstalledMod
+        {
+            Namespace = "local",
+            Name = name,
+            FullName = fullName,
+            ProjectId = fullName,
+            VersionNumber = "local",
+            Source = "local",
+            Files = files,
+            Enabled = true,
+            InstalledAt = DateTime.Now
+        };
+        mods = InstalledStore.Load(profileDir);
+        mods.Add(mod);
+        InstalledStore.Save(profileDir, mods);
+        AppPaths.Log($"Import local : {name} ({files.Count} fichiers)");
+        return mod;
+    }
+
+    public static CatalogVersion? LatestFor(List<CatalogMod>? catalog, InstalledMod mod) =>
+        catalog?.FirstOrDefault(m => m.SourceId.Equals(mod.Source, StringComparison.OrdinalIgnoreCase) && m.Id.Equals(mod.EffectiveProjectId, StringComparison.OrdinalIgnoreCase))?.Latest;
+
+    public static void ExportProfile(string profileDir, string zipFile)
+    {
+        if (File.Exists(zipFile)) File.Delete(zipFile);
+        ZipFile.CreateFromDirectory(profileDir, zipFile, CompressionLevel.Optimal, includeBaseDirectory: true);
+    }
+
+    public static void ImportProfile(string zipFile, string targetProfileDir)
+    {
+        Directory.CreateDirectory(targetProfileDir);
+        using var zip = ZipFile.OpenRead(zipFile);
+        CheckArchiveLimits(zip);
+
+        // Determine si le zip contient un dossier racine unique
+        var names = zip.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
+        var nonEmpty = names.Where(n => n.Length > 0).ToList();
+        var tops = nonEmpty.Where(n => n.Contains('/')).Select(n => n.Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var stripTop = tops.Count == 1 && nonEmpty.All(n => n.Contains('/')) && !nonEmpty.Any(n => n.StartsWith("BepInEx/", StringComparison.OrdinalIgnoreCase) || n.StartsWith("mods/", StringComparison.OrdinalIgnoreCase));
+        var temp = Path.Combine(Path.GetTempPath(), "kiwihub-import-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            long totalActual = 0;
+            foreach (var e in zip.Entries)
+            {
+                if (string.IsNullOrEmpty(e.Name)) continue;
+                var n = e.FullName.Replace('\\', '/');
+                if (stripTop) n = n[(n.IndexOf('/') + 1)..];
+                var rel = SafeRelative(n);
+                if (rel == null) throw new InvalidOperationException("Archive dangereuse : " + e.FullName);
+                var dest = Full(temp, rel);
+                if (!Inside(temp, dest)) throw new InvalidOperationException("Chemin hors cible : " + rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                totalActual += CopyEntryLimited(e, dest, MaxZipTotalBytes - totalActual);
+            }
+            foreach (var file in Directory.GetFiles(temp, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(temp, file);
+                var dest = Full(targetProfileDir, rel);
+                if (!Inside(targetProfileDir, dest)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.Copy(file, dest, true);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(temp, true); } catch { }
+        }
+    }
+}

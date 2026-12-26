@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>KiwiHub 🍌 — aperçu de l'interface</title>
+<style>
+  body { margin: 0; padding: 28px 20px 60px; background: #15171c; color: #f2f4f8; font-family: "Segoe UI", system-ui, sans-serif; }
+  h1 { color: #ffd23f; text-align: center; font-size: 30px; margin: 0 0 4px; }
+  h2 { color: #ffd23f; text-align: center; font-size: 20px; margin: 38px 0 6px; }
+  p.sub { text-align: center; color: #9aa3b2; margin: 0 0 28px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 22px; justify-content: center; max-width: 2100px; margin: 0 auto; }
+  figure { margin: 0; background: #1d2027; border: 1px solid #2e3440; border-radius: 16px; padding: 10px; width: 640px; }
+  figure img { width: 100%; display: block; border-radius: 10px; }
+  figcaption { padding: 10px 6px 4px; color: #cbd3e0; font-size: 14px; line-height: 1.45; }
+  figcaption b { color: #ffd23f; }
+  .pack { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; max-width: 1100px; margin: 0 auto; }
+  .pack figure { width: 128px; text-align: center; padding: 12px 8px 8px; border-radius: 14px; }
+  .pack figure img { width: 96px; height: 96px; object-fit: contain; margin: 0 auto; }
+  .pack figure.wide { width: 300px; }
+  .pack figure.wide img { width: 276px; height: auto; }
+  .pack figcaption { font-size: 12px; padding: 6px 0 0; color: #9aa3b2; }
+</style>
+</head>
+<body>
+<h1>KiwiHub 🍌 — aperçu de l'interface</h1>
+<p class="sub">Captures réelles de l'application v0.15 — interface WebView2 + React : conflits réels Mod Doctor, vérification silencieuse des mises à jour au démarrage, badges de pack séparés, cache WebView2 dans Entretien, MelonLoader réel, sauvegardes de mondes, partage léger de profil, modpacks CurseForge .zip, guide complet, recherche universelle, modpacks .mrpack, console en direct, assistant de crash</p>
+
+<h2>Nouveautés 0.15 : conflits Mod Doctor, MAJ au démarrage, cache WebView2, badges de pack séparés, MelonLoader</h2>
+<div class="grid">
+  <figure><img src="101-doctor-conflits.png" alt="Mod Doctor : conflits entre mods actifs"><figcaption><b>Mod Doctor — conflits réels</b> — deux mods actifs partageant un fichier <code>Shared.dll</code> (et/ou un identifiant) sont signalés en avertissement avec le détail des fichiers et un bouton <b>Désactiver</b> par mod ; aucune réparation automatique (exclu de « Tout réparer »), l'utilisateur choisit le mod à désactiver</figcaption></figure>
+  <figure><img src="102-doctor-conflit-resolu.png" alt="Conflit résolu par désactivation ciblée"><figcaption><b>Conflit résolu par désactivation ciblée</b> — « Mod désactivé : Alpha Mod. » : seuls ses fichiers non partagés sont déplacés dans <code>.disabled\</code>, le fichier partagé reste actif pour l'autre mod ; le check passe au vert « Aucun fichier DLL/jar partagé ni doublon d'identifiant entre les mods actifs »</figcaption></figure>
+  <figure><img src="103-reglage-autocheck.png" alt="Réglage vérification des mises à jour au démarrage"><figcaption><b>Réglages — vérification des mises à jour au démarrage</b> — désactivée par défaut ; une seule vérification silencieuse à l'ouverture si activée (aucune installation automatique, aucune télémétrie) ; le bouton manuel et « Tout mettre à jour » restent disponibles</figcaption></figure>
+  <figure><img src="104-badge-maj-demarrage.png" alt="Badge de mise à jour au démarrage"><figcaption><b>Badge de mise à jour au démarrage</b> — après activation de l'option, la vérification silencieuse réelle (Thunderstore ici) affiche le badge dans la barre latérale (Mods installés) et dans la barre de lancement « 1 MAJ dispo », sans modale bloquante</figcaption></figure>
+  <figure><img src="105-mods-maj-dispo.png" alt="Mise à jour disponible dans Mods installés"><figcaption><b>Mods installés — mise à jour disponible</b> — « 1 mise à jour », « Mise à jour 5.4.2305 disponible » (BepInExPack 5.4.2100) : la mise à jour reste une action explicite de l'utilisateur</figcaption></figure>
+  <figure><img src="106-entretien-cache-webview2.png" alt="Entretien : cache WebView2"><figcaption><b>Réglages → Espace disque &amp; entretien — cache WebView2</b> — taille du cache disque du navigateur intégré et bouton « Vider le cache WebView2 » (API officielle WebView2, sans redémarrage, sans toucher aux réglages, profils ni localStorage)</figcaption></figure>
+  <figure><img src="107-melonloader-complet.png" alt="MelonLoader installé réellement"><figcaption><b>MelonLoader 0.7.5 installé réellement</b> — depuis la carte « Loader du profil » (Absent → Installer) : paquet officiel Thunderstore LavaGang-MelonLoader, 165 fichiers, <code>winhttp.dll</code> injecté dans le dossier du jeu, statut Complet, Mod Doctor loader OK</figcaption></figure>
+  <figure><img src="108-pack-badges.png" alt="Badges de pack séparés"><figcaption><b>Badges de pack séparés</b> — « Pack : Pack CF E2E », « Version du pack : 1.0 » et « Version à lancer : bah oui dcp » (version réellement installée et lancée, même renommée) sont affichés distinctement au lieu d'être collés au nom du pack</figcaption></figure>
+</div>
+
+<h2>Nouveautés 0.13 → 0.14 : sauvegardes de mondes, partage de profil, loaders Unity, modpacks CurseForge</h2>
+<div class="grid">
+  <figure><img src="94-worlds-backups.png" alt="Mondes et sauvegardes"><figcaption><b>Mondes &amp; sauvegardes</b> (Minecraft) — archives zip des mondes du profil, hors du profil, avec rotation (5 par défaut), limite de taille, sauvegarde automatique avant chaque lancement moddé (mondes modifiés uniquement), restauration avec copie de sécurité préalable du monde courant (ici 2 archives pour « Mon Monde », réglage 7 archives / 300 Mo)</figcaption></figure>
+  <figure><img src="97-share-export.png" alt="Partage de profil par code"><figcaption><b>Partager un profil — code KH1:</b> — liste des mods (source + version exacte) et configs optionnelles compressées dans un code autonome (384 caractères pour FerriteCore 5.0.3-forge), ou fichier <code>.kiwiprofile</code> ; aucun binaire, aucun chemin, aucune clé ; mods locaux signalés et exclus</figcaption></figure>
+  <figure><img src="98-share-preview.png" alt="Aperçu import d'un code de partage"><figcaption><b>Importer un code ou un fichier</b> — aperçu avant application : mods résolus avec leur version (FerriteCore 5.0.3-forge prêt), loader et version MC cibles, configs ; l'import crée un nouveau profil en téléchargeant depuis les sources officielles</figcaption></figure>
+  <figure><img src="95-loader-missing.png" alt="Loader Unity absent"><figcaption><b>Loader du profil (Unity)</b> — statut par profil : BepInEx 5 Mono / BepInEx 6 IL2CPP / MelonLoader, version installée, fichiers manquants, injection dans le dossier du jeu ; ici « Absent » avec bouton Installer</figcaption></figure>
+  <figure><img src="96-loader-update.png" alt="Mise à jour du loader Unity"><figcaption><b>Mise à jour du loader</b> — versions officielles Thunderstore (BepInExPack, BepInExPack_IL2CPP, MelonLoader) : ancienne version 5.4.2100 installée, « Mise à jour 5.4.2305 disponible », boutons Réparer et Mettre à jour ; mods et configs conservés</figcaption></figure>
+  <figure><img src="100-loader-ok.png" alt="Loader réparé"><figcaption><b>Loader complet après mise à jour / réparation</b> — pack officiel réextrait, configs et mods intacts, fichiers Doorstop réinjectés dans le dossier du jeu (avec sauvegarde) ; le Mod Doctor contrôle aussi l'état du loader</figcaption></figure>
+  <figure><img src="99-cf-pack.png" alt="Modpack CurseForge .zip importé"><figcaption><b>Modpack CurseForge (.zip) importé</b> — manifest.json lu, fichiers téléchargés via l'API CurseForge (clé requise, hash vérifié), overrides et <code>kiwihub-profile.json</code> (Forge 1.19.2) ; ici JEI 11.81.0.1103 reconnu Modrinth par empreinte, badge Pack CF E2E 1.0</figcaption></figure>
+</div>
+
+<h2>Nouveautés 0.10 → 0.12 : modpacks, console, loaders, confort et guide</h2>
+<div class="grid">
+  <figure><img src="82-guide.png" alt="Guide complet"><figcaption><b>Onglet Guide</b> — 18 sections (démarrage, jeux, Minecraft, mods, profils, modpacks, console, loaders, recherche, configs, outils, raccourcis, dépannage, glossaire), sommaire avec suivi de lecture, recherche interne et boutons d'action vers les écrans</figcaption></figure>
+  <figure><img src="80-onboarding.png" alt="Assistant de démarrage"><figcaption><b>Assistant de démarrage</b> — 3 étapes à la première ouverture (jeux, profil, installer et lancer), « Passer »/« Ne plus afficher », relançable depuis Ctrl+K</figcaption></figure>
+  <figure><img src="81-global-search.png" alt="Recherche universelle"><figcaption><b>Recherche universelle</b> (icône radar ou Ctrl+K) — cherche dans Modrinth, les catalogues Thunderstore des jeux configurés et les mods installés ; un clic ouvre la fiche ou bascule sur le bon jeu</figcaption></figure>
+  <figure><img src="87-pack-imported.png" alt="Modpack .mrpack importé"><figcaption><b>Modpack .mrpack importé</b> — profil dédié (Pack E2E 1.0.0) avec badge Pack + version du pack, mods reconnus Modrinth, overrides et configuration propres au pack</figcaption></figure>
+  <figure><img src="88-loader-modal.png" alt="Installer un loader"><figcaption><b>Installer un loader</b> (Réglages → Minecraft) — Forge / NeoForge (installeur officiel headless) ou Fabric / Quilt (API officielle) ; ici Fabric 0.20.1 pour Minecraft 1.21, version <code>fabric-loader-0.20.1-1.21</code> créée</figcaption></figure>
+  <figure><img src="90-console.png" alt="Console en direct"><figcaption><b>Console en direct</b> — le journal du jeu défile pendant le lancement (erreurs en rouge, avertissements en orange), bouton « Arrêter » pour fermer le jeu, pastille réductible avec statut En cours / Terminé</figcaption></figure>
+  <figure><img src="92-forge1201-console.png" alt="Forge 1.20.1 installe et lance"><figcaption><b>Forge 1.20.1 installé depuis KiwiHub puis lancé</b> — installeur officiel exécuté en 16 s (<code>1.20.1-forge-47.4.32</code>), lancement direct dans la console : « Forge mod loading, version 47.4.32, for MC 1.20.1 », écran titre atteint en 17 s</figcaption></figure>
+  <figure><img src="86-crash-assistant.png" alt="Assistant de crash"><figcaption><b>Assistant de crash</b> — lit latest.log, le dernier crash-report et les journaux BepInEx/MelonLoader, résume l'erreur, cite les mods présents dans les lignes d'erreur et propose « Désactiver »</figcaption></figure>
+  <figure><img src="91-migration.png" alt="Migration de profil"><figcaption><b>Migrer ce profil</b> — analyse les mods contre la version/loader cibles (compatibles, incompatibles avec la raison, mods locaux non migrés) puis crée une copie avec les mods adaptés</figcaption></figure>
+  <figure><img src="83-collections-local.png" alt="Collections et partage"><figcaption><b>Mods locaux — collections &amp; partage</b> — export/import .mrpack, instance Prism/CurseForge, pack serveur, profils existants (TMM, r2modman, Gale…), collections réutilisables en un clic, resource packs et shaders</figcaption></figure>
+  <figure><img src="93-external-profiles.png" alt="Importer un profil existant"><figcaption><b>Importer un profil existant</b> — profils détectés sur ce PC (Thunderstore Mod Manager, r2modman, Gale, Prism/MultiMC, CurseForge) avec nombre de mods, jeu cible ; le profil est copié dans KiwiHub sans modifier l'original (ici instance CurseForge « sbw » : 16 fichiers, 3 mods)</figcaption></figure>
+  <figure><img src="84-compare-profiles.png" alt="Comparer deux profils"><figcaption><b>Comparer deux profils</b> — mods seulement dans A, seulement dans B, versions différentes ; « Aligner B sur A » ajoute, met à jour et retire (corbeille) les mods de B</figcaption></figure>
+  <figure><img src="85-config-editor.png" alt="Éditeur de configurations"><figcaption><b>Éditeur de configurations</b> (Mods installés → Configs) — fichiers <code>config\</code> ou <code>BepInEx\config\</code> du profil, enregistrement avec sauvegarde <code>.bak</code>, restauration en un clic</figcaption></figure>
+  <figure><img src="89-quickplay.png" alt="Reprendre une sauvegarde"><figcaption><b>Reprendre une sauvegarde</b> (Minecraft 1.20+) — menu « Reprendre » dans la barre de lancement pour démarrer directement dans un monde du profil ; le raccourci Bureau lance le jeu sans ouvrir KiwiHub (<code>--launch=jeu/profil</code>)</figcaption></figure>
+</div>
+
+<h2>Nouveautés 0.9 : Java automatique, Mod Doctor, corbeille et entretien</h2>
+<div class="grid">
+  <figure><img src="60-java-runtimes.png" alt="Runtimes Java"><figcaption><b>Onglet Java</b> — Java 8, 16, 17, 21 et 25 avec le composant officiel Mojang (<code>jre-legacy</code>, <code>java-runtime-delta</code>, <code>java-runtime-epsilon</code>…), versions de Minecraft qui en ont besoin, runtimes détectés ; 21 et 25 installés par KiwiHub en un clic (SHA-1 vérifié, partagés avec le launcher officiel)</figcaption></figure>
+  <figure><img src="61-mc-settings-java-jvm.png" alt="Réglages Minecraft : Java et JVM"><figcaption><b>Réglages → Minecraft</b> — RAM système affichée, « Java utilisé » (Automatique ou forcé), arguments JVM par preset (G1GC, Aikar's flags, ZGC Java 21+) ou personnalisés, plus aucune version avec « Java manquant »</figcaption></figure>
+  <figure><img src="62-mods-detectes.png" alt="Mods détectés dans mods\"><figcaption><b>Mods locaux — détection automatique</b> — les .jar déposés à la main dans <code>mods\</code> sont analysés (mods.toml, fabric.mod.json) : nom, version, loader, auteur, dépendances ; « Ajouter » les intègre à KiwiHub</figcaption></figure>
+  <figure><img src="63-mods-adoptes.png" alt="Mods adoptés"><figcaption><b>Mods détectés adoptés</b> — une fois ajouté, le mod passe dans « Mods locaux du profil » et devient activable / désactivable / supprimable (avec corbeille)</figcaption></figure>
+  <figure><img src="64-mod-verrouille.png" alt="Mod verrouillé"><figcaption><b>Verrouiller un mod</b> — cadenas sur la ligne : la version est ignorée par les vérifications et mises à jour (badge « verrouillé ») ; badge « v… dispo » pour les autres</figcaption></figure>
+  <figure><img src="65-diagnostic-ok.png" alt="Diagnostic du profil (Mod Doctor)"><figcaption><b>Diagnostic du profil (Mod Doctor)</b> — version Minecraft, Java requis, mods actifs, fichiers présents, dépendances manquantes ou désactivées, loader : 5 OK / 0 avertissement / 0 erreur</figcaption></figure>
+  <figure><img src="66-diagnostic-erreur.png" alt="Diagnostic : mod sans fichiers"><figcaption><b>Mod Doctor — erreur détectée</b> — « 1 mod(s) sans fichiers » avec le bouton « Nettoyer » : l'entrée dont le .jar a disparu est signalée avant le lancement</figcaption></figure>
+  <figure><img src="67-diagnostic-repare.png" alt="Diagnostic réparé"><figcaption><b>Mod Doctor — réparé</b> — après « Nettoyer », l'entrée fantôme est retirée de la liste et du profil (le .jar manquant n'est pas recréé)</figcaption></figure>
+  <figure><img src="68-corbeille.png" alt="Corbeille KiwiHub"><figcaption><b>Corbeille KiwiHub</b> — profils et mods supprimés conservés 7 jours, restaurables en un clic (fichiers + entrée dans installed.json) ; « Vider la corbeille » avec confirmation</figcaption></figure>
+  <figure><img src="69-entretien.png" alt="Espace disque et entretien"><figcaption><b>Réglages — espace disque &amp; entretien</b> — cache des catalogues, corbeille, backups d'injection, profils, journal, contenu ; « Vider le cache », « Vider la corbeille », « Nettoyer les anciens backups » (le dernier par jeu est conservé) ; rapport de diagnostic .zip (sans clé API)</figcaption></figure>
+  <figure><img src="70-version-precise.png" alt="Installer une version précise"><figcaption><b>Fiche mod — installer une version précise</b> — dans l'onglet Versions, « Cette version » installe la version choisie (ici FerriteCore 5.0.2 au lieu de la dernière 5.0.3)</figcaption></figure>
+</div>
+
+<h2>Nouveautés 0.8 : lancement direct Minecraft et catalogue de jeux</h2>
+<div class="grid">
+  <figure><img src="50-games-catalog.png" alt="Catalogue de jeux"><figcaption><b>Catalogue de jeux</b> — les 406 jeux couverts par Thunderstore avec recherche instantanée ; « Ajouter » pour les jeux non configurés, « Ouvrir » pour ceux déjà dans KiwiHub</figcaption></figure>
+  <figure><img src="51-games-schedule.png" alt="Catalogue : recherche Schedule I"><figcaption><b>Catalogue : recherche</b> — un jeu déjà configuré (Schedule I) est marqué « Configuré » et s'ouvre directement</figcaption></figure>
+  <figure><img src="52-games-add.png" alt="Ajout depuis le catalogue"><figcaption><b>Ajout depuis le catalogue</b> — nom et catalogue pré-remplis (Valheim), vérification automatique de la communauté, il reste à indiquer l'exécutable</figcaption></figure>
+  <figure><img src="53-mc-settings.png" alt="Réglages Minecraft"><figcaption><b>Réglages → Minecraft</b> — versions installées (moddées / vanilla) avec Java requis signalé, pseudo hors-ligne, mémoire allouée ; la version et le loader du catalogue suivent la version choisie (ForgeOptiFine 1.19.2 → Forge 1.19.2)</figcaption></figure>
+  <figure><img src="54-mc-command.png" alt="Commande Minecraft"><figcaption><b>Voir la commande (Minecraft)</b> — KiwiHub lance javaw directement : mémoire, module path BootstrapLauncher, classpath complet, dossier du profil comme gameDir (plus seulement le launcher)</figcaption></figure>
+  <figure><img src="55-mc-launch-check.png" alt="Pré-vérification Minecraft"><figcaption><b>Pré-vérification Minecraft</b> — avant de lancer : version choisie, Java requis, aucun mod actif dans le profil ; confirmation demandée, rien n'est lancé sans accord</figcaption></figure>
+  <figure><img src="56-mc-game-menu.png" alt="Minecraft lancé par KiwiHub"><figcaption><b>Minecraft lancé par KiwiHub (test réel)</b> — ForgeOptiFine 1.19.2 démarré directement en Java 17 par KiwiHub dans un profil neuf : écran titre atteint, Forge 43.2.8, Minecraft 1.19.2, 2 mods chargés (Forge + OptiFine), 0 crash-report</figcaption></figure>
+  <figure><img src="57-mc-mod-loaded.png" alt="Mod Forge chargé"><figcaption><b>Mod Forge installé depuis le catalogue et chargé</b> — FerriteCore 5.0.3-forge installé depuis Modrinth (filtré Forge 1.19.2) dans le profil, puis lancé : le journal Forge valide <code>ferritecore-5.0.3-forge.jar</code> et l'écran titre passe à 3 mods chargés</figcaption></figure>
+</div>
+
+<h2>Nouveautés 0.7 : nouvelle interface</h2>
+<div class="grid">
+  <figure><img src="41-discover.png" alt="Découvrir"><figcaption><b>Découvrir</b> — barre de lancement (Lancer moddé / Lancer sans mods / Voir la commande), recherche, tris, filtres (catégorie, version, auteur, statut, dépréciés / NSFW / incompatibles) et cartes de mods avec icônes</figcaption></figure>
+  <figure><img src="42-mod-detail.png" alt="Fiche mod"><figcaption><b>Fiche mod</b> — en-tête complet, onglets Description (README officiel), Images et Versions, dépendances avec état installé, informations détaillées</figcaption></figure>
+  <figure><img src="43-installed.png" alt="Mods installés"><figcaption><b>Mods installés</b> — interrupteurs actif / inactif, recherche, vérification des mises à jour, « Tout mettre à jour », sélection en lot</figcaption></figure>
+  <figure><img src="44-profiles.png" alt="Profils"><figcaption><b>Profils</b> — profil actif mémorisé, cartes de profils (activer, ouvrir, dupliquer, renommer, exporter, supprimer), nouveau profil et import .zip</figcaption></figure>
+  <figure><img src="45-local.png" alt="Mods locaux"><figcaption><b>Mods locaux</b> — import de mods maison (.zip / .dll / .jar / dossier), export / import de profil, liste des mods locaux</figcaption></figure>
+  <figure><img src="46-settings.png" alt="Réglages"><figcaption><b>Réglages</b> — fiche du jeu, lancement (Steam, AppID, arguments avancés, dossier des profils), général (scan au démarrage, clé API CurseForge masquée), outils et maintenance</figcaption></figure>
+  <figure><img src="47-game-edit.png" alt="Modifier un jeu"><figcaption><b>Modifier un jeu</b> — loader, exécutable + détection automatique (moteur, version, outil conseillé, anti-triche), catalogue Thunderstore, Steam, options avancées</figcaption></figure>
+  <figure><img src="40-scan.png" alt="Jeux détectés"><figcaption><b>Jeux détectés</b> — seuls les jeux réellement moddables sont proposés (Unity + catalogue Thunderstore, Minecraft) ; doublons regroupés, les autres sont ignorés</figcaption></figure>
+  <figure><img src="48-palette.png" alt="Palette Ctrl+K"><figcaption><b>Palette de commandes (Ctrl+K)</b> — pages, actions, jeux, profils, mods du catalogue et mods installés</figcaption></figure>
+  <figure><img src="49-catalogue-schedule.png" alt="Catalogue Schedule I"><figcaption><b>Catalogue Schedule I</b> — 736 paquets MelonLoader avec icônes, résumés et installation directe</figcaption></figure>
+</div>
+
+<h2>Nouveautés 0.6 : détection, catalogue et confort (ancienne interface)</h2>
+<div class="grid">
+  <figure><img src="18-scan-dialog.png" alt="Jeux détectés"><figcaption><b>Jeux détectés</b> — au démarrage, le scan (Steam, Epic, Ubisoft, Minecraft, disques) propose les nouveaux jeux avec cases à cocher : source, moteur, loader conseillé, catalogue Thunderstore, chemin</figcaption></figure>
+  <figure><img src="19-jeux-detectes.png" alt="Jeux ajoutés"><figcaption><b>Jeux ajoutés</b> — après confirmation : origine (Steam / hors launcher), moteur, catalogue et mode Steam renseignés automatiquement ; « Rechercher les jeux » relance le scan à la demande</figcaption></figure>
+  <figure><img src="23-catalogue-06.png" alt="Catalogue 0.6"><figcaption><b>Catalogue 0.6</b> — filtres statut (installés, non installés, mises à jour, favoris), auteur et « Incompatibles » ; le catalogue se recharge seul au changement de jeu, recherche et filtres réinitialisés</figcaption></figure>
+  <figure><img src="24-installation-lot.png" alt="Installation en lot"><figcaption><b>Installation en lot</b> — cases à cocher et « Installer (2) » : dépendances incluses, état « ✓ installé », favori ★, message de fin conservé</figcaption></figure>
+  <figure><img src="22-installes-lot.png" alt="Installés en lot"><figcaption><b>Installés</b> — cases à cocher, « Désactiver la sélection (2) », « Désinstaller la sélection », « Tout sélectionner »</figcaption></figure>
+  <figure><img src="25-precheck.png" alt="Pré-vérification"><figcaption><b>Pré-vérification au lancement</b> — loader absent, aucun mod actif, fichiers manquants ou anti-triche détecté : confirmation avant de lancer</figcaption></figure>
+  <figure><img src="20-palette.png" alt="Palette Ctrl+K"><figcaption><b>Palette de commandes (Ctrl+K)</b> — jeux, profils, mods du catalogue, mods installés et actions</figcaption></figure>
+  <figure><img src="21-reglages.png" alt="Réglages 0.6"><figcaption><b>Réglages 0.6</b> — case « Rechercher les jeux au démarrage » (confirmation avant ajout), raccourci Ctrl+K</figcaption></figure>
+</div>
+
+<h2>Jeux, profils, réglages (0.5)</h2>
+<div class="grid">
+  <figure><img src="1-jeux.png" alt="Jeux"><figcaption><b>1. Jeux</b> — sélecteur de jeu dans l'en-tête, exe, profil, Lancer moddé / vanilla / Dry-run, panneau mascotte réactif</figcaption></figure>
+  <figure><img src="9b-selecteur-jeu.png" alt="Sélecteur de jeu"><figcaption><b>Sélecteur de jeu</b> — bascule rapide entre les jeux configurés depuis l'en-tête</figcaption></figure>
+  <figure><img src="9-cw-jeux.png" alt="Content Warning"><figcaption><b>Content Warning</b> — 2e jeu de référence (BepInEx 5 Mono), profil « Default »</figcaption></figure>
+  <figure><img src="2-profils.png" alt="Profils"><figcaption><b>2. Profils</b> — créer, dupliquer, renommer, supprimer, dossier de profils TMM, grande pose « fier » (raccourci Ctrl+2)</figcaption></figure>
+  <figure><img src="11-game-edit.png" alt="Modifier un jeu"><figcaption><b>Modifier un jeu</b> — loader, type, communauté Thunderstore, détection Unity, AppID Steam, arguments de lancement</figcaption></figure>
+  <figure><img src="12-game-add.png" alt="Ajouter un jeu"><figcaption><b>Ajouter un jeu</b> — nouveau jeu avec loader et communauté, ou type Minecraft (Modrinth / CurseForge)</figcaption></figure>
+  <figure><img src="6-reglages.png" alt="Réglages"><figcaption><b>6. Réglages</b> — dossier des profils, arguments, Steam, clé API CurseForge masquée, restaurer le dossier du jeu, raccourcis et mode portable</figcaption></figure>
+  <figure><img src="7-dryrun.png" alt="Dry-run"><figcaption><b>7. Voir la commande</b> — la commande complète s'affiche dans Sortie sans lancer le jeu (ex-Dry-run)</figcaption></figure>
+  <figure><img src="8-prompt.png" alt="Nouveau profil"><figcaption><b>8. Boîte de dialogue</b> — « Nouveau profil » : mascotte 48 px, champs et boutons sombres arrondis</figcaption></figure>
+</div>
+
+<h2>Catalogue Thunderstore (Sons Of The Forest / Content Warning)</h2>
+<div class="grid">
+  <figure><img src="3-catalogue.png" alt="Catalogue Thunderstore"><figcaption><b>3. Catalogue</b> — Thunderstore : recherche, source, tri, filtres catégories / version, masquer dépréciés / NSFW, fiche + dépendances, installer / tout mettre à jour</figcaption></figure>
+  <figure><img src="3c-filtre-categories.png" alt="Filtre catégories"><figcaption><b>Filtre catégories</b> — liste des catégories du catalogue chargé, cumulable avec la recherche et la version</figcaption></figure>
+  <figure><img src="3d-filtre-nsfw.png" alt="Filtre NSFW"><figcaption><b>Masquer NSFW</b> — bascule active par défaut ; « Masquer dépréciés » agit de même</figcaption></figure>
+  <figure><img src="3b-catalogue-details.png" alt="Détails d'un mod"><figcaption><b>Détails d'un mod</b> — description officielle Thunderstore (README + images), dépendances, version, état installé</figcaption></figure>
+  <figure><img src="10-cw-catalogue.png" alt="Catalogue Content Warning"><figcaption><b>Catalogue Content Warning</b> — même catalogue, autre communauté Thunderstore, 1 301 paquets</figcaption></figure>
+  <figure><img src="4-installes.png" alt="Installés"><figcaption><b>4. Installés</b> — actif / version / à jour, activer-désactiver-désinstaller, barre de progression de mise à jour</figcaption></figure>
+  <figure><img src="5-mods-locaux.png" alt="Mods locaux"><figcaption><b>5. Mods locaux</b> — glisser-déposer zip/dll/jar/dossier, export / import de profil, mascotte « waouh »</figcaption></figure>
+</div>
+
+<h2>Minecraft : Modrinth et CurseForge</h2>
+<div class="grid">
+  <figure><img src="13-mc-catalogue.png" alt="Catalogue Modrinth"><figcaption><b>Catalogue Modrinth</b> — Minecraft Fabric 1.21.1 : recherche, tri, filtres catégories / version, dépréciés / NSFW, barre de progression à l'installation</figcaption></figure>
+  <figure><img src="13b-mc-categories.png" alt="Catégories Modrinth"><figcaption><b>Filtre catégories (Modrinth)</b> — catégories issues du catalogue chargé</figcaption></figure>
+  <figure><img src="13c-mc-versions.png" alt="Versions Minecraft"><figcaption><b>Filtre versions (Modrinth)</b> — versions de jeu triées de la plus récente à la plus ancienne</figcaption></figure>
+  <figure><img src="13d-cf-sans-cle.png" alt="CurseForge sans clé"><figcaption><b>CurseForge sans clé API</b> — message explicite dans la barre d'état et la fiche ; la clé se saisit dans Réglages (champ masqué)</figcaption></figure>
+  <figure><img src="13e-mc-details.png" alt="Détails Modrinth"><figcaption><b>Détails d'un mod Modrinth</b> — description officielle (body + galerie en cache), dépendances, compatibilité loader / version</figcaption></figure>
+</div>
+
+<h2>Nouveaux jeux 0.5 : Schedule I et Raft (MelonLoader / BepInEx 5 Mono)</h2>
+<div class="grid">
+  <figure><img src="16-schedule-i-jeux.png" alt="Schedule I"><figcaption><b>Schedule I</b> — jeu préconfiguré en MelonLoader 0.7.5 (communauté Thunderstore schedule-i, 734 paquets)</figcaption></figure>
+  <figure><img src="16b-schedule-i-catalogue.png" alt="Catalogue Schedule I"><figcaption><b>Catalogue Schedule I</b> — MelonLoader, r2modman, S1API_Forked… chargés dans le catalogue</figcaption></figure>
+  <figure><img src="16c-schedule-i-details.png" alt="Détails Schedule I"><figcaption><b>Détails d'un mod Schedule I</b> — description officielle en markdown ; un pack BepInEx est signalé « Incompatible avec ce jeu »</figcaption></figure>
+  <figure><img src="17-raft-jeux.png" alt="Raft"><figcaption><b>Raft</b> — jeu préconfiguré en BepInEx 5 Mono (communauté Thunderstore raft)</figcaption></figure>
+  <figure><img src="17b-raft-catalogue.png" alt="Catalogue Raft"><figcaption><b>Catalogue Raft</b> — 5 paquets (BepInExPack 5.4.2305, RaftDurability, RaftAdminMenu…)</figcaption></figure>
+  <figure><img src="17c-raft-details.png" alt="Détails Raft"><figcaption><b>Détails d'un mod Raft</b> — description officielle, dépendance BepInExPack, bouton Installer</figcaption></figure>
+</div>
+
+<h2>CurseForge (Minecraft) : catalogue, dépendances et installation</h2>
+<div class="grid">
+  <figure><img src="15-cf-catalogue.png" alt="Catalogue CurseForge"><figcaption><b>Catalogue CurseForge</b> — 250 mods affichés sur 10 000 (Fabric 1.21.1), filtres dépréciés / NSFW</figcaption></figure>
+  <figure><img src="15b-cf-details.png" alt="Détails CurseForge"><figcaption><b>Fiche CurseForge</b> — description, galerie d'images hors markdown, dépendances nommées, bouton Installer</figcaption></figure>
+  <figure><img src="15e-cf-install-done.png" alt="Installation CurseForge"><figcaption><b>Installation CurseForge</b> — JEI + dépendances (Fabric API, MezzConfig) téléchargés dans le profil</figcaption></figure>
+  <figure><img src="15f-cf-installed.png" alt="Installés CurseForge"><figcaption><b>Installés</b> — mods CurseForge et dépendances visibles dans l'onglet Installés</figcaption></figure>
+</div>
+
+<h2>Le pack d'icônes de la mascotte, embarqué dans l'exe</h2>
+<div class="pack">
+  <figure><img src="../assets/mascotte/badge-256.png" alt="Badge"><figcaption>Badge (logo + favori d'exe)</figcaption></figure>
+  <figure><img src="../assets/mascotte/pose-02.png" alt="Pose 02"><figcaption>02 · Réflexion</figcaption></figure>
+  <figure><img src="../assets/mascotte/pose-03.png" alt="Pose 03"><figcaption>03 · Waouh</figcaption></figure>
+  <figure><img src="../assets/mascotte/pose-04.png" alt="Pose 04"><figcaption>04 · OK</figcaption></figure>
+  <figure><img src="../assets/mascotte/pose-05.png" alt="Pose 05"><figcaption>05 · Joie</figcaption></figure>
+  <figure><img src="../assets/mascotte/pose-06.png" alt="Pose 06"><figcaption>06 · Boudeur</figcaption></figure>
+  <figure><img src="../assets/mascotte/pose-07.png" alt="Pose 07"><figcaption>07 · Fier</figcaption></figure>
+  <figure><img src="../assets/mascotte/pose-08.png" alt="Pose 08"><figcaption>08 · Pleurs</figcaption></figure>
+  <figure class="wide"><img src="../assets/mascotte/planche-12-poses.jpg" alt="Planche 12 poses"><figcaption>Planche d'origine — 12 poses</figcaption></figure>
+</div>
+</body>
+</html>

@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>KiwiHub</AssemblyName>
+    <RootNamespace>KiwiHub</RootNamespace>
+    <Product>KiwiHub</Product>
+    <AssemblyTitle>KiwiHub</AssemblyTitle>
+    <Company>KiwiHub</Company>
+    <Version>0.15.0</Version>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>assets\mascotte\app.ico</ApplicationIcon>
+    <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
+    <Using Include="System.Diagnostics" />
+  </ItemGroup>
+
+  <!-- Ancienne interface WinForms conservee hors compilation (reference). -->
+  <ItemGroup>
+    <Compile Remove="legacy-winforms\**" />
+    <None Remove="legacy-winforms\**" />
+    <EmbeddedResource Remove="legacy-winforms\**" />
+  </ItemGroup>
+
+  <!-- Interface web (Vite/React) : seuls les fichiers construits sont embarques. -->
+  <ItemGroup>
+    <None Remove="ui\**" />
+    <Content Remove="ui\**" />
+    <EmbeddedResource Include="ui\dist\**\*" LogicalName="ui/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="assets\mascotte\app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+  </ItemGroup>
+
+</Project>

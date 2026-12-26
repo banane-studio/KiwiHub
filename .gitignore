@@ -1,0 +1,10 @@
+dist/
+bin/
+obj/
+.vs/
+ui/node_modules/
+ui/dist/
+*.exe
+*.log
+*.user
+settings*.json

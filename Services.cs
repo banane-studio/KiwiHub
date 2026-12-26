@@ -1,0 +1,2488 @@
+﻿using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace KiwiHub;
+
+public static class AppPaths
+{
+    private static string? _root;
+    private static readonly string RoamingRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KiwiHub");
+
+    /// <summary>Mode portable : fichier "portable.txt" a cote de l'exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\ a cote de l'exe.</summary>
+    public static string? RootOverride { get; set; } // tests uniquement
+
+    public static string Root => RootOverride ?? (_root ??= ResolveRoot(AppContext.BaseDirectory));
+
+    public static string ResolveRoot(string baseDir)
+    {
+        bool portable = File.Exists(Path.Combine(baseDir, "portable.txt"))
+            || Environment.GetEnvironmentVariable("KIWIHUB_PORTABLE") == "1";
+        return portable ? Path.Combine(baseDir, "KiwiHubData") : RoamingRoot;
+    }
+
+    public static bool IsPortable => !Root.Equals(RoamingRoot, StringComparison.OrdinalIgnoreCase);
+    public static string SettingsFile => Path.Combine(Root, "settings.json");
+    public static string LogFile => Path.Combine(Root, "kiwihub.log");
+    public static string ProfilesRoot(string gameKey) => Path.Combine(Root, "profiles", gameKey);
+    public static string BackupsRoot => Path.Combine(Root, "backups");
+
+    public static void Ensure() => Directory.CreateDirectory(Root);
+
+    private const long MaxLogBytes = 1L * 1024 * 1024; // rotation simple au-dela de 1 Mo
+
+    public static void Log(string message)
+    {
+        try
+        {
+            Ensure();
+            var info = new FileInfo(LogFile);
+            if (info.Exists && info.Length > MaxLogBytes)
+            {
+                var old = LogFile + ".1";
+                try
+                {
+                    if (File.Exists(old)) File.Delete(old);
+                    File.Move(LogFile, old);
+                }
+                catch { }
+            }
+            File.AppendAllText(LogFile, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}{Environment.NewLine}", Encoding.UTF8);
+        }
+        catch
+        {
+            // ignore logging failures
+        }
+    }
+}
+
+public static class SettingsStore
+{
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    public static AppSettings Load()
+    {
+        AppPaths.Ensure();
+        try
+        {
+            if (File.Exists(AppPaths.SettingsFile))
+            {
+                var json = File.ReadAllText(AppPaths.SettingsFile, Encoding.UTF8);
+                int version = 0;
+                try
+                {
+                    using var doc = JsonDocument.Parse(json);
+                    foreach (var p in doc.RootElement.EnumerateObject())
+                    {
+                        if (p.NameEquals("Version") || p.Name.Equals("Version", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (p.Value.ValueKind == JsonValueKind.Number) version = p.Value.GetInt32();
+                            break;
+                        }
+                    }
+                }
+                catch { }
+
+                if (version < 2)
+                {
+                    var backup = Path.Combine(AppPaths.Root, "settings.v1.bak.json");
+                    if (!File.Exists(backup)) File.Copy(AppPaths.SettingsFile, backup, true);
+                    AppPaths.Log("Migration settings.json v" + version + " -> v2 (sauvegarde : " + backup + ")");
+                }
+
+                var loaded = JsonSerializer.Deserialize<AppSettings>(json, Options);
+                if (loaded is { Games.Count: > 0 })
+                {
+                    if (Migrate(loaded)) Save(loaded);
+                    return loaded;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppPaths.Log("Lecture settings.json impossible : " + ex.Message);
+        }
+
+        var settings = CreateDefault();
+        Save(settings);
+        return settings;
+    }
+
+    private static bool Migrate(AppSettings s)
+    {
+        bool changed = false;
+        if (s.Version < 2) { s.Version = 2; changed = true; }
+        if (s.Version < 3) { s.Version = 3; changed = true; }
+        if (s.Links == null) { s.Links = new(); changed = true; }
+        if (s.ScanIgnored == null) { s.ScanIgnored = new(); changed = true; }
+        if (s.ScanCache == null) { s.ScanCache = new(); changed = true; }
+        if (s.Favorites == null) { s.Favorites = new(); changed = true; }
+
+        foreach (var g in s.Games)
+        {
+            if (string.IsNullOrWhiteSpace(g.Loader))
+            {
+                g.Loader = Loaders.InferFromDoorstop(g.DoorstopFiles ?? new List<string>());
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(g.Kind)) { g.Kind = "thunderstore"; changed = true; }
+            if (g.DoorstopFiles == null) { g.DoorstopFiles = new(); changed = true; }
+            if (g.LaunchModdedArgs == null) { g.LaunchModdedArgs = ""; changed = true; }
+            if (g.LaunchVanillaArgs == null) { g.LaunchVanillaArgs = ""; changed = true; }
+            if (string.IsNullOrWhiteSpace(g.ModrinthProjectType)) { g.ModrinthProjectType = "mod"; changed = true; }
+            if (string.IsNullOrWhiteSpace(g.MinecraftLoader)) { g.MinecraftLoader = "Fabric"; changed = true; }
+            if (g.Origin == null) { g.Origin = ""; changed = true; }
+            if (g.Engine == null) { g.Engine = ""; changed = true; }
+            if (g.AntiCheat == null) { g.AntiCheat = ""; changed = true; }
+            if (g.MinecraftLaunchVersion == null) { g.MinecraftLaunchVersion = ""; changed = true; }
+            if (g.MinecraftUsername == null) { g.MinecraftUsername = ""; changed = true; }
+            if (g.MinecraftJavaPath == null) { g.MinecraftJavaPath = ""; changed = true; }
+            if (g.MinecraftJvmArgs == null) { g.MinecraftJvmArgs = ""; changed = true; }
+            // Anciens jeux (v0.6) sans moteur renseigne : detection unique (lecture seule de l'exe).
+            if (string.IsNullOrWhiteSpace(g.Engine) && !string.IsNullOrWhiteSpace(g.Exe) && File.Exists(g.Exe))
+            {
+                try
+                {
+                    var det = GameDetector.DetectFromExe(g.Exe);
+                    if (!string.IsNullOrWhiteSpace(det.Engine)) g.Engine = det.Engine;
+                    if (string.IsNullOrWhiteSpace(g.AntiCheat)) g.AntiCheat = det.AntiCheat;
+                    changed = true;
+                }
+                catch { }
+            }
+            if (g.IsMinecraft && !g.Loader.Equals(Loaders.MinecraftMods.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                g.Loader = Loaders.MinecraftMods.Id;
+                changed = true;
+            }
+        }
+
+        // Jeux ajoutes automatiquement une seule fois s'ils sont presents sur la machine (jamais dupliques).
+        foreach (var added in BuiltInGames())
+        {
+            bool exists = s.Games.Any(g => g.Key.Equals(added.Key, StringComparison.OrdinalIgnoreCase)
+                || (added.Key == "content-warning" && (g.Key.Equals("cw", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(g.Community, added.Community, StringComparison.OrdinalIgnoreCase)))
+                || (!string.IsNullOrWhiteSpace(g.Community) && g.Community.Equals(added.Community, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(added.Community)));
+            if (exists || !File.Exists(added.Exe)) continue;
+            s.Games.Add(added);
+            changed = true;
+        }
+        return changed;
+    }
+
+    /// <summary>Jeux connus de KiwiHub (ajoutes a settings.json s'ils sont installes).</summary>
+    public static List<GameConfig> BuiltInGames() => new()
+    {
+        DefaultContentWarning(),
+        DefaultScheduleI(),
+        DefaultGangBeasts(),
+        DefaultRaft(),
+        DefaultHowToFish()
+    };
+
+    public static void Save(AppSettings settings)
+    {
+        try
+        {
+            AppPaths.Ensure();
+            var json = JsonSerializer.Serialize(settings, Options);
+            var tmp = AppPaths.SettingsFile + ".tmp";
+            File.WriteAllText(tmp, json, Encoding.UTF8);
+            File.Move(tmp, AppPaths.SettingsFile, true);
+        }
+        catch (Exception ex)
+        {
+            AppPaths.Log("Ecriture settings.json impossible : " + ex.Message);
+        }
+    }
+
+    private static AppSettings CreateDefault()
+    {
+        var sotfTmm = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Thunderstore Mod Manager", "DataFolder", "SonsOfTheForest", "profiles");
+
+        var game = new GameConfig
+        {
+            Key = "sotf",
+            Name = "Sons Of The Forest",
+            Exe = DetectExe(new[]
+            {
+                @"F:\jeux crack\Sons Of The Forest (Build 03102025)\Sons Of The Forest (Build 03102025)\SonsOfTheForest.exe",
+                @"C:\Program Files (x86)\Steam\steamapps\common\Sons Of The Forest\SonsOfTheForest.exe"
+            }),
+            Community = "sons-of-the-forest",
+            Loader = Loaders.BepInExIL2CPP.Id,
+            SteamAppId = 1326470,
+            LaunchModdedArgs = "--doorstop-enabled true --doorstop-target-assembly \"{profile}\\BepInEx\\core\\BepInEx.Unity.IL2CPP.dll\"",
+            LaunchVanillaArgs = "--doorstop-enabled false",
+            DoorstopFiles = new List<string> { "winhttp.dll", "doorstop_config.ini", ".doorstop_version", "baselib.dll", "dotnet" },
+            ProfileRoot = Directory.Exists(sotfTmm) ? sotfTmm : null,
+            LastProfile = Directory.Exists(Path.Combine(sotfTmm, "test")) ? "test" : null
+        };
+
+        var games = new List<GameConfig> { game };
+        var cw = DefaultContentWarning();
+        if (File.Exists(cw.Exe)) games.Add(cw);
+
+        return new AppSettings
+        {
+            Version = 2,
+            Games = games,
+            LastGameKey = game.Key
+        };
+    }
+
+    private static GameConfig DefaultContentWarning()
+    {
+        var tmm = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Thunderstore Mod Manager", "DataFolder", "ContentWarning", "profiles");
+        return new GameConfig
+        {
+            Key = "content-warning",
+            Name = "Content Warning",
+            Exe = DetectExe(new[] { @"F:\jeux crack\Content Warning (v1.24.0)\Content Warning (v1.24.0)\Content Warning.exe" }),
+            Community = "content-warning",
+            Loader = Loaders.BepInExMono.Id,
+            SteamAppId = null,
+            SteamMode = SteamMode.Never,
+            LaunchModdedArgs = "",
+            LaunchVanillaArgs = "--doorstop-enabled false",
+            DoorstopFiles = new List<string> { "winhttp.dll", "doorstop_config.ini", ".doorstop_version" },
+            ProfileRoot = Directory.Exists(tmm) ? tmm : null,
+            LastProfile = Directory.Exists(Path.Combine(tmm, "Default")) ? "Default" : null
+        };
+    }
+
+    private static GameConfig DefaultScheduleI() => new()
+    {
+        Key = "schedule-i",
+        Name = "Schedule I",
+        Exe = DetectExe(new[] { @"F:\jeux crack\Schedule I (v0.4.6f13)\Schedule I.exe" }),
+        Community = "schedule-i",
+        Loader = Loaders.MelonLoader.Id,
+        SteamAppId = null,
+        SteamMode = SteamMode.Never,
+        LaunchModdedArgs = "--melonloader.basedir \"{profile}\" --melonloader.nosfmanifest",
+        LaunchVanillaArgs = "--no-mods",
+        DoorstopFiles = new List<string> { "winhttp.dll" }
+    };
+
+    private static GameConfig DefaultGangBeasts() => new()
+    {
+        Key = "gang-beasts",
+        Name = "Gang Beasts",
+        Exe = DetectExe(new[] { @"F:\jeux crack\Gang.Beasts.Build.15116041\Gang Beasts.exe" }),
+        Community = "gang-beasts",
+        Loader = Loaders.MelonLoader.Id,
+        SteamAppId = null,
+        SteamMode = SteamMode.Never,
+        LaunchModdedArgs = "--melonloader.basedir \"{profile}\" --melonloader.nosfmanifest",
+        LaunchVanillaArgs = "--no-mods",
+        DoorstopFiles = new List<string> { "winhttp.dll" }
+    };
+
+    private static GameConfig DefaultRaft() => new()
+    {
+        Key = "raft",
+        Name = "Raft",
+        Exe = DetectExe(new[] { @"F:\jeux crack\Raft\Raft\Raft v1.09 By STG GEGE\Raft.exe" }),
+        Community = "raft",
+        Loader = Loaders.BepInExMono.Id,
+        SteamAppId = 648800,
+        SteamMode = SteamMode.Never,
+        LaunchModdedArgs = "",
+        LaunchVanillaArgs = "--doorstop-enabled false",
+        DoorstopFiles = new List<string> { "winhttp.dll", "doorstop_config.ini", ".doorstop_version" }
+    };
+
+    private static GameConfig DefaultHowToFish() => new()
+    {
+        Key = "how-to-fish",
+        Name = "How to Fish",
+        Exe = DetectExe(new[] { @"F:\jeux crack\How to Fish (v1.0.10)\How to Fish.exe" }),
+        Community = "how-to-fish",
+        Loader = Loaders.BepInExMono.Id,
+        SteamAppId = null,
+        SteamMode = SteamMode.Never,
+        LaunchModdedArgs = "",
+        LaunchVanillaArgs = "--doorstop-enabled false",
+        DoorstopFiles = new List<string> { "winhttp.dll", "doorstop_config.ini", ".doorstop_version" }
+    };
+
+    private static string DetectExe(string[] candidates)
+    {
+        foreach (var candidate in candidates)
+            if (File.Exists(candidate))
+                return candidate;
+        return candidates[0];
+    }
+
+    /// <summary>Construit une configuration de jeu a partir d'un jeu detecte (cle unique, loader, arguments, origine).</summary>
+    public static GameConfig FromDetected(DetectedGame d, IEnumerable<GameConfig> existing)
+    {
+        var others = existing.ToList();
+        bool mc = d.IsMinecraft;
+        var layout = mc ? Loaders.MinecraftMods : Loaders.Get(d.SuggestedLoader);
+        var name = (d.Name ?? "").Trim();
+        if (name.Length == 0) name = GameDetector.CleanGameName(Path.GetFileNameWithoutExtension(d.Exe));
+        if (name.Length == 0) name = "Jeu";
+        bool steam = string.Equals(d.Source, "steam", StringComparison.OrdinalIgnoreCase);
+        var game = new GameConfig
+        {
+            Key = UniqueKey(SlugifyKey(name), others),
+            Name = name,
+            Exe = d.Exe,
+            Kind = mc ? "minecraft" : "thunderstore",
+            Loader = layout.Id,
+            Community = mc ? "" : (d.Community ?? ""),
+            SteamAppId = d.SteamAppId,
+            SteamMode = steam && d.SteamAppId != null ? SteamMode.Auto : SteamMode.Never,
+            LaunchModdedArgs = layout.DefaultModdedArgs,
+            LaunchVanillaArgs = layout.DefaultVanillaArgs,
+            DoorstopFiles = layout.DoorstopFiles.ToList(),
+            Origin = d.Source ?? "",
+            Engine = d.Engine ?? "",
+            AntiCheat = d.AntiCheat ?? ""
+        };
+        if (mc) game.MinecraftVersion = d.MinecraftVersion ?? "";
+        return game;
+    }
+
+    public static string UniqueKey(string baseKey, IEnumerable<GameConfig> existing)
+    {
+        var used = new HashSet<string>(existing.Select(g => g.Key), StringComparer.OrdinalIgnoreCase);
+        if (!used.Contains(baseKey)) return baseKey;
+        for (int i = 2; i < 10000; i++)
+        {
+            var k = baseKey + "-" + i;
+            if (!used.Contains(k)) return k;
+        }
+        return baseKey + "-" + Guid.NewGuid().ToString("N")[..6];
+    }
+
+    public static string SlugifyKey(string? name)
+    {
+        // "UnityMono" -> "Unity-Mono" avant normalisation (cles lisibles pour les jeux detectes)
+        var s = System.Text.RegularExpressions.Regex.Replace((name ?? "").Trim(), "(?<=[a-z0-9])(?=[A-Z])", "-").ToLowerInvariant();
+        try { s = s.Normalize(System.Text.NormalizationForm.FormD); } catch { }
+        var sb = new StringBuilder();
+        foreach (var ch in s)
+        {
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.NonSpacingMark) continue;
+            if (char.IsLetterOrDigit(ch)) sb.Append(ch);
+            else if (sb.Length > 0 && sb[^1] != '-') sb.Append('-');
+        }
+        var key = sb.ToString().Trim('-');
+        if (key.Length == 0) key = "jeu";
+        if (key.Length > 48) key = key[..48].Trim('-');
+        return key;
+    }
+}
+
+public static class ProfileManager
+{
+    private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    /// <summary>Retourne null si le nom est valide, sinon un message d'erreur.</summary>
+    public static string? ValidateName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return "Nom de profil vide.";
+        var n = name.Trim();
+        if (n.Length > 64) return "Nom de profil trop long (64 caracteres max).";
+        if (n == "." || n == "..") return "Nom de profil invalide.";
+        if (n.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return "Nom de profil invalide (caracteres interdits).";
+        if (n.Contains('/') || n.Contains('\\')) return "Nom de profil invalide (pas de separateur de chemin).";
+        if (n.EndsWith(' ') || n.EndsWith('.')) return "Nom de profil invalide (ne doit pas finir par un espace ou un point).";
+        if (Reserved.Contains(n.Split('.')[0])) return "Nom de profil reserve par Windows.";
+        return null;
+    }
+
+    public static string RootFor(GameConfig game) =>
+        string.IsNullOrWhiteSpace(game.ProfileRoot) ? AppPaths.ProfilesRoot(game.Key) : game.ProfileRoot!;
+
+    public static List<string> List(GameConfig game)
+    {
+        var root = RootFor(game);
+        if (!Directory.Exists(root)) return new List<string>();
+        try
+        {
+            return Directory.GetDirectories(root)
+                .Select(Path.GetFileName)
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Select(n => n!)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch { return new List<string>(); }
+    }
+
+    public static string Dir(GameConfig game, string profile)
+    {
+        var error = ValidateName(profile);
+        if (error != null) throw new InvalidOperationException(error);
+        var root = Path.GetFullPath(RootFor(game));
+        var dir = Path.GetFullPath(Path.Combine(root, profile.Trim()));
+        if (!dir.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Chemin de profil hors du dossier autorise.");
+        return dir;
+    }
+
+    public static void Create(GameConfig game, string name)
+    {
+        Directory.CreateDirectory(Dir(game, name));
+    }
+
+    public static void Duplicate(GameConfig game, string source, string target)
+    {
+        var src = Dir(game, source);
+        var dst = Dir(game, target);
+        CopyDirectory(src, dst);
+    }
+
+    public static void Delete(GameConfig game, string name) => Directory.Delete(Dir(game, name), true);
+
+    public static void Rename(GameConfig game, string source, string target) => Directory.Move(Dir(game, source), Dir(game, target));
+
+    private static void CopyDirectory(string source, string target)
+    {
+        Directory.CreateDirectory(target);
+        foreach (var dir in Directory.GetDirectories(source, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(dir.Replace(source, target));
+        foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
+            File.Copy(file, file.Replace(source, target), true);
+    }
+}
+
+public static class Launcher
+{
+    public static string ResolveArgs(GameConfig game, string profileDir, bool vanilla)
+    {
+        var layout = Loaders.For(game);
+        if (vanilla)
+        {
+            var template = string.IsNullOrWhiteSpace(game.LaunchVanillaArgs) ? layout.DefaultVanillaArgs : game.LaunchVanillaArgs;
+            return template.Replace("{profile}", profileDir);
+        }
+        var modded = string.IsNullOrWhiteSpace(game.LaunchModdedArgs) ? layout.DefaultModdedArgs : game.LaunchModdedArgs;
+        return modded.Replace("{profile}", profileDir);
+    }
+
+    public static string Describe(GameConfig game, string profileDir, bool vanilla)
+    {
+        var args = ResolveArgs(game, profileDir, vanilla);
+        return string.IsNullOrWhiteSpace(args) ? $"\"{game.Exe}\"" : $"\"{game.Exe}\" {args}";
+    }
+
+    public static void EnsureSteam(GameConfig game)
+    {
+        if (game.SteamMode == SteamMode.Never) return;
+        if (game.SteamMode == SteamMode.Auto && game.SteamAppId is not int) return;
+        if (Process.GetProcessesByName("steam").Length > 0) return;
+
+        string? steamExe = null;
+        foreach (var candidate in new[]
+                 {
+                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam", "steam.exe"),
+                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Steam", "steam.exe")
+                 })
+        {
+            if (File.Exists(candidate)) { steamExe = candidate; break; }
+        }
+
+        if (steamExe == null)
+        {
+            AppPaths.Log("Steam introuvable, lancement sans Steam.");
+            return;
+        }
+
+        AppPaths.Log(game.SteamAppId is int id ? $"Demarrage de Steam (appid {id})." : "Demarrage de Steam.");
+        Process.Start(new ProcessStartInfo { FileName = steamExe, Arguments = "-silent", UseShellExecute = true });
+        Thread.Sleep(6000);
+    }
+
+    public static Process? Launch(GameConfig game, string profileDir, bool vanilla)
+    {
+        EnsureSteam(game);
+        var args = ResolveArgs(game, profileDir, vanilla);
+        var workDir = Path.GetDirectoryName(game.Exe) ?? Environment.CurrentDirectory;
+        AppPaths.Log($"Lancement : \"{game.Exe}\" {args}");
+        return Process.Start(new ProcessStartInfo
+        {
+            FileName = game.Exe,
+            Arguments = args,
+            WorkingDirectory = workDir,
+            UseShellExecute = false
+        });
+    }
+}
+
+/// <summary>Verifications faites avant un lancement modde (loader, mods, anti-triche).</summary>
+public static class LaunchCheck
+{
+    /// <summary>Liste des problemes a confirmer avant de lancer ; vide = lancement direct.</summary>
+    public static List<string> Problems(GameConfig game, string? profileDir, bool vanilla)
+    {
+        var list = new List<string>();
+        if (vanilla) return list;
+        if (!game.IsMinecraft)
+        {
+            if (!File.Exists(game.Exe)) { list.Add("Exécutable introuvable : " + game.Exe); return list; }
+            var exeDir = Path.GetDirectoryName(game.Exe) ?? "";
+            var anti = string.IsNullOrWhiteSpace(game.AntiCheat) ? GameDetector.DetectAntiCheat(exeDir) : game.AntiCheat;
+            if (anti.Length > 0) list.Add($"Anti-triche détecté ({anti}) : le modding peut être bloqué ou entraîner un bannissement.");
+        }
+        if (string.IsNullOrWhiteSpace(profileDir) || !Directory.Exists(profileDir))
+        {
+            list.Add("Aucun profil sélectionné.");
+            return list;
+        }
+        var layout = Loaders.For(game);
+        var active = InstalledStore.Load(profileDir).Where(m => m.Enabled).ToList();
+        if (layout.Id == Loaders.None.Id)
+        {
+            list.Add("Aucun outil de mods (loader) n'est configuré pour ce jeu : il se lancera sans mods.");
+            return list;
+        }
+        if (layout.IsMinecraft)
+        {
+            if (active.Count == 0) list.Add("Aucun mod actif dans ce profil : Minecraft se lancera sans mods.");
+            return list;
+        }
+        if (!HasLoader(profileDir, layout))
+            list.Add($"Le loader {layout.DisplayName} n'est pas installé dans le profil « {Path.GetFileName(profileDir)} » (installe le pack depuis le catalogue).");
+        if (active.Count == 0) list.Add("Aucun mod actif dans ce profil : le jeu se lancera sans mods.");
+        else
+        {
+            int missing = active.Sum(m => m.Files.Count(f => !File.Exists(Path.Combine(profileDir, f))));
+            if (missing > 0) list.Add($"{missing} fichier(s) de mods introuvables dans le profil (installation incomplète).");
+        }
+        return list;
+    }
+
+    public static bool HasLoader(string profileDir, LoaderLayout layout)
+    {
+        try
+        {
+            if (layout.Id == Loaders.MelonLoader.Id)
+            {
+                var dir = Path.Combine(profileDir, "MelonLoader");
+                return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.dll", SearchOption.AllDirectories).Any();
+            }
+            if (layout.IsBepInEx)
+            {
+                var core = Path.Combine(profileDir, layout.CoreDir);
+                return Directory.Exists(core) && Directory.EnumerateFiles(core, "*.dll", SearchOption.TopDirectoryOnly).Any();
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+}
+
+public static class SelfTest
+{
+    public static int Run(AppSettings settings)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("KiwiHub selftest");
+        sb.AppendLine("settings: " + AppPaths.SettingsFile + " (v" + settings.Version + ")");
+        sb.AppendLine("donnees: " + AppPaths.Root + (AppPaths.IsPortable ? " (mode portable)" : " (mode normal)"));
+
+        sb.AppendLine("validation profils: " + (ProfileManager.ValidateName("ok") == null && ProfileManager.ValidateName("..\\evil") != null && ProfileManager.ValidateName("a/b") != null ? "OK" : "ECHEC"));
+
+        foreach (var game in settings.Games)
+        {
+            var layout = Loaders.For(game);
+            sb.AppendLine($"game: {game.Name} ({game.Key}) kind={game.Kind} loader={layout.Id} ({layout.DisplayName})");
+            sb.AppendLine($"  exe: {game.Exe} exists={File.Exists(game.Exe)}");
+            sb.AppendLine($"  community: {game.Community} steamAppId: {game.SteamAppId} steamMode: {game.SteamMode}");
+            if (game.IsMinecraft)
+                sb.AppendLine($"  minecraft: loader={game.MinecraftLoader} version={game.MinecraftVersion} projectType={game.ModrinthProjectType} cf={game.CurseForgeGameId}/{game.CurseForgeClassId}");
+            var det = GameDetector.DetectFromExe(game.Exe);
+            if (File.Exists(game.Exe))
+                sb.AppendLine($"  detection: unity={det.Unity.IsUnity} backend={det.Unity.Backend} version={det.Unity.Version} engine={det.Engine} suggestedLoader={det.SuggestedLoader} steamApi={det.HasSteamApi} suggestedSteam={det.SuggestedSteamMode} appId={det.SteamAppId} antiCheat={(det.AntiCheat.Length > 0 ? det.AntiCheat : "aucun")}");
+            else
+                sb.AppendLine("  detection: exe introuvable");
+            sb.AppendLine($"  origine: {GameSources.OriginLabel(game.Origin)} engine: {(game.Engine.Length > 0 ? game.Engine : "?")} favori: non");
+
+            var root = ProfileManager.RootFor(game);
+            sb.AppendLine($"  profiles root: {root} exists={Directory.Exists(root)}");
+
+            var profiles = ProfileManager.List(game);
+            sb.AppendLine("  profiles: " + (profiles.Count == 0 ? "(aucun)" : string.Join(", ", profiles)));
+
+            var profile = game.LastProfile != null && profiles.Contains(game.LastProfile)
+                ? game.LastProfile
+                : profiles.FirstOrDefault();
+
+            if (profile != null)
+            {
+                sb.AppendLine($"  selected profile: {profile}");
+                sb.AppendLine("  modded:  " + Launcher.Describe(game, ProfileManager.Dir(game, profile), false));
+                sb.AppendLine("  vanilla: " + Launcher.Describe(game, ProfileManager.Dir(game, profile), true));
+            }
+
+            var manifest = InjectionManager.LoadManifest(game);
+            sb.AppendLine(manifest == null
+                ? "  injection: aucune"
+                : $"  injection: {manifest.Entries.Count} element(s), ecrits={manifest.Entries.Count(e => e.Written)}, sauvegarde={manifest.BackupDir}");
+        }
+
+        sb.AppendLine("sources: " + string.Join(", ", ModSources.All.Select(s => s.Id)));
+        sb.AppendLine($"scan: auto={settings.AutoScan} caches={settings.ScanCache.Count} ignores={settings.ScanIgnored.Count} dernierScanProfond={(settings.LastDeepScanUtc?.ToString("u") ?? "jamais")} favoris={settings.Favorites.Count}");
+        if (settings.Favorites.Count > 0) sb.AppendLine("  favoris: " + string.Join(", ", settings.Favorites));
+        sb.AppendLine("CurseForge cle API: " + (string.IsNullOrWhiteSpace(settings.CurseForgeApiKey) ? "absente" : "presente (masquee)"));
+        sb.AppendLine("RESULTAT : SUCCES");
+        var text = sb.ToString();
+        Console.Write(text);
+        try { File.WriteAllText(Path.Combine(AppPaths.Root, "selftest.txt"), text, Encoding.UTF8); } catch { }
+        return 0;
+    }
+
+    private static void Check(StringBuilder sb, ref int errors, string name, bool ok, string detail = "")
+    {
+        if (!ok) errors++;
+        sb.AppendLine($"[{(ok ? "OK" : "ECHEC")}] {name} {(detail.Length > 0 ? "— " + detail : "")}".TrimEnd());
+    }
+
+    public static async Task<int> RunInstall(AppSettings settings)
+    {
+        var sb = new StringBuilder();
+        var errors = 0;
+        var game = settings.Games.FirstOrDefault(g => g.Key.Equals("sotf", StringComparison.OrdinalIgnoreCase)) ?? settings.Games.First();
+        var profile = Path.Combine(AppPaths.Root, "selftest-profile");
+        try
+        {
+            if (Directory.Exists(profile)) Directory.Delete(profile, true);
+            Directory.CreateDirectory(profile);
+
+            var result = await ModSources.Thunderstore.GetCatalogAsync(game, true);
+            var catalog = result.Mods;
+            Check(sb, ref errors, "catalogue", catalog.Count > 0, $"{catalog.Count} paquets");
+
+            var nebula = catalog.FirstOrDefault(p => p.Name.Equals("Nebula_Menu", StringComparison.OrdinalIgnoreCase));
+            Check(sb, ref errors, "paquet Nebula_Menu trouve", nebula != null, nebula?.DisplayVersion ?? "");
+            if (nebula == null) return Finish(sb, errors, "selftest-install.txt");
+
+            var progress = new Progress<string>(s => sb.AppendLine("  .. " + s));
+            var done = await ModManager.InstallAsync(game, profile, ModSources.Thunderstore, catalog, nebula, progress);
+            Check(sb, ref errors, "installation + dependances", done.Count >= 2, string.Join(", ", done));
+
+            var mods = InstalledStore.Load(profile);
+            var bep = mods.FirstOrDefault(m => m.Name.Contains("BepInEx", StringComparison.OrdinalIgnoreCase));
+            var nm = mods.FirstOrDefault(m => m.Name.Equals("Nebula_Menu", StringComparison.OrdinalIgnoreCase));
+            Check(sb, ref errors, "BepInEx installe", bep != null, bep?.VersionNumber ?? "");
+            Check(sb, ref errors, "Nebula installe", nm != null, nm?.VersionNumber ?? "");
+            Check(sb, ref errors, "core BepInEx present", File.Exists(Path.Combine(profile, "BepInEx", "core", "BepInEx.Unity.IL2CPP.dll")));
+            Check(sb, ref errors, "NebulaMenu.dll present", nm != null && nm.Files.Any(f => f.EndsWith("NebulaMenu.dll", StringComparison.OrdinalIgnoreCase)));
+            Check(sb, ref errors, "fichiers listes presents", mods.SelectMany(m => m.Files).All(f => File.Exists(Path.Combine(profile, f))));
+
+            if (nm != null)
+            {
+                ModManager.SetEnabled(profile, nm, false);
+                Check(sb, ref errors, "desactivation deplace les fichiers", !File.Exists(Path.Combine(profile, nm.Files[0])) &&
+                      File.Exists(Path.Combine(profile, ".disabled", nm.Files[0])));
+                Check(sb, ref errors, "installed.json reflete desactive", !InstalledStore.Load(profile).First(m => m.FullName == nm.FullName).Enabled);
+                var nm2 = InstalledStore.Load(profile).First(m => m.FullName == nm.FullName);
+                ModManager.SetEnabled(profile, nm2, true);
+                Check(sb, ref errors, "reactivation restaure les fichiers", File.Exists(Path.Combine(profile, nm.Files[0])));
+            }
+
+            // Description detaillee Thunderstore (README officiel + cache)
+            var details = await ModSources.Thunderstore.GetDetailsAsync(game, nebula, null);
+            Check(sb, ref errors, "description detaillee Thunderstore", details.Markdown.Length > 200, $"{details.Markdown.Length} caracteres");
+
+            // Zip-slip
+            var evil = Path.Combine(Path.GetTempPath(), "kiwihub-evil-" + Guid.NewGuid().ToString("N") + ".zip");
+            using (var zip = System.IO.Compression.ZipFile.Open(evil, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("BepInEx/../../evil.txt");
+                await using var w = new StreamWriter(entry.Open());
+                await w.WriteAsync("x");
+            }
+            var rejected = false;
+            try { ModManager.ExtractZip(evil, profile); } catch (InvalidOperationException) { rejected = true; }
+            Check(sb, ref errors, "zip-slip refuse", rejected);
+            Check(sb, ref errors, "evil.txt non cree hors profil", !File.Exists(Path.Combine(profile, "..", "evil.txt")));
+            try { File.Delete(evil); } catch { }
+
+            // Import local dll
+            var fakeDll = Path.Combine(Path.GetTempPath(), "KiwiTestMod-" + Guid.NewGuid().ToString("N") + ".dll");
+            await File.WriteAllBytesAsync(fakeDll, new byte[] { 0x4D, 0x5A });
+            var local = ModManager.ImportLocal(profile, fakeDll, Loaders.For(game));
+            Check(sb, ref errors, "import local dll", local.Files.Count == 1 && File.Exists(Path.Combine(profile, local.Files[0])), local.Files.FirstOrDefault() ?? "");
+            ModManager.Uninstall(profile, InstalledStore.Load(profile).First(m => m.FullName == local.FullName));
+            Check(sb, ref errors, "desinstallation locale nettoie", !File.Exists(Path.Combine(profile, local.Files[0])));
+            try { File.Delete(fakeDll); } catch { }
+
+            // Desinstallation Nebula
+            if (nm != null)
+            {
+                var nmNow = InstalledStore.Load(profile).First(m => m.FullName == nm.FullName);
+                ModManager.Uninstall(profile, nmNow);
+                Check(sb, ref errors, "desinstallation Nebula", !InstalledStore.Load(profile).Any(m => m.FullName == nm.FullName));
+                Check(sb, ref errors, "DLL Nebula supprimee", !File.Exists(Path.Combine(profile, nm.Files[0])));
+                Check(sb, ref errors, "BepInEx intact apres desinstallation", File.Exists(Path.Combine(profile, "BepInEx", "core", "BepInEx.Unity.IL2CPP.dll")));
+            }
+
+            // Export / import profil
+            var exportZip = Path.Combine(Path.GetTempPath(), "kiwihub-export-" + Guid.NewGuid().ToString("N") + ".zip");
+            ModManager.ExportProfile(profile, exportZip);
+            var imported = Path.Combine(AppPaths.Root, "selftest-imported");
+            if (Directory.Exists(imported)) Directory.Delete(imported, true);
+            ModManager.ImportProfile(exportZip, imported);
+            Check(sb, ref errors, "export/import profil", File.Exists(Path.Combine(imported, "installed.json")) &&
+                  File.Exists(Path.Combine(imported, "BepInEx", "core", "BepInEx.Unity.IL2CPP.dll")));
+            try { File.Delete(exportZip); } catch { }
+            try { Directory.Delete(imported, true); } catch { }
+
+            // Dry-run SOTF
+            var cmd = Launcher.Describe(game, profile, false);
+            Check(sb, ref errors, "dry-run SOTF", cmd.Contains("--doorstop-target-assembly") && cmd.Contains(profile), cmd);
+        }
+        catch (Exception ex)
+        {
+            errors++;
+            sb.AppendLine("[EXCEPTION] " + ex);
+        }
+        finally
+        {
+            try { InjectionManager.RestoreInjection(game); } catch { }
+            try { if (Directory.Exists(profile)) Directory.Delete(profile, true); } catch { }
+        }
+
+        return Finish(sb, errors, "selftest-install.txt");
+    }
+
+    public static async Task<int> RunCw(AppSettings settings)
+    {
+        var sb = new StringBuilder();
+        var errors = 0;
+        var game = settings.Games.FirstOrDefault(g => g.Key.Equals("content-warning", StringComparison.OrdinalIgnoreCase)
+            || g.Community.Equals("content-warning", StringComparison.OrdinalIgnoreCase));
+        var profile = Path.Combine(AppPaths.Root, "selftest-cw-profile");
+        string? gameDir = null;
+        string? originalPreloaderHash = null;
+        bool hadWinhttp = false, hadDoorstop = false, hadVersion = false, hadPluginsDir = false, hadCoreDir = false;
+
+        try
+        {
+            if (game == null) { Check(sb, ref errors, "jeu Content Warning configure", false, "absent de settings.json"); return Finish(sb, errors, "selftest-cw.txt"); }
+            Check(sb, ref errors, "jeu Content Warning configure", true, $"{game.Key} / {game.Loader} / {game.Community}");
+            Check(sb, ref errors, "executable CW present", File.Exists(game.Exe), game.Exe);
+            gameDir = Path.GetDirectoryName(game.Exe);
+            if (gameDir == null || !Directory.Exists(gameDir)) { Check(sb, ref errors, "dossier du jeu", false); return Finish(sb, errors, "selftest-cw.txt"); }
+
+            // Detection
+            var det = GameDetector.DetectFromExe(game.Exe);
+            Check(sb, ref errors, "detection Unity Mono", det.Unity.IsUnity && det.Unity.Backend == "Mono", $"version={det.Unity.Version} backend={det.Unity.Backend}");
+            Check(sb, ref errors, "loader suggere BepInExMono", det.SuggestedLoader == Loaders.BepInExMono.Id, det.SuggestedLoader);
+            Check(sb, ref errors, "Steam suggere Jamais (pas de steam_api)", det.SuggestedSteamMode == SteamMode.Never && !det.HasSteamApi);
+            Check(sb, ref errors, "layout BepInEx 5 Mono", Loaders.For(game).Id == Loaders.BepInExMono.Id);
+
+            // Validation des noms de profils (anti-traversee)
+            Check(sb, ref errors, "nom profil '..\\evil' refuse", ProfileManager.ValidateName("..\\evil") != null);
+            bool threw = false;
+            try { ProfileManager.Dir(game, "..\\evil"); } catch (InvalidOperationException) { threw = true; }
+            Check(sb, ref errors, "Dir() bloque la traversee", threw);
+
+            // Etat initial du dossier du jeu
+            var preloader = Path.Combine(gameDir, "BepInEx", "core", "BepInEx.Preloader.dll");
+            hadWinhttp = File.Exists(Path.Combine(gameDir, "winhttp.dll"));
+            hadDoorstop = File.Exists(Path.Combine(gameDir, "doorstop_config.ini"));
+            hadVersion = File.Exists(Path.Combine(gameDir, ".doorstop_version"));
+            hadPluginsDir = Directory.Exists(Path.Combine(gameDir, "BepInEx", "plugins"));
+            hadCoreDir = Directory.Exists(Path.Combine(gameDir, "BepInEx", "core"));
+            if (File.Exists(preloader)) originalPreloaderHash = HashFile(preloader);
+            Check(sb, ref errors, "etat initial CW releve", true,
+                $"preloader={(originalPreloaderHash != null ? "present" : "absent")} winhttp={hadWinhttp} doorstop={hadDoorstop} plugins={hadPluginsDir}");
+
+            if (Directory.Exists(profile)) Directory.Delete(profile, true);
+            Directory.CreateDirectory(profile);
+
+            // Catalogue content-warning + BepInExPack 5.4.2305
+            var result = await ModSources.Thunderstore.GetCatalogAsync(game, true);
+            var catalog = result.Mods;
+            Check(sb, ref errors, "catalogue content-warning", catalog.Count > 1000, $"{catalog.Count} paquets");
+            var bep = catalog.FirstOrDefault(m => m.Id.Equals("BepInEx-BepInExPack", StringComparison.OrdinalIgnoreCase));
+            Check(sb, ref errors, "pack BepInEx-BepInExPack 5.4.2305", bep?.Latest?.Version == "5.4.2305", bep?.Latest?.Version ?? "absent");
+
+            // Compatibilite : un pack IL2CPP doit etre refuse sur CW (Mono)
+            var fakeIl2Cpp = new CatalogMod { Id = "BepInEx-BepInExPack_IL2CPP", Name = "BepInExPack_IL2CPP" };
+            Check(sb, ref errors, "pack IL2CPP refuse sur BepInExMono", Loaders.CompatibilityError(game, fakeIl2Cpp, null) != null);
+
+            // Un mod de reference avec dependance BepInEx
+            var mod = catalog.FirstOrDefault(m => m.Id.Equals("RugbugRedfern-MyceliumNetworking", StringComparison.OrdinalIgnoreCase))
+                      ?? catalog.FirstOrDefault(m => !Loaders.IsLoaderPackage(m) && m.Latest != null && m.Latest.Dependencies.Any(d => d.StartsWith("BepInEx-BepInExPack-", StringComparison.OrdinalIgnoreCase)));
+            Check(sb, ref errors, "mod de reference trouve", mod != null, mod?.Id ?? "");
+            if (mod == null) return Finish(sb, errors, "selftest-cw.txt");
+
+            var progress = new Progress<string>(s => sb.AppendLine("  .. " + s));
+            var done = await ModManager.InstallAsync(game, profile, ModSources.Thunderstore, catalog, mod, progress);
+            Check(sb, ref errors, "installation BepInExPack 5.4.2305 + mod", done.Count >= 2 && done.Any(d => d.Contains("5.4.2305")), string.Join(", ", done));
+
+            var mods = InstalledStore.Load(profile);
+            var bepInst = mods.FirstOrDefault(m => m.Name.Contains("BepInEx", StringComparison.OrdinalIgnoreCase));
+            var modInst = mods.FirstOrDefault(m => m.EffectiveProjectId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase));
+            Check(sb, ref errors, "BepInEx 5.4.2305 installe dans le profil", bepInst?.VersionNumber == "5.4.2305", bepInst?.VersionNumber ?? "");
+            Check(sb, ref errors, "mod installe dans le profil", modInst != null, modInst?.VersionNumber ?? "");
+            Check(sb, ref errors, "core BepInEx 5 present (profil)", File.Exists(Path.Combine(profile, "BepInEx", "core", "BepInEx.Preloader.dll")));
+            Check(sb, ref errors, "aucun dotnet/ ni interop dans le profil Mono",
+                !Directory.Exists(Path.Combine(profile, "dotnet")) && !Directory.Exists(Path.Combine(profile, "BepInEx", "interop")));
+            Check(sb, ref errors, "fichiers listes presents", mods.SelectMany(m => m.Files).All(f => File.Exists(Path.Combine(profile, f))));
+            var modFile = modInst?.Files.FirstOrDefault();
+            Check(sb, ref errors, "plugin du mod sous BepInEx\\plugins", modFile != null && modFile.StartsWith(Path.Combine("BepInEx", "plugins"), StringComparison.OrdinalIgnoreCase), modFile ?? "");
+
+            // Injection dans le dossier du jeu + sauvegarde
+            Check(sb, ref errors, "winhttp.dll injecte dans le jeu", File.Exists(Path.Combine(gameDir, "winhttp.dll")));
+            Check(sb, ref errors, "doorstop_config.ini injecte dans le jeu", File.Exists(Path.Combine(gameDir, "doorstop_config.ini")));
+            Check(sb, ref errors, ".doorstop_version injecte dans le jeu", File.Exists(Path.Combine(gameDir, ".doorstop_version")));
+            Check(sb, ref errors, "BepInEx\\core complet dans le jeu", File.Exists(preloader) && File.Exists(Path.Combine(gameDir, "BepInEx", "core", "BepInEx.Preloader.xml")));
+            var pluginsLink = Path.Combine(gameDir, "BepInEx", "plugins");
+            Check(sb, ref errors, "jonction BepInEx\\plugins vers le profil", Directory.Exists(pluginsLink) && (File.GetAttributes(pluginsLink) & FileAttributes.ReparsePoint) != 0);
+            var manifest = InjectionManager.LoadManifest(game);
+            Check(sb, ref errors, "manifeste d'injection ecrit", manifest != null && manifest.Entries.Count > 0, $"{manifest?.Entries.Count ?? 0} elements");
+            if (originalPreloaderHash != null)
+            {
+                Check(sb, ref errors, "sauvegarde du Preloader.dll d'origine", manifest != null && manifest.Entries.Any(e => e.BackupRel != null && e.Path.EndsWith("BepInEx.Preloader.dll", StringComparison.OrdinalIgnoreCase)),
+                    manifest?.BackupDir ?? "");
+            }
+
+            // Activer / desactiver / desinstaller
+            if (modInst != null && modFile != null)
+            {
+                ModManager.SetEnabled(profile, modInst, false);
+                Check(sb, ref errors, "desactivation deplace les fichiers", !File.Exists(Path.Combine(profile, modFile)) && File.Exists(Path.Combine(profile, ".disabled", modFile)));
+                var again = InstalledStore.Load(profile).First(m => m.EffectiveProjectId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase));
+                ModManager.SetEnabled(profile, again, true);
+                Check(sb, ref errors, "reactivation restaure les fichiers", File.Exists(Path.Combine(profile, modFile)));
+                var now = InstalledStore.Load(profile).First(m => m.EffectiveProjectId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase));
+                ModManager.Uninstall(profile, now);
+                Check(sb, ref errors, "desinstallation du mod", !InstalledStore.Load(profile).Any(m => m.EffectiveProjectId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase)) && !File.Exists(Path.Combine(profile, modFile)));
+                Check(sb, ref errors, "BepInEx intact apres desinstallation", File.Exists(Path.Combine(profile, "BepInEx", "core", "BepInEx.Preloader.dll")));
+            }
+
+            // Dry-run
+            var modded = Launcher.Describe(game, profile, false);
+            var vanilla = Launcher.Describe(game, profile, true);
+            Check(sb, ref errors, "dry-run CW modde", modded == $"\"{game.Exe}\"", modded);
+            Check(sb, ref errors, "dry-run CW vanilla", vanilla == $"\"{game.Exe}\" --doorstop-enabled false", vanilla);
+
+            // Restauration du dossier du jeu
+            var restored = InjectionManager.RestoreInjection(game);
+            Check(sb, ref errors, "restauration injection", restored > 0, $"{restored} elements");
+            Check(sb, ref errors, "winhttp.dll retire du jeu", !File.Exists(Path.Combine(gameDir, "winhttp.dll")));
+            Check(sb, ref errors, "doorstop_config.ini retire du jeu", !File.Exists(Path.Combine(gameDir, "doorstop_config.ini")));
+            Check(sb, ref errors, "jonction plugins retiree", !Directory.Exists(pluginsLink));
+            Check(sb, ref errors, "BepInEx\\core hors Preloader retire", !File.Exists(Path.Combine(gameDir, "BepInEx", "core", "BepInEx.Preloader.xml")));
+            Check(sb, ref errors, "Preloader.dll d'origine restaure", File.Exists(preloader) && originalPreloaderHash != null && HashFile(preloader) == originalPreloaderHash);
+            Check(sb, ref errors, "aucun manifeste actif apres restauration", InjectionManager.LoadManifest(game) == null);
+            Check(sb, ref errors, "etat du dossier jeu identique a l'origine",
+                File.Exists(Path.Combine(gameDir, "winhttp.dll")) == hadWinhttp
+                && File.Exists(Path.Combine(gameDir, "doorstop_config.ini")) == hadDoorstop
+                && File.Exists(Path.Combine(gameDir, ".doorstop_version")) == hadVersion
+                && Directory.Exists(pluginsLink) == hadPluginsDir
+                && Directory.Exists(Path.Combine(gameDir, "BepInEx", "core")) == hadCoreDir);
+        }
+        catch (Exception ex)
+        {
+            errors++;
+            sb.AppendLine("[EXCEPTION] " + ex);
+        }
+        finally
+        {
+            if (game != null)
+            {
+                try { if (InjectionManager.LoadManifest(game) != null) InjectionManager.RestoreInjection(game); } catch { }
+            }
+            try { if (Directory.Exists(profile)) Directory.Delete(profile, true); } catch { }
+        }
+
+        return Finish(sb, errors, "selftest-cw.txt");
+    }
+
+    private sealed class SyncProgress<T> : IProgress<T>
+    {
+        private readonly Action<T> _report;
+        public SyncProgress(Action<T> report) => _report = report;
+        public void Report(T value) => _report(value);
+    }
+
+    /// <summary>Selftest Minecraft : Modrinth (catalogue, versions, installation mods\, description, progression), CurseForge hors cle, mode portable.</summary>
+    public static async Task<int> RunMinecraft(AppSettings settings)
+    {
+        var sb = new StringBuilder();
+        var errors = 0;
+        var profile = Path.Combine(AppPaths.Root, "selftest-mc-profile");
+        var imported = Path.Combine(AppPaths.Root, "selftest-mc-imported");
+        var game = new GameConfig
+        {
+            Key = "selftest-minecraft",
+            Name = "Minecraft (selftest)",
+            Kind = "minecraft",
+            Loader = Loaders.MinecraftMods.Id,
+            MinecraftLoader = "Fabric",
+            MinecraftVersion = "1.21.1",
+            ModrinthProjectType = "mod",
+            CurseForgeGameId = 432,
+            CurseForgeClassId = 6,
+            SteamMode = SteamMode.Never
+        };
+
+        try
+        {
+            if (Directory.Exists(profile)) Directory.Delete(profile, true);
+            Directory.CreateDirectory(profile);
+
+            // Mode portable (resolution du dossier de donnees)
+            var fakeBase = Path.Combine(Path.GetTempPath(), "kiwihub-portable-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(fakeBase);
+            var normalRoot = AppPaths.ResolveRoot(fakeBase);
+            File.WriteAllText(Path.Combine(fakeBase, "portable.txt"), "");
+            var portableRoot = AppPaths.ResolveRoot(fakeBase);
+            Check(sb, ref errors, "mode normal -> %APPDATA%\\KiwiHub", normalRoot.EndsWith(Path.Combine("Roaming", "KiwiHub"), StringComparison.OrdinalIgnoreCase), normalRoot);
+            Check(sb, ref errors, "mode portable -> KiwiHubData a cote de l'exe", portableRoot.Equals(Path.Combine(fakeBase, "KiwiHubData"), StringComparison.OrdinalIgnoreCase), portableRoot);
+            try { Directory.Delete(fakeBase, true); } catch { }
+
+            var layout = Loaders.For(game);
+            Check(sb, ref errors, "layout Minecraft mods/ + config/", layout.IsMinecraft && layout.PluginDir == "mods" && layout.ConfigDir == "config");
+
+            // --- Modrinth ---
+            var result = await ModSources.Modrinth.GetCatalogAsync(game, true);
+            Check(sb, ref errors, "catalogue Modrinth", result.Mods.Count > 0, result.Message);
+            var sodium = result.Mods.FirstOrDefault(m => string.Equals(m.Slug, "sodium", StringComparison.OrdinalIgnoreCase))
+                         ?? result.Mods.FirstOrDefault(m => m.Name.Contains("Sodium", StringComparison.OrdinalIgnoreCase));
+            Check(sb, ref errors, "mod de reference trouve (Sodium)", sodium != null, sodium?.Name ?? "");
+            if (sodium == null) return Finish(sb, errors, "selftest-mc.txt");
+
+            var versions = await ModSources.Modrinth.GetVersionsAsync(game, sodium);
+            var latest = versions.FirstOrDefault();
+            Check(sb, ref errors, "versions Modrinth + hash + URL https",
+                latest != null && latest.DownloadUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                && latest.Hashes.ContainsKey("sha512") && latest.FileName.EndsWith(".jar", StringComparison.OrdinalIgnoreCase),
+                $"{versions.Count} versions, derniere {latest?.Version} ({latest?.FileName})");
+
+            var badVer = new CatalogVersion { Version = "0", Loader = "Forge", GameVersion = "1.20.1" };
+            var compat = ModSources.Modrinth.CompatibilityError(game, sodium, badVer);
+            Check(sb, ref errors, "incompatibilite loader/version signalee", compat != null, compat ?? "");
+
+            var progressLines = new List<string>();
+            var progress = new SyncProgress<string>(s => { progressLines.Add(s); sb.AppendLine("  .. " + s); });
+            double maxPct = 0;
+            var percent = new SyncProgress<double>(p => { if (p > maxPct) maxPct = p; });
+            var done = await ModManager.InstallAsync(game, profile, ModSources.Modrinth, result.Mods, sodium, progress, default, percent);
+            Check(sb, ref errors, "installation Modrinth + dependances", done.Count >= 1 && done.Any(d => d.StartsWith(sodium.Name, StringComparison.OrdinalIgnoreCase)), string.Join(", ", done));
+            Check(sb, ref errors, "progression telechargement rapportee", maxPct >= 0.99 && progressLines.Any(l => l.Contains("%")), $"max={maxPct * 100:0} %");
+
+            var mods = InstalledStore.Load(profile);
+            var sodiumInstalled = mods.FirstOrDefault(m => m.Source == "modrinth" && m.EffectiveProjectId == sodium.Id);
+            Check(sb, ref errors, "Sodium installe dans installed.json", sodiumInstalled != null, sodiumInstalled?.VersionNumber ?? "");
+            Check(sb, ref errors, "fichiers .jar dans mods\\", mods.Count > 0 && mods.SelectMany(m => m.Files).All(f => f.StartsWith("mods\\", StringComparison.OrdinalIgnoreCase) && f.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(profile, f))),
+                string.Join(", ", mods.SelectMany(m => m.Files).Take(4)));
+            Check(sb, ref errors, "aucun BepInEx dans le profil Minecraft", !Directory.Exists(Path.Combine(profile, "BepInEx")));
+
+            // Description detaillee officielle (body + galerie, en cache)
+            var details = await ModSources.Modrinth.GetDetailsAsync(game, sodium, null);
+            Check(sb, ref errors, "description detaillee Modrinth", details.Markdown.Length > 200, $"{details.Markdown.Length} caracteres, {details.Images.Count} image(s)");
+            Check(sb, ref errors, "description Modrinth en cache", DetailsCache.TryGet("modrinth", sodium.Id, sodium.DisplayVersion, out _));
+
+            // Export / import profil Minecraft
+            var exportZip = Path.Combine(Path.GetTempPath(), "kiwihub-mc-export-" + Guid.NewGuid().ToString("N") + ".zip");
+            ModManager.ExportProfile(profile, exportZip);
+            if (Directory.Exists(imported)) Directory.Delete(imported, true);
+            ModManager.ImportProfile(exportZip, imported);
+            Check(sb, ref errors, "export/import profil Minecraft",
+                File.Exists(Path.Combine(imported, "installed.json"))
+                && Directory.Exists(Path.Combine(imported, "mods"))
+                && Directory.GetFiles(Path.Combine(imported, "mods"), "*.jar").Length > 0);
+            try { File.Delete(exportZip); } catch { }
+            try { Directory.Delete(imported, true); } catch { }
+
+            // Desactivation / reactivation / desinstallation
+            if (sodiumInstalled != null)
+            {
+                ModManager.SetEnabled(profile, sodiumInstalled, false);
+                Check(sb, ref errors, "desactivation deplace les .jar", sodiumInstalled.Files.All(f => !File.Exists(Path.Combine(profile, f)) && File.Exists(Path.Combine(profile, ".disabled", f))));
+                var again = InstalledStore.Load(profile).First(m => m.Source == "modrinth" && m.EffectiveProjectId == sodium.Id);
+                ModManager.SetEnabled(profile, again, true);
+                Check(sb, ref errors, "reactivation restaure les .jar", sodiumInstalled.Files.All(f => File.Exists(Path.Combine(profile, f))));
+
+                foreach (var m in InstalledStore.Load(profile).Where(m => m.Source == "modrinth").ToList())
+                    ModManager.Uninstall(profile, m);
+                Check(sb, ref errors, "desinstallation Modrinth nettoie mods\\", !InstalledStore.Load(profile).Any(m => m.Source == "modrinth")
+                      && !sodiumInstalled.Files.Any(f => File.Exists(Path.Combine(profile, f))));
+            }
+
+            // Import local .jar
+            var fakeJar = Path.Combine(Path.GetTempPath(), "KiwiTestMod-" + Guid.NewGuid().ToString("N") + ".jar");
+            await File.WriteAllBytesAsync(fakeJar, new byte[] { 0x50, 0x4B, 0x03, 0x04 });
+            var local = ModManager.ImportLocal(profile, fakeJar, layout);
+            Check(sb, ref errors, "import local .jar -> mods\\", local.Files.Count == 1 && local.Files[0].StartsWith("mods\\", StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(profile, local.Files[0])), local.Files.FirstOrDefault() ?? "");
+            ModManager.Uninstall(profile, InstalledStore.Load(profile).First(m => m.FullName == local.FullName));
+            Check(sb, ref errors, "desinstallation locale .jar", !File.Exists(Path.Combine(profile, local.Files[0])));
+            try { File.Delete(fakeJar); } catch { }
+
+            // --- CurseForge hors cle (aucun appel reseau) ---
+            CurseForgeSource.SetApiKey("");
+            string cfCatalogError = "";
+            try { await ModSources.CurseForge.GetCatalogAsync(game, true); } catch (Exception ex) { cfCatalogError = ex.Message; }
+            Check(sb, ref errors, "CurseForge sans cle : message explicite", cfCatalogError.Contains("Cle API CurseForge absente", StringComparison.OrdinalIgnoreCase), cfCatalogError);
+
+            var manualVer = new CatalogVersion { FileName = "exemple.jar", ProjectId = "1", CurseFileId = "1", ManualUrl = "https://www.curseforge.com/minecraft/mc-mods/exemple" };
+            string cfDlError = "";
+            try { await ModSources.CurseForge.DownloadAsync(manualVer, "exemple.jar", 0); } catch (Exception ex) { cfDlError = ex.Message; }
+            Check(sb, ref errors, "CurseForge repli manuel (URL + page du mod)", cfDlError.Contains("manuellement", StringComparison.OrdinalIgnoreCase) && cfDlError.Contains("curseforge.com", StringComparison.OrdinalIgnoreCase), cfDlError);
+
+            var cfManualCompat = ModSources.CurseForge.CompatibilityError(game, sodium, badVer);
+            Check(sb, ref errors, "CurseForge incompatibilite loader/version signalee", cfManualCompat != null, cfManualCompat ?? "");
+        }
+        catch (Exception ex)
+        {
+            errors++;
+            sb.AppendLine("[EXCEPTION] " + ex);
+        }
+        finally
+        {
+            CurseForgeSource.SetApiKey(settings.CurseForgeApiKey);
+            try { if (Directory.Exists(profile)) Directory.Delete(profile, true); } catch { }
+            try { if (Directory.Exists(imported)) Directory.Delete(imported, true); } catch { }
+        }
+
+        return Finish(sb, errors, "selftest-mc.txt");
+    }
+
+    private sealed record GameSpec(string Key, string LoaderId, string LoaderPackId, string LoaderVersion, string[] PreferredMods, int MinCatalog);
+
+    /// <summary>Selftest des 4 jeux ajoutes (Schedule I, Gang Beasts, Raft, How to Fish) : catalogue, installation loader + mod + dependances, injection/restauration. Ne lance aucun jeu.</summary>
+    public static async Task<int> RunGames(AppSettings settings)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("KiwiHub selftest-games");
+        var errors = 0;
+        var specs = new[]
+        {
+            new GameSpec("schedule-i", Loaders.MelonLoader.Id, "LavaGang-MelonLoader", "0.7.5", new[] { "DooDesch-TightBeam", "WoodStudios-Christmas_in_Hyland_Point" }, 500),
+            new GameSpec("gang-beasts", Loaders.MelonLoader.Id, "LavaGang-MelonLoader", "0.7.5", new[] { "ManexDude-RemoveSharksAndBirds", "KillerTank-WavesAcrossAllMaps" }, 50),
+            new GameSpec("raft", Loaders.BepInExMono.Id, "BepInEx-BepInExPack", "5.4.2305", new[] { "100B-RaftDurability" }, 4),
+            new GameSpec("how-to-fish", Loaders.BepInExMono.Id, "BepInEx-BepInExPack", "5.4.2305", new[] { "AviDKaos-BetterShop" }, 200)
+        };
+
+        foreach (var spec in specs)
+        {
+            sb.AppendLine("=== " + spec.Key + " ===");
+            var game = settings.Games.FirstOrDefault(g => g.Key.Equals(spec.Key, StringComparison.OrdinalIgnoreCase));
+            if (game == null)
+            {
+                Check(sb, ref errors, "jeu configure dans settings.json", false, "absent");
+                continue;
+            }
+
+            var profile = Path.Combine(AppPaths.Root, "selftest-games-" + spec.Key);
+            string? gameDir = null;
+            bool hadWinhttp = false, hadDoorstop = false, hadVersion = false, hadBepInEx = false, hadMelon = false, hadPluginsLink = false;
+            int melonFilesBefore = 0;
+            try
+            {
+                Check(sb, ref errors, "jeu configure", true, $"{game.Key} / loader={game.Loader} / communaute={game.Community} / steam={game.SteamMode}");
+                var layout = Loaders.For(game);
+                bool melon = layout.Id == Loaders.MelonLoader.Id;
+                Check(sb, ref errors, "layout " + spec.LoaderId, layout.Id == spec.LoaderId, layout.Id);
+                Check(sb, ref errors, "executable present", File.Exists(game.Exe), game.Exe);
+                gameDir = Path.GetDirectoryName(game.Exe);
+                if (gameDir == null || !Directory.Exists(gameDir)) { Check(sb, ref errors, "dossier du jeu", false); continue; }
+
+                var det = GameDetector.DetectFromExe(game.Exe);
+                var expectedBackend = melon ? "IL2CPP" : "Mono";
+                Check(sb, ref errors, "detection Unity " + expectedBackend, det.Unity.IsUnity && det.Unity.Backend == expectedBackend, $"version={det.Unity.Version} backend={det.Unity.Backend} suggere={det.SuggestedLoader} steamApi={det.HasSteamApi}");
+
+                hadWinhttp = File.Exists(Path.Combine(gameDir, "winhttp.dll"));
+                hadDoorstop = File.Exists(Path.Combine(gameDir, "doorstop_config.ini"));
+                hadVersion = File.Exists(Path.Combine(gameDir, ".doorstop_version"));
+                hadBepInEx = Directory.Exists(Path.Combine(gameDir, "BepInEx"));
+                hadMelon = Directory.Exists(Path.Combine(gameDir, "MelonLoader"));
+                var pluginsLink = Path.Combine(gameDir, "BepInEx", "plugins");
+                hadPluginsLink = Directory.Exists(pluginsLink) && (File.GetAttributes(pluginsLink) & FileAttributes.ReparsePoint) != 0;
+                if (hadMelon) melonFilesBefore = Directory.GetFiles(Path.Combine(gameDir, "MelonLoader"), "*", SearchOption.AllDirectories).Length;
+                Check(sb, ref errors, "etat initial du dossier jeu releve", true, $"winhttp={hadWinhttp} doorstop={hadDoorstop} bepinex={hadBepInEx} melonloader={hadMelon}({melonFilesBefore} fichiers)");
+
+                if (Directory.Exists(profile)) Directory.Delete(profile, true);
+                Directory.CreateDirectory(profile);
+
+                // Catalogue + pack loader + mod de reference
+                var result = await ModSources.Thunderstore.GetCatalogAsync(game, true);
+                var catalog = result.Mods;
+                Check(sb, ref errors, "catalogue " + game.Community, catalog.Count >= spec.MinCatalog, $"{catalog.Count} paquets");
+                var loaderPack = catalog.FirstOrDefault(m => m.Id.Equals(spec.LoaderPackId, StringComparison.OrdinalIgnoreCase));
+                Check(sb, ref errors, $"pack {spec.LoaderPackId} {spec.LoaderVersion}", loaderPack?.Latest?.Version == spec.LoaderVersion, loaderPack?.Latest?.Version ?? "absent");
+                if (loaderPack == null) continue;
+
+                var mod = spec.PreferredMods.Select(id => catalog.FirstOrDefault(m => m.Id.Equals(id, StringComparison.OrdinalIgnoreCase))).FirstOrDefault(m => m?.Latest != null)
+                          ?? catalog.FirstOrDefault(m => !Loaders.IsLoaderPackage(m) && m.Latest != null && m.Latest.FileSize > 0 && m.Latest.FileSize < 4_000_000
+                              && m.Latest.Dependencies.Any(d => d.StartsWith(spec.LoaderPackId + "-", StringComparison.OrdinalIgnoreCase)));
+                Check(sb, ref errors, "mod de reference avec dependance loader", mod != null, mod?.Latest != null ? $"{mod.Id} {mod.Latest.Version} [{string.Join(", ", mod.Latest.Dependencies)}]" : "");
+                if (mod == null) continue;
+
+                var fakeOtherPack = melon
+                    ? new CatalogMod { Id = "BepInEx-BepInExPack", Name = "BepInExPack" }
+                    : new CatalogMod { Id = "BepInEx-BepInExPack_IL2CPP", Name = "BepInExPack_IL2CPP" };
+                Check(sb, ref errors, "pack incompatible refuse", Loaders.CompatibilityError(game, fakeOtherPack, null) != null);
+
+                var progress = new Progress<string>(s => { });
+                var done = await ModManager.InstallAsync(game, profile, ModSources.Thunderstore, catalog, mod, progress);
+                Check(sb, ref errors, "installation loader + mod + dependances", done.Count >= 2 && done.Any(d => d.Contains(spec.LoaderVersion, StringComparison.OrdinalIgnoreCase)), string.Join(", ", done));
+
+                var mods = InstalledStore.Load(profile);
+                var loaderInst = mods.FirstOrDefault(m => m.EffectiveProjectId.Equals(spec.LoaderPackId, StringComparison.OrdinalIgnoreCase));
+                var modInst = mods.FirstOrDefault(m => m.EffectiveProjectId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase));
+                Check(sb, ref errors, "pack loader installe", loaderInst?.VersionNumber == spec.LoaderVersion, loaderInst?.VersionNumber ?? "absent");
+                Check(sb, ref errors, "mod installe", modInst != null, modInst?.VersionNumber ?? "absent");
+                Check(sb, ref errors, "fichiers listes presents", mods.All(m => m.Files.All(f => File.Exists(Path.Combine(profile, f)))));
+
+                var coreRel = melon ? Path.Combine("MelonLoader", "net6", "MelonLoader.dll") : Path.Combine("BepInEx", "core", "BepInEx.Preloader.dll");
+                if (melon)
+                {
+                    Check(sb, ref errors, "MelonLoader core + proxy dans le profil", File.Exists(Path.Combine(profile, coreRel)) && File.Exists(Path.Combine(profile, "winhttp.dll")));
+                    Check(sb, ref errors, "MelonLoader du jeu non modifie par l'installation", Directory.Exists(Path.Combine(gameDir, "MelonLoader")) == hadMelon
+                        && (!hadMelon || Directory.GetFiles(Path.Combine(gameDir, "MelonLoader"), "*", SearchOption.AllDirectories).Length == melonFilesBefore));
+                    Check(sb, ref errors, "mods sous Mods\\", modInst != null && modInst.Files.Count > 0 && modInst.Files.All(f => f.StartsWith("Mods\\", StringComparison.OrdinalIgnoreCase)),
+                        string.Join(", ", modInst?.Files.Take(4) ?? new List<string>()));
+                    Check(sb, ref errors, "DLL du mod presente sous Mods\\", modInst != null && modInst.Files.Any(f => f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)));
+                    bool usesFlat = modInst != null && modInst.Files.Any(f => f.StartsWith(Path.Combine("Mods", mod.Name) + "\\", StringComparison.OrdinalIgnoreCase));
+                    if (usesFlat)
+                        Check(sb, ref errors, "manifest.json conserve pour Mods\\<mod>", File.Exists(Path.Combine(profile, "Mods", mod.Name, "manifest.json")));
+                }
+                else
+                {
+                    Check(sb, ref errors, "BepInEx 5 core dans le profil", File.Exists(Path.Combine(profile, coreRel)));
+                    Check(sb, ref errors, "aucun dotnet/ ni interop dans le profil Mono", !Directory.Exists(Path.Combine(profile, "dotnet")) && !Directory.Exists(Path.Combine(profile, "BepInEx", "interop")));
+                    Check(sb, ref errors, "mods sous BepInEx\\plugins ou patchers", modInst != null && modInst.Files.Count > 0
+                        && modInst.Files.All(f => f.StartsWith(Path.Combine("BepInEx", "plugins"), StringComparison.OrdinalIgnoreCase) || f.StartsWith(Path.Combine("BepInEx", "patchers"), StringComparison.OrdinalIgnoreCase)),
+                        string.Join(", ", modInst?.Files.Take(4) ?? new List<string>()));
+                    if (mod.Id.Equals("100B-RaftDurability", StringComparison.OrdinalIgnoreCase))
+                        Check(sb, ref errors, "RaftDurability : plugins + patchers mappes", File.Exists(Path.Combine(profile, "BepInEx", "plugins", "RaftDurability.dll")) && File.Exists(Path.Combine(profile, "BepInEx", "patchers", "RaftDurability.Patcher.dll")));
+                    if (mod.Id.Equals("AviDKaos-BetterShop", StringComparison.OrdinalIgnoreCase))
+                        Check(sb, ref errors, "BetterShop : plugins\\FastBuy\\FastBuy.dll", File.Exists(Path.Combine(profile, "BepInEx", "plugins", "FastBuy", "FastBuy.dll")));
+                }
+
+                // Injection dans le dossier du jeu (sans lancer le jeu)
+                Check(sb, ref errors, "winhttp.dll injecte dans le jeu", File.Exists(Path.Combine(gameDir, "winhttp.dll")));
+                var manifest = InjectionManager.LoadManifest(game);
+                Check(sb, ref errors, "manifeste d'injection ecrit", manifest != null && manifest.Entries.Count > 0, $"{manifest?.Entries.Count ?? 0} elements");
+                if (melon)
+                {
+                    Check(sb, ref errors, "seul le proxy winhttp.dll est injecte", manifest != null && manifest.Entries.Count == 1 && manifest.Entries[0].Path.Equals("winhttp.dll", StringComparison.OrdinalIgnoreCase)
+                        && manifest.Entries[0].Written && !manifest.Entries[0].Existed);
+                    Check(sb, ref errors, "MelonLoader du jeu intact apres injection", Directory.Exists(Path.Combine(gameDir, "MelonLoader")) == hadMelon
+                        && (!hadMelon || Directory.GetFiles(Path.Combine(gameDir, "MelonLoader"), "*", SearchOption.AllDirectories).Length == melonFilesBefore));
+                }
+                else
+                {
+                    Check(sb, ref errors, "doorstop_config.ini injecte dans le jeu", File.Exists(Path.Combine(gameDir, "doorstop_config.ini")));
+                    Check(sb, ref errors, ".doorstop_version injecte dans le jeu", File.Exists(Path.Combine(gameDir, ".doorstop_version")));
+                    Check(sb, ref errors, "BepInEx\\core complet dans le jeu", File.Exists(Path.Combine(gameDir, coreRel)) && File.Exists(Path.Combine(gameDir, "BepInEx", "core", "BepInEx.Preloader.xml")));
+                    Check(sb, ref errors, "jonction BepInEx\\plugins vers le profil", Directory.Exists(pluginsLink) && (File.GetAttributes(pluginsLink) & FileAttributes.ReparsePoint) != 0
+                        && Path.GetFullPath(Path.Combine(profile, "BepInEx", "plugins")).Equals(Directory.ResolveLinkTarget(pluginsLink, true)?.FullName ?? "", StringComparison.OrdinalIgnoreCase),
+                        Directory.ResolveLinkTarget(pluginsLink, true)?.FullName ?? "");
+                }
+
+                // Activer / desactiver / desinstaller
+                if (modInst != null && modInst.Files.Count > 0)
+                {
+                    var modFile = modInst.Files[0];
+                    ModManager.SetEnabled(profile, modInst, false);
+                    Check(sb, ref errors, "desactivation deplace les fichiers", !File.Exists(Path.Combine(profile, modFile)) && File.Exists(Path.Combine(profile, ".disabled", modFile)));
+                    var again = InstalledStore.Load(profile).First(m => m.EffectiveProjectId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase));
+                    ModManager.SetEnabled(profile, again, true);
+                    Check(sb, ref errors, "reactivation restaure les fichiers", File.Exists(Path.Combine(profile, modFile)));
+                    var now = InstalledStore.Load(profile).First(m => m.EffectiveProjectId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase));
+                    ModManager.Uninstall(profile, now);
+                    Check(sb, ref errors, "desinstallation du mod", !InstalledStore.Load(profile).Any(m => m.EffectiveProjectId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase)) && !File.Exists(Path.Combine(profile, modFile)));
+                    Check(sb, ref errors, "loader intact apres desinstallation", File.Exists(Path.Combine(profile, coreRel)));
+                }
+
+                // Dry-run (aucun lancement)
+                var modded = Launcher.Describe(game, profile, false);
+                var vanilla = Launcher.Describe(game, profile, true);
+                if (melon)
+                {
+                    Check(sb, ref errors, "dry-run modde", modded == $"\"{game.Exe}\" --melonloader.basedir \"{profile}\" --melonloader.nosfmanifest", modded);
+                    Check(sb, ref errors, "dry-run vanilla", vanilla == $"\"{game.Exe}\" --no-mods", vanilla);
+                }
+                else
+                {
+                    Check(sb, ref errors, "dry-run modde", modded == $"\"{game.Exe}\"", modded);
+                    Check(sb, ref errors, "dry-run vanilla", vanilla == $"\"{game.Exe}\" --doorstop-enabled false", vanilla);
+                }
+
+                // Restauration complete du dossier du jeu
+                var restored = InjectionManager.RestoreInjection(game);
+                Check(sb, ref errors, "restauration injection", restored > 0, $"{restored} elements");
+                Check(sb, ref errors, "winhttp.dll retire du jeu", File.Exists(Path.Combine(gameDir, "winhttp.dll")) == hadWinhttp);
+                Check(sb, ref errors, "aucun manifeste actif apres restauration", InjectionManager.LoadManifest(game) == null);
+                bool linkNow = Directory.Exists(pluginsLink) && (File.GetAttributes(pluginsLink) & FileAttributes.ReparsePoint) != 0;
+                Check(sb, ref errors, "etat du dossier jeu identique a l'origine",
+                    File.Exists(Path.Combine(gameDir, "winhttp.dll")) == hadWinhttp
+                    && File.Exists(Path.Combine(gameDir, "doorstop_config.ini")) == hadDoorstop
+                    && File.Exists(Path.Combine(gameDir, ".doorstop_version")) == hadVersion
+                    && Directory.Exists(Path.Combine(gameDir, "BepInEx")) == hadBepInEx
+                    && Directory.Exists(Path.Combine(gameDir, "MelonLoader")) == hadMelon
+                    && linkNow == hadPluginsLink
+                    && (hadMelon == false || Directory.GetFiles(Path.Combine(gameDir, "MelonLoader"), "*", SearchOption.AllDirectories).Length == melonFilesBefore)
+                    && !File.Exists(Path.Combine(gameDir, "BepInEx", "core", "BepInEx.Preloader.xml")));
+            }
+            catch (Exception ex)
+            {
+                errors++;
+                sb.AppendLine("[EXCEPTION] " + ex);
+            }
+            finally
+            {
+                try { if (InjectionManager.LoadManifest(game) != null) InjectionManager.RestoreInjection(game); } catch { }
+                try { if (Directory.Exists(profile)) Directory.Delete(profile, true); } catch { }
+            }
+        }
+
+        return Finish(sb, errors, "selftest-games.txt");
+    }
+
+    /// <summary>Rapport de scan complet de la machine (lecture seule) : duree, jeux trouves par source et par moteur.</summary>
+    public static Task<int> RunScanReport()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("KiwiHub scan-report");
+        var result = GameScanner.Scan(new GameScanner.Options { IncludeDeep = true });
+        sb.AppendLine($"duree: {result.Duration.TotalSeconds:0.0}s dossiers={result.DirsScanned}");
+        sb.AppendLine($"jeux: {result.All.Count}");
+        foreach (var grp in result.All.GroupBy(g => g.Source).OrderByDescending(g => g.Count()))
+            sb.AppendLine($"  source {grp.Key}: {grp.Count()}");
+        foreach (var grp in result.All.GroupBy(g => g.Engine).OrderByDescending(g => g.Count()))
+            sb.AppendLine($"  moteur {grp.Key}: {grp.Count()}");
+        sb.AppendLine("liste:");
+        foreach (var g in result.All.OrderBy(g => g.Source).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase))
+            sb.AppendLine($"  {g.Name} [{g.Source} | {g.Engine} {g.Backend} | loader={g.SuggestedLoader} | {g.ModdingStatus}] {g.Exe}");
+        var text = sb.ToString();
+        Console.Write(text);
+        try { File.WriteAllText(Path.Combine(AppPaths.Root, "scan-report.txt"), text, Encoding.UTF8); } catch { }
+        return Task.FromResult(0);
+    }
+
+    /// <summary>Selftest detection : fixtures Unity/Unreal/Godot/GameMaker, manifeste Epic, fusion, communautes, config, pre-verification, puis scan reel en lecture seule.</summary>
+    public static async Task<int> RunScan(AppSettings settings)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("KiwiHub selftest-scan");
+        var errors = 0;
+        var fixture = Path.Combine(Path.GetTempPath(), "kiwihub-scan-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(fixture);
+            string Touch(params string[] parts)
+            {
+                var p = Path.Combine(new[] { fixture }.Concat(parts).ToArray());
+                Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+                File.WriteAllText(p, "x");
+                return p;
+            }
+
+            // --- Fixtures de jeux ---
+            var monoExe = Touch("UnityMono", "UnityMono.exe");
+            Touch("UnityMono", "UnityPlayer.dll");
+            Touch("UnityMono", "UnityMono_Data", "Managed", "Assembly-CSharp.dll");
+            Touch("UnityMono", "MonoBleedingEdge", "mono.exe");
+            var il2Exe = Touch("UnityIl2", "UnityIl2.exe");
+            Touch("UnityIl2", "UnityPlayer.dll");
+            Touch("UnityIl2", "GameAssembly.dll");
+            Touch("UnityIl2", "UnityIl2_Data", "il2cpp_data", "Metadata", "global-metadata.dat");
+            Touch("UnityIl2", "EasyAntiCheat", "EasyAntiCheat.exe");
+            var unrealExe = Touch("UnrealGame", "UnrealGame", "Binaries", "Win64", "UnrealGame-Win64-Shipping.exe");
+            Touch("UnrealGame", "UnrealGame", "Content", "Paks", "UnrealGame-Windows.pak");
+            var godotExe = Touch("GodotGame", "GodotGame.exe");
+            Touch("GodotGame", "GodotGame.pck");
+            var gmExe = Touch("GameMakerGame", "GameMakerGame.exe");
+            Touch("GameMakerGame", "data.win");
+            Touch("Tools", "readme.txt");
+            Touch("Tools", "cleaner.exe");
+            Touch("Windows", "Hidden.exe"); // dossier exclu du scan
+            Touch("Windows", "UnityPlayer.dll");
+            Touch("Windows", "Hidden_Data", "Managed", "Assembly-CSharp.dll");
+
+            var raw = GameScanner.ScanDeep(new[] { fixture }, null, out var dirs);
+            var found = GameScanner.Merge(raw);
+            foreach (var g in found) GameScanner.Enrich(g);
+            var byExe = found.ToDictionary(g => GameSources.NormalizeExe(g.Exe));
+            DetectedGame? Find(string exe) => byExe.TryGetValue(GameSources.NormalizeExe(exe), out var g) ? g : null;
+
+            Check(sb, ref errors, "scan profond : 5 jeux trouves", found.Count == 5, $"{found.Count} trouve(s), {dirs} dossiers");
+            var mono = Find(monoExe);
+            Check(sb, ref errors, "Unity Mono detecte", mono != null && mono.Engine == "Unity" && mono.Backend == "Mono" && mono.SuggestedLoader == Loaders.BepInExMono.Id && mono.Name == "UnityMono",
+                mono == null ? "absent" : $"{mono.Engine} {mono.Backend} {mono.SuggestedLoader} nom={mono.Name}");
+            var il2 = Find(il2Exe);
+            Check(sb, ref errors, "Unity IL2CPP detecte", il2 != null && il2.Engine == "Unity" && il2.Backend == "IL2CPP" && il2.SuggestedLoader == Loaders.BepInExIL2CPP.Id,
+                il2 == null ? "absent" : $"{il2.Engine} {il2.Backend} {il2.SuggestedLoader}");
+            Check(sb, ref errors, "anti-triche Easy Anti-Cheat detecte", il2 != null && il2.AntiCheat == "Easy Anti-Cheat" && il2.ModdingStatus.StartsWith("Anti-triche"), il2?.AntiCheat ?? "");
+            var unreal = Find(unrealExe);
+            Check(sb, ref errors, "Unreal detecte (non moddable, UE4SS 0.7)", unreal != null && unreal.Engine == "Unreal" && unreal.SuggestedLoader == Loaders.None.Id && !unreal.IsModdable && unreal.Name == "UnrealGame",
+                unreal == null ? "absent" : $"{unreal.Engine} {unreal.SuggestedLoader} nom={unreal.Name} dossier={unreal.InstallDir}");
+            var godot = Find(godotExe);
+            Check(sb, ref errors, "Godot detecte", godot != null && godot.Engine == "Godot" && godot.SuggestedLoader == Loaders.None.Id, godot?.Engine ?? "absent");
+            var gm = Find(gmExe);
+            Check(sb, ref errors, "GameMaker detecte", gm != null && gm.Engine == "GameMaker" && gm.SuggestedLoader == Loaders.None.Id, gm?.Engine ?? "absent");
+            Check(sb, ref errors, "dossier Windows ignore", found.All(g => !g.Exe.Contains("Hidden.exe", StringComparison.OrdinalIgnoreCase)));
+            Check(sb, ref errors, "outil sans moteur ignore", found.All(g => !g.Exe.Contains("cleaner.exe", StringComparison.OrdinalIgnoreCase)));
+
+            Check(sb, ref errors, "nettoyage des noms de dossiers",
+                GameDetector.CleanGameName("Gang.Beasts.Build.15116041") == "Gang Beasts"
+                && GameDetector.CleanGameName("Schedule I (v0.4.6f13)") == "Schedule I"
+                && GameDetector.CleanGameName("Raft v1.09 By STG GEGE") == "Raft"
+                && GameDetector.CleanGameName("Sons Of The Forest (Build 03102025)") == "Sons Of The Forest"
+                && GameDetector.CleanGameName("How to Fish (v1.0.10)") == "How to Fish"
+                && GameDetector.CleanGameName("Thief.Simulator.2.v1.27c") == "Thief Simulator 2",
+                string.Join(" | ", new[] { "Gang.Beasts.Build.15116041", "Raft v1.09 By STG GEGE", "Thief.Simulator.2.v1.27c" }.Select(GameDetector.CleanGameName)));
+
+            var steamWins = GameScanner.Merge(new[]
+            {
+                new DetectedGame { Exe = monoExe, Name = "Unity Mono", Source = "disk" },
+                new DetectedGame { Exe = monoExe, Name = "Unity Mono", Source = "steam", SteamAppId = 1234 }
+            });
+            Check(sb, ref errors, "fusion : la source launcher gagne", steamWins.Count == 1 && steamWins[0].Source == "steam" && steamWins[0].SteamAppId == 1234,
+                steamWins.Count == 1 ? steamWins[0].Source : "?");
+
+            var epicJson = System.Text.Json.JsonSerializer.Serialize(new { DisplayName = "Test Epic Game", InstallLocation = Path.Combine(fixture, "UnityMono"), LaunchExecutable = "UnityMono.exe" });
+            var epic = GameSources.ParseEpicManifest(epicJson);
+            Check(sb, ref errors, "manifeste Epic : jeu accepte", epic != null && epic.Name == "Test Epic Game" && GameSources.NormalizeExe(epic.Exe) == GameSources.NormalizeExe(monoExe), epic?.Exe ?? "absent");
+            var fabJson = System.Text.Json.JsonSerializer.Serialize(new { DisplayName = "Fab UE Plugin", InstallLocation = Path.Combine(fixture, "Tools"), LaunchExecutable = "" });
+            Check(sb, ref errors, "manifeste Epic : plugin ignore", GameSources.ParseEpicManifest(fabJson) == null);
+
+            var comms = new List<CommunityInfo>
+            {
+                new() { Identifier = "gang-beasts", Name = "Gang Beasts" },
+                new() { Identifier = "schedule-i", Name = "Schedule I" },
+                new() { Identifier = "sons-of-the-forest", Name = "Sons Of The Forest" }
+            };
+            Check(sb, ref errors, "communaute : nom exact", GameScanner.MatchCommunity("Gang Beasts", comms) == "gang-beasts");
+            Check(sb, ref errors, "communaute : nom compact", GameScanner.MatchCommunity("SonsOfTheForest", comms) == "sons-of-the-forest");
+            Check(sb, ref errors, "communaute : dossier nettoye", GameScanner.MatchCommunity("Schedule I (v0.4.6f13)", comms) == "schedule-i");
+            Check(sb, ref errors, "communaute : inconnue -> vide", GameScanner.MatchCommunity("Jeu Inconnu XYZ", comms) == "");
+
+            var existing = new List<GameConfig>();
+            var cfgMono = SettingsStore.FromDetected(mono!, existing);
+            existing.Add(cfgMono);
+            Check(sb, ref errors, "config depuis detection : cle/loader/origine",
+                cfgMono.Key == "unity-mono" && cfgMono.Loader == Loaders.BepInExMono.Id && cfgMono.SteamMode == SteamMode.Never && cfgMono.Origin == "disk" && cfgMono.LaunchVanillaArgs == "--doorstop-enabled false",
+                $"{cfgMono.Key} {cfgMono.Loader} {cfgMono.SteamMode}");
+            var cfgMono2 = SettingsStore.FromDetected(mono!, existing);
+            Check(sb, ref errors, "cle unique en cas de doublon", cfgMono2.Key == "unity-mono-2", cfgMono2.Key);
+            var cfgMc = SettingsStore.FromDetected(new DetectedGame { Name = "Minecraft", Exe = monoExe, Source = "minecraft", Kind = "minecraft", Engine = "Minecraft", SuggestedLoader = Loaders.MinecraftMods.Id, MinecraftVersion = "1.21" }, existing);
+            Check(sb, ref errors, "config Minecraft detectee", cfgMc.IsMinecraft && cfgMc.Loader == Loaders.MinecraftMods.Id && cfgMc.MinecraftVersion == "1.21" && cfgMc.Community == "",
+                $"{cfgMc.Kind} {cfgMc.Loader} {cfgMc.MinecraftVersion}");
+            var steamCfg = SettingsStore.FromDetected(new DetectedGame { Name = "Test Steam", Exe = monoExe, Source = "steam", SteamAppId = 480, Engine = "Unity", SuggestedLoader = Loaders.BepInExMono.Id, Community = "gang-beasts" }, existing);
+            Check(sb, ref errors, "config Steam : appid + mode Auto + catalogue", steamCfg.SteamMode == SteamMode.Auto && steamCfg.SteamAppId == 480 && steamCfg.Community == "gang-beasts",
+                $"{steamCfg.SteamMode} {steamCfg.SteamAppId} {steamCfg.Community}");
+
+            var cands = GameScanner.MergeCandidates(found, new[] { cfgMono }, new[] { GameSources.NormalizeExe(godotExe) });
+            Check(sb, ref errors, "candidats : configures et ignores exclus",
+                cands.Count == 3 && cands.All(c => c.Engine != "Godot") && cands.All(c => !GameSources.NormalizeExe(c.Exe).Equals(GameSources.NormalizeExe(monoExe), StringComparison.OrdinalIgnoreCase)),
+                $"{cands.Count} candidat(s)");
+
+            // Filtre 0.7 : uniquement les jeux moddables (Unity + catalogue, ou Minecraft), sans anti-triche, doublons regroupes
+            var sMono = new DetectedGame { Name = "Unity Mono", Exe = monoExe, Source = "disk", Engine = "Unity", Backend = "Mono", SuggestedLoader = Loaders.BepInExMono.Id, Community = "communaute-a", RealMods = 12 };
+            var sMono2 = new DetectedGame { Name = "Unity Mono", Exe = @"G:\copie\UnityMono.exe", Source = "disk", Engine = "Unity", Backend = "Mono", SuggestedLoader = Loaders.BepInExMono.Id, Community = "communaute-a", RealMods = 12 };
+            var sSteam = new DetectedGame { Name = "Unity Mono", Exe = @"C:\Steam\UnityMono.exe", Source = "steam", Engine = "Unity", Backend = "Mono", SuggestedLoader = Loaders.BepInExMono.Id, Community = "communaute-a", RealMods = 12 };
+            var sFew = new DetectedGame { Name = "Peu De Mods", Exe = @"F:\x\PeuDeMods.exe", Engine = "Unity", Backend = "IL2CPP", SuggestedLoader = Loaders.MelonLoader.Id, Community = "communaute-faible", RealMods = 1 };
+            var sNoCat = new DetectedGame { Name = "Sans Catalogue", Exe = @"F:\x\SansCatalogue.exe", Engine = "Unity", SuggestedLoader = Loaders.BepInExMono.Id, Community = "" };
+            var sAc = new DetectedGame { Name = "AntiCheat", Exe = @"F:\x\AntiCheat.exe", Engine = "Unity", SuggestedLoader = Loaders.BepInExIL2CPP.Id, Community = "communaute-b", AntiCheat = "Easy Anti-Cheat" };
+            var sUnreal = new DetectedGame { Name = "UnrealGame", Exe = unrealExe, Engine = "Unreal", SuggestedLoader = Loaders.None.Id, Community = "bigfoot" };
+            var sMc = new DetectedGame { Name = "Minecraft", Exe = monoExe, Kind = "minecraft", Engine = "Minecraft", SuggestedLoader = Loaders.MinecraftMods.Id };
+            var sExisting = new DetectedGame { Name = "Deja Configure", Exe = @"F:\x\DejaConfigure.exe", Engine = "Unity", SuggestedLoader = Loaders.BepInExMono.Id, Community = "communaute-c" };
+            var groups = GameScanner.SelectModdableCandidates(new List<DetectedGame> { sMono, sMono2, sSteam, sFew, sNoCat, sAc, sUnreal, sMc, sExisting },
+                new[] { new GameConfig { Key = "deja", Name = "Deja Configure", Community = "communaute-c" } });
+            var gMono = groups.FirstOrDefault(g => g.Game.Community == "communaute-a");
+            Check(sb, ref errors, "moddables : Unity+catalogue (assez de vrais mods) et Minecraft seulement (Unreal, anti-triche, sans catalogue, catalogue trop pauvre, deja configure exclus)",
+                groups.Count == 2 && gMono != null && groups.Any(g => g.Game.IsMinecraft) && groups.All(g => g.Game.Engine != "Unreal" && g.Game.AntiCheat.Length == 0 && !g.Game.Community.Equals("communaute-b", StringComparison.OrdinalIgnoreCase) && !g.Game.Community.Equals("communaute-c", StringComparison.OrdinalIgnoreCase) && !g.Game.Community.Equals("communaute-faible", StringComparison.OrdinalIgnoreCase)),
+                string.Join(", ", groups.Select(g => g.Game.Name)));
+            Check(sb, ref errors, "moddables : doublons regroupes (Steam prioritaire, 2 copies en doublons)",
+                gMono != null && gMono.Game.Source == "steam" && gMono.Duplicates.Count == 2,
+                gMono == null ? "absent" : $"source={gMono.Game.Source} doublons={gMono.Duplicates.Count}");
+
+            // --- Pre-verification de lancement ---
+            var profile = Path.Combine(fixture, "profile");
+            Directory.CreateDirectory(profile);
+            var fakeGame = new GameConfig { Key = "t", Name = "Test", Exe = monoExe, Loader = Loaders.BepInExMono.Id, DoorstopFiles = Loaders.BepInExMono.DoorstopFiles.ToList() };
+            var p1 = LaunchCheck.Problems(fakeGame, profile, false);
+            Check(sb, ref errors, "pre-verification : loader absent signale", p1.Any(p => p.Contains("loader", StringComparison.OrdinalIgnoreCase) && p.Contains("BepInEx 5 Mono")), string.Join(" | ", p1));
+            Check(sb, ref errors, "pre-verification : aucun mod actif signale", p1.Any(p => p.Contains("Aucun mod actif")), "");
+            Directory.CreateDirectory(Path.Combine(profile, "BepInEx", "core"));
+            File.WriteAllText(Path.Combine(profile, "BepInEx", "core", "BepInEx.Preloader.dll"), "x");
+            Directory.CreateDirectory(Path.Combine(profile, "BepInEx", "plugins"));
+            InstalledStore.Save(profile, new List<InstalledMod>
+            {
+                new() { Namespace = "T", Name = "Mod", FullName = "T-Mod", ProjectId = "T-Mod", VersionNumber = "1.0.0", Source = "thunderstore", Files = new List<string> { Path.Combine("BepInEx", "plugins", "Mod.dll") }, Enabled = true }
+            });
+            var p2 = LaunchCheck.Problems(fakeGame, profile, false);
+            Check(sb, ref errors, "pre-verification : fichier de mod introuvable signale", p2.Count == 1 && p2[0].Contains("introuvable"), string.Join(" | ", p2));
+            File.WriteAllText(Path.Combine(profile, "BepInEx", "plugins", "Mod.dll"), "x");
+            var p3 = LaunchCheck.Problems(fakeGame, profile, false);
+            Check(sb, ref errors, "pre-verification : tout est bon -> aucun probleme", p3.Count == 0, string.Join(" | ", p3));
+
+            // --- Machine reelle (lecture seule) ---
+            var fast = GameScanner.Merge(GameSources.DetectAll());
+            var summary = string.Join(", ", fast.GroupBy(g => g.Source).OrderByDescending(g => g.Count()).Select(g => $"{g.Key}:{g.Count()}"));
+            Check(sb, ref errors, "machine : sources rapides sans erreur", true, $"{fast.Count} jeu(x) — {summary}");
+            string[] notGames = { "Brave", "Google Chrome", "Notepad++", "WinRAR", "EA app", "Rockstar Games Launcher", "Ubisoft Connect", "Epic Games Launcher", "Steam", "NVIDIA Pilote graphique 576.52", "MSI Center SDK" };
+            Check(sb, ref errors, "machine : aucun outil evident detecte", fast.All(g => !notGames.Any(n => g.Name.Equals(n, StringComparison.OrdinalIgnoreCase))),
+                string.Join(" | ", fast.Select(g => g.Name)));
+            if (GameDetector.FindSteamGames().Count > 0)
+                Check(sb, ref errors, "machine : jeux Steam detectes", fast.Any(g => g.Source == "steam"), $"{fast.Count(g => g.Source == "steam")} Steam");
+            foreach (var g in fast) sb.AppendLine($"  machine: {g.Name} [{g.Source}] {g.Exe}");
+
+            var crackRoot = @"F:\jeux crack";
+            if (Directory.Exists(crackRoot))
+            {
+                var sw = Stopwatch.StartNew();
+                var realRaw = GameScanner.ScanDeep(new[] { crackRoot }, null, out var crackDirs);
+                sw.Stop();
+                var realFound = GameScanner.Merge(realRaw);
+                foreach (var g in realFound) GameScanner.Enrich(g);
+                Check(sb, ref errors, "reel : scan de F:\\jeux crack", realFound.Count >= 10, $"{realFound.Count} jeu(x) en {sw.Elapsed.TotalSeconds:0.0}s ({crackDirs} dossiers)");
+                Check(sb, ref errors, "reel : moteurs Unity et Unreal presents",
+                    realFound.Any(g => g.Engine == "Unity") && realFound.Any(g => g.Engine == "Unreal"),
+                    string.Join(", ", realFound.GroupBy(g => g.Engine).Select(g => $"{g.Key}:{g.Count()}")));
+                Check(sb, ref errors, "reel : Schedule I, Raft, Gang Beasts trouves",
+                    realFound.Any(g => g.Exe.EndsWith(@"\Schedule I (v0.4.6f13)\Schedule I.exe", StringComparison.OrdinalIgnoreCase))
+                    && realFound.Any(g => g.Name.Equals("Raft", StringComparison.OrdinalIgnoreCase))
+                    && realFound.Any(g => g.Name.Equals("Gang Beasts", StringComparison.OrdinalIgnoreCase)),
+                    string.Join(" | ", realFound.Select(g => g.Name).Take(30)));
+
+                var realCands = GameScanner.MergeCandidates(realFound, Array.Empty<GameConfig>(), Array.Empty<string>());
+                await GameScanner.PrepareCandidatesAsync(realCands);
+                var gb = realCands.FirstOrDefault(g => g.Name.Equals("Gang Beasts", StringComparison.OrdinalIgnoreCase));
+                Check(sb, ref errors, "reel : Gang Beasts -> catalogue gang-beasts + MelonLoader", gb != null && gb.Community == "gang-beasts" && gb.SuggestedLoader == Loaders.MelonLoader.Id,
+                    gb == null ? "absent" : $"{gb.Community} / {gb.SuggestedLoader}");
+                var s1 = realCands.FirstOrDefault(g => g.Name.Equals("Schedule I", StringComparison.OrdinalIgnoreCase));
+                Check(sb, ref errors, "reel : Schedule I -> catalogue schedule-i + MelonLoader", s1 != null && s1.Community == "schedule-i" && s1.SuggestedLoader == Loaders.MelonLoader.Id,
+                    s1 == null ? "absent" : $"{s1.Community} / {s1.SuggestedLoader}");
+                var realGroups = GameScanner.SelectModdableCandidates(realCands, Array.Empty<GameConfig>());
+                var insideLookup = await ThunderstoreSource.LookupCommunityAsync("inside-the-backrooms");
+                var insideCand = new DetectedGame { Name = "Inside the Backrooms", Exe = @"F:\x\InsideTheBackrooms.exe", Engine = "Unity", Backend = "IL2CPP", SuggestedLoader = Loaders.MelonLoader.Id, Community = "inside-the-backrooms", RealMods = insideLookup.RealMods };
+                var insideGroups = GameScanner.SelectModdableCandidates(new List<DetectedGame> { insideCand }, Array.Empty<GameConfig>());
+                Check(sb, ref errors, "reel : communautes trop pauvres exclues (Inside the Backrooms : 4 paquets dont 1 seul mod)",
+                    insideLookup.Ok && insideLookup.Count <= 6 && insideLookup.RealMods <= 2 && insideGroups.Count == 0
+                    && realGroups.Any(g => g.Game.Name.Equals("Gang Beasts", StringComparison.OrdinalIgnoreCase)),
+                    string.Join(", ", realGroups.Select(g => g.Game.Name)) + $" | inside-the-backrooms count={insideLookup.Count} realMods={insideLookup.RealMods} retenu={insideGroups.Count > 0}");
+                foreach (var g in realFound)
+                    sb.AppendLine($"  reel: {g.Name} [{g.Engine} {g.Backend}] {g.Source} -> {g.SuggestedLoader} / {g.Community}{(g.AntiCheat.Length > 0 ? " / anti-triche " + g.AntiCheat : "")} | {g.Exe}");
+            }
+            else
+            {
+                sb.AppendLine("  (F:\\jeux crack absent : scan reel ignore)");
+            }
+        }
+        catch (Exception ex)
+        {
+            errors++;
+            sb.AppendLine("[EXCEPTION] " + ex);
+        }
+        finally
+        {
+            try { if (Directory.Exists(fixture)) Directory.Delete(fixture, true); } catch { }
+        }
+        return Finish(sb, errors, "selftest-scan.txt");
+    }
+
+    private sealed class BridgeTestHost : IBridgeHost
+    {
+        public string? NextExe = null, NextFolder = null, NextSaveZip = null, NextOpenZip = null, NextModFile = null, NextSaveShare = null, NextOpenShare = null, LastOpenedFolder = null, LastOpenedUrl = null;
+        public string? PickExe(string? current) => NextExe;
+        public string? PickFolder(string? start) => NextFolder;
+        public string? PickSaveZip(string suggestedName) => NextSaveZip;
+        public string? PickOpenZip() => NextOpenZip;
+        public string? PickModFile() => NextModFile;
+        public string? PickSaveShare(string suggestedName) => NextSaveShare;
+        public string? PickOpenShare() => NextOpenShare;
+        public void OpenFolder(string path) => LastOpenedFolder = path;
+        public void OpenUrl(string url) => LastOpenedUrl = url;
+        public int WebView2Clears;
+        public Task<bool> ClearWebView2CacheAsync() { WebView2Clears++; return Task.FromResult(true); }
+    }
+
+    /// <summary>Selftest du pont UI (AppBridge) : etat, profils persistants, catalogue, details, installation, actions en lot, lancement (sans lancer de jeu), edition de jeux.</summary>
+    public static async Task<int> RunBridge(AppSettings settings)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("KiwiHub selftest-bridge");
+        var errors = 0;
+        var testRoot = Path.Combine(Path.GetTempPath(), "kiwihub-bridge-" + Guid.NewGuid().ToString("N"));
+        var fakeGame = Path.Combine(testRoot, "fakegame");
+        var fakeExe = Path.Combine(fakeGame, "Raft.exe");
+        try
+        {
+            Directory.CreateDirectory(testRoot);
+            AppPaths.RootOverride = Path.Combine(testRoot, "data");
+            Directory.CreateDirectory(AppPaths.RootOverride);
+            var json = System.Text.Json.JsonSerializer.Serialize(settings);
+            var copy = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+            Directory.CreateDirectory(fakeGame);
+            File.WriteAllText(fakeExe, "dummy");
+            var profilesRoot = Path.Combine(testRoot, "profiles");
+            copy.Games.Clear();
+            copy.Games.Add(new GameConfig
+            {
+                Key = "bridge-test", Name = "Raft (test pont)", Exe = fakeExe, Community = "raft", Loader = Loaders.BepInExMono.Id,
+                Kind = "thunderstore", SteamMode = SteamMode.Never, Origin = "disk", Engine = "Unity",
+                LaunchVanillaArgs = "--doorstop-enabled false", DoorstopFiles = Loaders.BepInExMono.DoorstopFiles.ToList(), ProfileRoot = profilesRoot
+            });
+            copy.LastGameKey = "bridge-test";
+            copy.Favorites.Clear(); copy.ScanIgnored.Clear(); copy.ScanCache.Clear(); copy.LastDeepScanUtc = null; copy.AutoScan = true;
+
+            var host = new BridgeTestHost();
+            var sent = new List<string>();
+            var bridge = new AppBridge(copy, host, m => { lock (sent) sent.Add(m); }, _ => { });
+            int seq = 0;
+
+            async Task<string> RawCall(string cmd, object? args)
+            {
+                lock (sent) sent.Clear();
+                var req = System.Text.Json.JsonSerializer.Serialize(new { id = (++seq).ToString(), cmd, args = args ?? new { } });
+                await bridge.HandleMessageAsync(req);
+                lock (sent) return sent.Last();
+            }
+            async Task<JsonElement> Call(string cmd, object? args = null)
+            {
+                using var doc = JsonDocument.Parse(await RawCall(cmd, args));
+                var root = doc.RootElement.Clone();
+                if (!root.GetProperty("ok").GetBoolean()) throw new InvalidOperationException(root.TryGetProperty("error", out var er) ? er.GetString() ?? "erreur" : "erreur");
+                return root.GetProperty("data").Clone();
+            }
+            async Task<string> CallError(string cmd, object? args = null)
+            {
+                using var doc = JsonDocument.Parse(await RawCall(cmd, args));
+                var root = doc.RootElement;
+                return root.GetProperty("ok").GetBoolean() ? "" : (root.TryGetProperty("error", out var er) ? er.GetString() ?? "" : "");
+            }
+            bool HasEvent(string name) { lock (sent) return sent.Any(m => m.Contains($"\"event\":\"{name}\"", StringComparison.Ordinal)); }
+            static string Str(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            static bool IsNull(JsonElement e, string name) => !e.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null;
+            static bool Bool(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+            static int Int(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
+            static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
+
+            var st = await Call("init");
+            Check(sb, ref errors, "init : version 0.15.0, 1 jeu, aucun profil", Str(st, "version") == "0.15.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
+            Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
+
+            st = await Call("createProfile", new { name = "test" });
+            Check(sb, ref errors, "creation de profil -> actif", Str(st, "activeProfile") == "test" && Directory.Exists(Path.Combine(profilesRoot, "test")), Str(st, "activeProfile"));
+            st = await Call("duplicateProfile", new { source = "test", name = "copie" });
+            Check(sb, ref errors, "duplication de profil -> actif", Str(st, "activeProfile") == "copie" && Directory.Exists(Path.Combine(profilesRoot, "copie")), Str(st, "activeProfile"));
+            st = await Call("renameProfile", new { source = "copie", target = "renomme" });
+            Check(sb, ref errors, "renommage du profil actif", Str(st, "activeProfile") == "renomme" && Directory.Exists(Path.Combine(profilesRoot, "renomme")) && !Directory.Exists(Path.Combine(profilesRoot, "copie")), Str(st, "activeProfile"));
+            st = await Call("selectProfile", new { profile = "test" });
+            st = await Call("init");
+            Check(sb, ref errors, "profil actif persistant (relecture etat)", Str(st, "activeProfile") == "test" && Len(st.GetProperty("games")[0], "profiles") == 2, Str(st, "activeProfile"));
+            var errProfile = await CallError("selectProfile", new { profile = "inexistant" });
+            Check(sb, ref errors, "profil inexistant refuse", errProfile.Length > 0, errProfile);
+
+            // Catalogue + details + installation
+            var cat = await Call("loadCatalog", new { sourceId = "thunderstore", force = false });
+            Check(sb, ref errors, "catalogue Raft via pont", Len(cat, "mods") >= 4 && Str(cat, "sourceId") == "thunderstore", Str(cat, "message"));
+            var det = await Call("loadDetails", new { sourceId = "thunderstore", modId = "BepInEx-BepInExPack" });
+            Check(sb, ref errors, "details BepInExPack (version 5.4.2305, description)", Str(det, "latestVersion") == "5.4.2305" && Str(det, "markdown").Length > 50 && Len(det, "versions") >= 1 && Bool(det, "compatible"),
+                $"v={Str(det, "latestVersion")} md={Str(det, "markdown").Length} versions={Len(det, "versions")}");
+            var detMod = await Call("loadDetails", new { sourceId = "thunderstore", modId = "SolomonsTriad-RaftAdminMenu" });
+            Check(sb, ref errors, "dependance BepInExPack listee", detMod.TryGetProperty("dependencies", out var dEl) && dEl.GetArrayLength() == 1 && Str(dEl[0], "name").Contains("BepInEx", StringComparison.OrdinalIgnoreCase), detMod.TryGetProperty("dependencies", out var dd) && dd.GetArrayLength() > 0 ? Str(dd[0], "name") : "aucune");
+
+            var inst = await Call("install", new { sourceId = "thunderstore", modIds = new[] { "BepInEx-BepInExPack", "SolomonsTriad-RaftAdminMenu" } });
+            Check(sb, ref errors, "installation en lot via pont (2 mods)", Len(inst, "installed") >= 2 && Len(inst, "errors") == 0, $"installes={Len(inst, "installed")} erreurs={Len(inst, "errors")}");
+            Check(sb, ref errors, "evenement installProgress emis", HasEvent("installProgress"));
+            var stAfter = inst.GetProperty("state");
+            var profs = stAfter.GetProperty("games")[0].GetProperty("profiles");
+            int modsInTest = -1;
+            foreach (var p in profs.EnumerateArray()) if (Str(p, "name") == "test") modsInTest = Int(p, "mods");
+            Check(sb, ref errors, "profil test : 2 mods comptes dans l'etat", modsInTest == 2, modsInTest.ToString());
+            Check(sb, ref errors, "fichiers installes + injection dossier jeu factice", File.Exists(Path.Combine(profilesRoot, "test", "installed.json")) && File.Exists(Path.Combine(profilesRoot, "test", "BepInEx", "core", "BepInEx.Preloader.dll")) && File.Exists(Path.Combine(fakeGame, "winhttp.dll")),
+                $"installed.json={File.Exists(Path.Combine(profilesRoot, "test", "installed.json"))} winhttp={File.Exists(Path.Combine(fakeGame, "winhttp.dll"))}");
+
+            var instList = await Call("installed");
+            Check(sb, ref errors, "liste des installes (2 actifs)", Len(instList, "mods") == 2 && Str(instList, "profile") == "test", $"mods={Len(instList, "mods")} profil={Str(instList, "profile")}");
+            await Call("setEnabled", new { mods = new[] { new { source = "thunderstore", projectId = "SolomonsTriad-RaftAdminMenu" } }, enabled = false });
+            instList = await Call("installed");
+            bool disabled = false; bool otherEnabled = false;
+            foreach (var m in instList.GetProperty("mods").EnumerateArray())
+            {
+                if (Str(m, "projectId") == "SolomonsTriad-RaftAdminMenu") disabled = !Bool(m, "enabled");
+                if (Str(m, "projectId") == "BepInEx-BepInExPack") otherEnabled = Bool(m, "enabled");
+            }
+            Check(sb, ref errors, "desactivation ciblee (RaftAdminMenu off, BepInEx on)", disabled && otherEnabled);
+            await Call("setEnabled", new { mods = new[] { new { source = "thunderstore", projectId = "SolomonsTriad-RaftAdminMenu" } }, enabled = true });
+            instList = await Call("installed");
+            bool enabledAgain = false;
+            foreach (var m in instList.GetProperty("mods").EnumerateArray()) if (Str(m, "projectId") == "SolomonsTriad-RaftAdminMenu") enabledAgain = Bool(m, "enabled");
+            Check(sb, ref errors, "reactivation", enabledAgain);
+
+            var upd = await Call("checkUpdates");
+            Check(sb, ref errors, "verification des MAJ (a jour)", Len(upd, "updates") == 0 && Int(upd, "checked") >= 2, $"checked={Int(upd, "checked")} updates={Len(upd, "updates")}");
+
+            var descMod = await Call("describe", new { vanilla = false });
+            var descVan = await Call("describe", new { vanilla = true });
+            Check(sb, ref errors, "commande moddee / vanilla", Str(descVan, "command").EndsWith("--doorstop-enabled false") && !Str(descMod, "command").Contains("--doorstop-enabled false"), Str(descVan, "command"));
+
+            // Desinstallation de tout
+            var keys = new List<object>();
+            foreach (var m in instList.GetProperty("mods").EnumerateArray()) keys.Add(new { source = Str(m, "source"), projectId = Str(m, "projectId") });
+            var stUn = await Call("uninstall", new { mods = keys.ToArray() });
+            int modsAfterUninstall = -1;
+            foreach (var p in stUn.GetProperty("games")[0].GetProperty("profiles").EnumerateArray()) if (Str(p, "name") == "test") modsAfterUninstall = Int(p, "mods");
+            Check(sb, ref errors, "desinstallation de tous les mods via pont", modsAfterUninstall == 0, modsAfterUninstall.ToString());
+
+            // Pre-verification : profil vide -> pas de lancement, problemes renvoyes
+            var launch = await Call("launch", new { vanilla = false, force = false });
+            Check(sb, ref errors, "pre-verification : lancement modde bloque (profil vide)", !Bool(launch, "launched") && Len(launch, "problems") >= 1, launch.TryGetProperty("problems", out var lp) && lp.ValueKind == JsonValueKind.Array ? string.Join(" | ", lp.EnumerateArray().Select(x => x.GetString())) : "");
+
+            // Export / import / suppression de profil
+            var zip = Path.Combine(testRoot, "export-test.zip");
+            host.NextSaveZip = zip;
+            var exp = await Call("exportProfile", new { name = "test" });
+            Check(sb, ref errors, "export profil .zip", File.Exists(zip) && Bool(exp, "ok"), zip);
+            host.NextOpenZip = zip;
+            var pick = await Call("pickProfileZip");
+            host.NextOpenZip = null;
+            var stImp = await Call("importProfile", new { path = Str(pick, "message"), name = "importe" });
+            Check(sb, ref errors, "import profil .zip -> actif", Str(stImp, "activeProfile") == "importe" && Directory.Exists(Path.Combine(profilesRoot, "importe")), Str(stImp, "activeProfile"));
+            var stDel = await Call("deleteProfile", new { name = "importe" });
+            var activeAfterDelete = Str(stDel, "activeProfile");
+            Check(sb, ref errors, "suppression profil -> repli sur un profil existant", (activeAfterDelete == "renomme" || activeAfterDelete == "test") && !Directory.Exists(Path.Combine(profilesRoot, "importe")), activeAfterDelete);
+
+            // saveGame / selectGame / removeGame
+            var game2 = new
+            {
+                name = "Test Pont 2", kind = "thunderstore", loaderId = Loaders.BepInExMono.Id, exe = fakeExe, community = "raft",
+                minecraftLoader = "Fabric", minecraftVersion = "", modrinthProjectType = "mod", curseForgeGameId = (int?)432, curseForgeClassId = (int?)6,
+                steamAppId = (int?)null, steamMode = 2, launchModdedArgs = "", launchVanillaArgs = "--doorstop-enabled false", profileRoot = profilesRoot,
+                origin = "", engine = "", antiCheat = ""
+            };
+            var stG = await Call("saveGame", new { originalKey = (string?)null, game = game2 });
+            Check(sb, ref errors, "ajout de jeu via pont (cle unique)", Len(stG, "games") == 2 && Str(stG, "activeGameKey") == "test-pont-2", Str(stG, "activeGameKey"));
+            var stRm = await Call("removeGame", new { key = "test-pont-2" });
+            Check(sb, ref errors, "retrait du jeu", Len(stRm, "games") == 1 && Str(stRm, "activeGameKey") == "bridge-test", Str(stRm, "activeGameKey"));
+
+            // Minecraft : liste des versions, saveGame (version lancee / pseudo / memoire), describe et pre-verification (aucun jeu lance)
+            var mcVers = await Call("minecraftVersions");
+            Check(sb, ref errors, "minecraftVersions : versions et Java listes", Len(mcVers, "versions") > 0 && Len(mcVers, "javas") > 0 && !string.IsNullOrWhiteSpace(Str(mcVers, "mcDir")),
+                $"versions={Len(mcVers, "versions")} java={Len(mcVers, "javas")} dir={Str(mcVers, "mcDir")}");
+            var mcJavas = MinecraftLauncher.GetJavas().Select(j => j.Major).ToHashSet();
+            var mcPick = MinecraftLauncher.GetVersions().FirstOrDefault(v => v.IsModded && mcJavas.Contains(v.JavaMajor));
+            if (mcPick != null)
+            {
+                var mcGame = new
+                {
+                    name = "Minecraft (test pont)", kind = "minecraft", loaderId = Loaders.MinecraftMods.Id, exe = Path.Combine(fakeGame, "Minecraft.exe"), community = "",
+                    minecraftLoader = "Forge", minecraftVersion = "", minecraftLaunchVersion = mcPick.Id, minecraftUsername = "TestPont", minecraftMemoryMb = 3072,
+                    modrinthProjectType = "mod", curseForgeGameId = (int?)null, curseForgeClassId = (int?)null,
+                    steamAppId = (int?)null, steamMode = 0, launchModdedArgs = "", launchVanillaArgs = "", profileRoot = profilesRoot,
+                    origin = "", engine = "", antiCheat = ""
+                };
+                var stMc = await Call("saveGame", new { originalKey = (string?)null, game = mcGame });
+                JsonElement? mcEl = null;
+                foreach (var g in stMc.GetProperty("games").EnumerateArray()) if (Str(g, "kind") == "minecraft") mcEl = g.Clone();
+                var mcKey = mcEl is { } me ? Str(me, "key") : "";
+                var expectedLoader = MinecraftLauncher.CatalogLoader(mcPick) ?? "Forge";
+                Check(sb, ref errors, "saveGame Minecraft : version lancee, pseudo, memoire, version + loader catalogue synchronises",
+                    mcEl != null && Str(mcEl.Value, "minecraftLaunchVersion") == mcPick.Id && Str(mcEl.Value, "minecraftUsername") == "TestPont" && Int(mcEl.Value, "minecraftMemoryMb") == 3072
+                    && Str(mcEl.Value, "minecraftVersion") == mcPick.McVersion && Str(mcEl.Value, "minecraftLoader") == expectedLoader && mcKey.Length > 0,
+                    mcEl == null ? "jeu absent" : $"{mcKey} v={Str(mcEl.Value, "minecraftVersion")} loader={Str(mcEl.Value, "minecraftLoader")} launch={Str(mcEl.Value, "minecraftLaunchVersion")} mem={Int(mcEl.Value, "minecraftMemoryMb")}");
+                var descMc = await Call("describe", new { vanilla = false });
+                var cmdMc = Str(descMc, "command");
+                Check(sb, ref errors, "describe Minecraft : commande Java directe (javaw, -cp, classe principale, --gameDir)",
+                    cmdMc.Contains("javaw.exe", StringComparison.OrdinalIgnoreCase) && cmdMc.Contains(" -cp ", StringComparison.Ordinal) && cmdMc.Contains("--gameDir", StringComparison.Ordinal) && cmdMc.Contains(mcPick.Id, StringComparison.OrdinalIgnoreCase),
+                    cmdMc.Length > 200 ? cmdMc[..200] + "…" : cmdMc);
+                var launchMc = await Call("launch", new { vanilla = false, force = false });
+                Check(sb, ref errors, "pre-verification Minecraft : profil sans mods -> lancement bloque, aucun processus Java demarre",
+                    !Bool(launchMc, "launched") && Len(launchMc, "problems") >= 1,
+                    launchMc.TryGetProperty("problems", out var mcp) && mcp.ValueKind == JsonValueKind.Array ? string.Join(" | ", mcp.EnumerateArray().Select(x => x.GetString())) : "");
+
+                if (mcKey.Length > 0)
+                {
+                    // ---- Outils 0.9 ----
+                    // Java : liste des majors / runtimes
+                    var jl = await Call("javaList");
+                    bool jlOk = Len(jl, "majors") >= 5 && Len(jl, "runtimes") > 0 && Str(jl, "mcDir").Length > 0 && Int(jl, "mcVersions") > 0
+                        && jl.GetProperty("majors").EnumerateArray().Any(x => Int(x, "major") == 21 && Str(x, "component") == "java-runtime-delta");
+                    Check(sb, ref errors, "javaList : majors 8/16/17/21/25, runtimes detectes, versions MC", jlOk, $"majors={Len(jl, "majors")} runtimes={Len(jl, "runtimes")} mcVersions={Int(jl, "mcVersions")}");
+
+                    // Profil neuf pour les outils
+                    var stMcProf = await Call("createProfile", new { name = "Outils" });
+                    var mcProfileDir = Path.Combine(profilesRoot, "Outils");
+                    var modsDir = Path.Combine(mcProfileDir, "mods");
+                    Directory.CreateDirectory(modsDir);
+                    void MakeJar(string file, Dictionary<string, string> entries)
+                    {
+                        using var zip = System.IO.Compression.ZipFile.Open(Path.Combine(modsDir, file), System.IO.Compression.ZipArchiveMode.Create);
+                        foreach (var kv in entries)
+                        {
+                            var e = zip.CreateEntry(kv.Key);
+                            using var w = new StreamWriter(e.Open(), new UTF8Encoding(false));
+                            w.Write(kv.Value);
+                        }
+                    }
+                    void MakeJarIn(string fullPath, Dictionary<string, string> entries)
+                    {
+                        using var zip = System.IO.Compression.ZipFile.Open(fullPath, System.IO.Compression.ZipArchiveMode.Create);
+                        foreach (var kv in entries)
+                        {
+                            var e = zip.CreateEntry(kv.Key);
+                            using var w = new StreamWriter(e.Open(), new UTF8Encoding(false));
+                            w.Write(kv.Value);
+                        }
+                    }
+                    MakeJar("mymod-1.2.3.jar", new Dictionary<string, string> { ["fabric.mod.json"] = "{\"schemaVersion\":1,\"id\":\"mymod\",\"name\":\"My Mod\",\"version\":\"1.2.3\",\"authors\":[\"Tester\"],\"depends\":{\"minecraft\":\"1.19.2\",\"fabricloader\":\">=0.14\"}}" });
+                    MakeJar("forgemod-2.0.0.jar", new Dictionary<string, string> { ["META-INF/mods.toml"] = "modLoader=\"javafml\"\nloaderVersion=\"[43,)\"\nlicense=\"MIT\"\n[[mods]]\nmodId=\"forgemod\"\nversion=\"2.0.0\"\ndisplayName=\"Forge Mod\"\nauthors=\"Tester\"\n[[dependencies.forgemod]]\nmodId=\"forge\"\nmandatory=true\n[[dependencies.forgemod]]\nmodId=\"minecraft\"\nmandatory=true\n[[dependencies.forgemod]]\nmodId=\"forgelib\"\nmandatory=true\n" });
+
+                    // Mods detectes dans mods\
+                    var loose = await Call("scanLooseMods");
+                    JsonElement? fabricLoose = null, forgeLoose = null;
+                    foreach (var lm in loose.GetProperty("mods").EnumerateArray())
+                    {
+                        if (Str(lm, "fileName") == "mymod-1.2.3.jar") fabricLoose = lm.Clone();
+                        if (Str(lm, "fileName") == "forgemod-2.0.0.jar") forgeLoose = lm.Clone();
+                    }
+                    Check(sb, ref errors, "scanLooseMods : jars non geres detectes (Fabric + Forge, metadonnees, deps)",
+                        Int(loose, "totalJars") == 2 && Int(loose, "tracked") == 0 && Len(loose, "mods") == 2
+                        && fabricLoose != null && Str(fabricLoose.Value, "name") == "My Mod" && Str(fabricLoose.Value, "version") == "1.2.3" && Str(fabricLoose.Value, "loader") == "Fabric" && Len(fabricLoose.Value, "dependencies") == 0
+                        && forgeLoose != null && Str(forgeLoose.Value, "name") == "Forge Mod" && Str(forgeLoose.Value, "id") == "forgemod" && Str(forgeLoose.Value, "loader") == "Forge" && Len(forgeLoose.Value, "dependencies") == 1,
+                        fabricLoose == null || forgeLoose == null ? "jar non detecte" : $"{Str(fabricLoose.Value, "name")} {Str(fabricLoose.Value, "version")} [{Str(fabricLoose.Value, "loader")}] ; {Str(forgeLoose.Value, "name")} {Str(forgeLoose.Value, "version")} [{Str(forgeLoose.Value, "loader")}] deps={string.Join(",", forgeLoose.Value.GetProperty("dependencies").EnumerateArray().Select(x => x.GetString()))}");
+                    var adopted = await Call("adoptLooseMods", new { files = new[] { "mymod-1.2.3.jar", "forgemod-2.0.0.jar" } });
+                    Check(sb, ref errors, "adoptLooseMods : 2 mods ajoutes (source local), plus de jar non gere",
+                        Len(adopted, "adopted") == 2 && Int(adopted.GetProperty("loose"), "mods") == 0 && Int(adopted.GetProperty("loose"), "tracked") == 2
+                        && adopted.GetProperty("installed").GetProperty("mods").EnumerateArray().Any(x => Str(x, "name") == "My Mod" && Str(x, "source") == "local" && Str(x, "version") == "1.2.3"),
+                        string.Join(", ", adopted.GetProperty("adopted").EnumerateArray().Select(x => x.GetString())));
+                    var instAfterAdopt = await Call("installed");
+                    string fabricProj = "";
+                    foreach (var x in instAfterAdopt.GetProperty("mods").EnumerateArray()) if (Str(x, "name") == "My Mod") fabricProj = Str(x, "projectId");
+
+                    // Verrouillage
+                    var pinnedPayload = await Call("setPinned", new { mods = new[] { new { source = "local", projectId = fabricProj } }, pinned = true });
+                    bool isPinned = pinnedPayload.GetProperty("mods").EnumerateArray().Any(x => Str(x, "projectId") == fabricProj && Bool(x, "pinned"));
+                    var unpinnedPayload = await Call("setPinned", new { mods = new[] { new { source = "local", projectId = fabricProj } }, pinned = false });
+                    bool isUnpinned = unpinnedPayload.GetProperty("mods").EnumerateArray().Any(x => Str(x, "projectId") == fabricProj && !Bool(x, "pinned"));
+                    Check(sb, ref errors, "setPinned : verrouiller / deverrouiller un mod", isPinned && isUnpinned, fabricProj);
+
+                    // Doctor : etat sain
+                    var doc = await Call("doctor");
+                    bool docHealthy = Len(doc, "checks") >= 4 && doc.GetProperty("checks").EnumerateArray().Any(x => Str(x, "id") == "java" && Str(x, "level") == "ok") && Int(doc, "error") == 0;
+                    Check(sb, ref errors, "doctor : Java + version + fichiers OK sans erreur", docHealthy, $"ok={Int(doc, "ok")} warn={Int(doc, "warn")} error={Int(doc, "error")}");
+
+                    // Doctor : fichier manquant -> clean_missing
+                    var ghostMods = InstalledStore.Load(mcProfileDir);
+                    ghostMods.Add(new InstalledMod { Namespace = "local", Name = "Fantome", FullName = "local-fantome", ProjectId = "local-fantome", VersionNumber = "0.1", Source = "local", Files = new List<string> { Path.Combine("mods", "fantome.jar") }, Enabled = true });
+                    InstalledStore.Save(mcProfileDir, ghostMods);
+                    var doc2 = await Call("doctor");
+                    bool ghostReported = doc2.GetProperty("checks").EnumerateArray().Any(x => Str(x, "id") == "files" && Str(x, "level") == "error" && Str(x, "fix") == "clean_missing");
+                    var fixedDoc = await Call("doctorFix", new { actions = new[] { "clean_missing" } });
+                    bool ghostRemoved = !InstalledStore.Load(mcProfileDir).Any(m => m.Name == "Fantome") && fixedDoc.GetProperty("doctor").GetProperty("checks").EnumerateArray().All(x => !(Str(x, "id") == "files" && Str(x, "level") == "error"));
+                    Check(sb, ref errors, "doctor + doctorFix clean_missing : mod sans fichier signale puis retire", ghostReported && ghostRemoved,
+                        string.Join(" | ", fixedDoc.GetProperty("messages").EnumerateArray().Select(x => x.GetString())));
+
+                    // Doctor : conflits reels (fichier DLL/jar partage + doublon d'identifiant)
+                    Directory.CreateDirectory(modsDir);
+                    foreach (var fn in new[] { "shared.jar", "conf-a.jar", "conf-b.jar", "dup1.jar", "dup2.jar" })
+                        File.WriteAllText(Path.Combine(modsDir, fn), "jar");
+                    InstalledMod MakeConflictMod(string name, string id, string version, string[] files) => new()
+                    {
+                        Namespace = "local", Name = name, FullName = "local-" + id, ProjectId = id, VersionNumber = version,
+                        Source = "local", Files = files.Select(f => Path.Combine("mods", f)).ToList(), Enabled = true
+                    };
+                    var conflictMods = InstalledStore.Load(mcProfileDir);
+                    conflictMods.Add(MakeConflictMod("ConfA", "conf-a", "1.0", new[] { "shared.jar", "conf-a.jar" }));
+                    conflictMods.Add(MakeConflictMod("ConfB", "conf-b", "2.0", new[] { "shared.jar", "conf-b.jar" }));
+                    conflictMods.Add(MakeConflictMod("Dup1", "dup-mod", "1.0", new[] { "dup1.jar" }));
+                    conflictMods.Add(MakeConflictMod("Dup2", "dup-mod", "2.0", new[] { "dup2.jar" }));
+                    InstalledStore.Save(mcProfileDir, conflictMods);
+                    var docConf = await Call("doctor");
+                    bool confFound = false, confOk = false;
+                    string confDetail = "";
+                    foreach (var x in docConf.GetProperty("checks").EnumerateArray())
+                    {
+                        if (Str(x, "id") != "conflicts") continue;
+                        confFound = true;
+                        var list = x.GetProperty("items").EnumerateArray().Select(i => i.GetString() ?? "").ToList();
+                        int acts = Len(x, "actions");
+                        confOk = Str(x, "level") == "warn" && IsNull(x, "fix") && acts == 4 && list.Any(s => s.Contains("shared.jar")) && list.Any(s => s.Contains("dup-mod"));
+                        confDetail = $"level={Str(x, "level")} actions={acts} items={string.Join(" | ", list)}";
+                    }
+                    Check(sb, ref errors, "doctor : conflits fichiers DLL/jar + doublon d'identifiant (actions manuelles, pas de fix auto)", confFound && confOk, confDetail);
+
+                    var byIndex = InstalledStore.Load(mcProfileDir);
+                    int idxDup1 = byIndex.FindIndex(m => m.Name == "Dup1");
+                    int idxConfA = byIndex.FindIndex(m => m.Name == "ConfA");
+                    var fixDup = await Call("doctorFix", new { actions = new[] { "disable:" + idxDup1 } });
+                    var afterDup = InstalledStore.Load(mcProfileDir);
+                    bool dup1Off = !afterDup.First(m => m.Name == "Dup1").Enabled && afterDup.First(m => m.Name == "Dup2").Enabled
+                        && !File.Exists(Path.Combine(modsDir, "dup1.jar")) && File.Exists(Path.Combine(mcProfileDir, ModManager.DisabledDir, "mods", "dup1.jar"));
+                    bool dupConflictGone = fixDup.GetProperty("doctor").GetProperty("checks").EnumerateArray().Any(x => Str(x, "id") == "conflicts"
+                        && Len(x, "actions") == 2 && x.GetProperty("items").EnumerateArray().All(i => !(i.GetString() ?? "").Contains("dup-mod")));
+                    Check(sb, ref errors, "doctorFix disable : doublon d'identifiant -> un seul mod desactive, fichier parque, autre conflit conserve", dup1Off && dupConflictGone,
+                        $"idx={idxDup1} msg={string.Join(" | ", fixDup.GetProperty("messages").EnumerateArray().Select(x => x.GetString()))}");
+
+                    var fixA = await Call("doctorFix", new { actions = new[] { "disable:" + idxConfA } });
+                    var afterA = InstalledStore.Load(mcProfileDir);
+                    bool confAOff = !afterA.First(m => m.Name == "ConfA").Enabled && afterA.First(m => m.Name == "ConfB").Enabled
+                        && File.Exists(Path.Combine(modsDir, "shared.jar")) && !File.Exists(Path.Combine(modsDir, "conf-a.jar"))
+                        && File.Exists(Path.Combine(mcProfileDir, ModManager.DisabledDir, "mods", "conf-a.jar"));
+                    bool noConflict = fixA.GetProperty("doctor").GetProperty("checks").EnumerateArray().Any(x => Str(x, "id") == "conflicts" && Str(x, "level") == "ok" && Len(x, "actions") == 0);
+                    Check(sb, ref errors, "doctorFix disable : fichier partage -> mod desactive, fichier partage laisse pour l'autre mod, conflit resolu", confAOff && noConflict,
+                        $"idx={idxConfA} msg={string.Join(" | ", fixA.GetProperty("messages").EnumerateArray().Select(x => x.GetString()))}");
+
+                    var cleanedMods = InstalledStore.Load(mcProfileDir).Where(m => m.Name != "ConfA" && m.Name != "ConfB" && m.Name != "Dup1" && m.Name != "Dup2").ToList();
+                    InstalledStore.Save(mcProfileDir, cleanedMods);
+                    foreach (var fn in new[] { "shared.jar", "conf-a.jar", "conf-b.jar", "dup1.jar", "dup2.jar" })
+                    {
+                        var activeFile = Path.Combine(modsDir, fn);
+                        var parkedFile = Path.Combine(mcProfileDir, ModManager.DisabledDir, "mods", fn);
+                        if (File.Exists(activeFile)) File.Delete(activeFile);
+                        if (File.Exists(parkedFile)) File.Delete(parkedFile);
+                    }
+
+                    // Corbeille : desinstallation -> conservation -> restauration (fichier + liste)
+                    await Call("uninstall", new { mods = new[] { new { source = "local", projectId = fabricProj } } });
+                    bool fileGone = !File.Exists(Path.Combine(modsDir, "mymod-1.2.3.jar"));
+                    var trash1 = await Call("trashList");
+                    string trashId = "";
+                    foreach (var x in trash1.GetProperty("entries").EnumerateArray()) if (Str(x, "kind") == "mod" && Str(x, "label").Contains("My Mod", StringComparison.OrdinalIgnoreCase)) trashId = Str(x, "id");
+                    var restored = trashId.Length > 0 ? await Call("trashRestore", new { id = trashId }) : default;
+                    bool modRestored = trashId.Length > 0 && File.Exists(Path.Combine(modsDir, "mymod-1.2.3.jar")) && InstalledStore.Load(mcProfileDir).Any(m => m.Name == "My Mod" && m.Files.Contains(Path.Combine("mods", "mymod-1.2.3.jar")));
+                    Check(sb, ref errors, "corbeille : mod desinstalle -> conserve -> restaure (fichier + liste)", fileGone && trashId.Length > 0 && modRestored,
+                        $"fileGone={fileGone} trashId={trashId} " + (trashId.Length > 0 ? Str(restored, "message") : "entree absente"));
+
+                    // Corbeille : suppression d'un profil -> restauration
+                    await Call("createProfile", new { name = "ASupprimer" });
+                    File.WriteAllText(Path.Combine(profilesRoot, "ASupprimer", "installed.json"), "[]");
+                    await Call("deleteProfile", new { name = "ASupprimer" });
+                    var trash2 = await Call("trashList");
+                    string profTrashId = "";
+                    foreach (var x in trash2.GetProperty("entries").EnumerateArray()) if (Str(x, "kind") == "profile" && Str(x, "label").Contains("ASupprimer")) profTrashId = Str(x, "id");
+                    var restoredP = profTrashId.Length > 0 ? await Call("trashRestore", new { id = profTrashId }) : default;
+                    var restoredState = profTrashId.Length > 0 ? restoredP.GetProperty("state") : default;
+                    bool profileRestored = profTrashId.Length > 0 && Str(restoredState, "activeProfile") == "ASupprimer" && File.Exists(Path.Combine(profilesRoot, "ASupprimer", "installed.json"));
+                    Check(sb, ref errors, "corbeille : profil supprime -> restaure et reactive", profTrashId.Length > 0 && profileRestored,
+                        $"trashId={profTrashId} active={Str(restoredState, "activeProfile")} " + (profTrashId.Length > 0 ? Str(restoredP, "message") : "entree absente"));
+
+                    // Stats + entretien + rapport de diagnostic
+                    var stats = await Call("stats");
+                    Check(sb, ref errors, "stats : stockage et contenu calcules", Int(stats, "games") >= 2 && Int(stats, "profiles") >= 2 && Int(stats, "installedMods") >= 1, $"jeux={Int(stats, "games")} profils={Int(stats, "profiles")} mods={Int(stats, "installedMods")}");
+                    long wvBytes = -1;
+                    bool hasWvStat = stats.TryGetProperty("webView2Bytes", out var wvEl) && wvEl.ValueKind == JsonValueKind.Number && wvEl.TryGetInt64(out wvBytes) && wvBytes >= 0;
+                    var cleanedWv = await Call("cleanWebView2");
+                    bool cleanWvOk = hasWvStat && host.WebView2Clears == 1 && cleanedWv.TryGetProperty("webView2Bytes", out _);
+                    Check(sb, ref errors, "entretien : cache WebView2 mesure + cleanWebView2 (hote mock)", cleanWvOk, $"taille={wvBytes} appels={host.WebView2Clears}");
+                    var diagZip = Path.Combine(testRoot, "diagnostic.zip");
+                    host.NextSaveZip = diagZip;
+                    var diagRes = await Call("exportDiagnostic");
+                    host.NextSaveZip = null;
+                    bool diagOk = Bool(diagRes, "ok") && File.Exists(diagZip);
+                    if (diagOk)
+                    {
+                        using var dz = System.IO.Compression.ZipFile.OpenRead(diagZip);
+                        var entry = dz.GetEntry("rapport.txt");
+                        if (entry != null)
+                        {
+                            using var sr = new StreamReader(entry.Open());
+                            var txt = sr.ReadToEnd();
+                            diagOk = txt.Contains("KiwiHub — rapport de diagnostic") && txt.Contains("== Java détecté ==");
+                        }
+                        else diagOk = false;
+                    }
+                    Check(sb, ref errors, "exportDiagnostic : rapport .zip (rapport.txt, Java, versions)", diagOk, Str(diagRes, "message"));
+
+                    // Glisser-deposer : import d'un .jar via le pont
+                    var dropJar = Path.Combine(testRoot, "dropmod-3.0.0.jar");
+                    MakeJarIn(dropJar, new Dictionary<string, string> { ["fabric.mod.json"] = "{\"schemaVersion\":1,\"id\":\"dropmod\",\"name\":\"Drop Mod\",\"version\":\"3.0.0\"}" });
+                    var dropRes = await Call("importDropped", new { name = "dropmod-3.0.0.jar", dataBase64 = Convert.ToBase64String(File.ReadAllBytes(dropJar)) });
+                    Check(sb, ref errors, "importDropped : .jar depose importe dans le profil actif", Len(dropRes, "imported") == 1 && File.Exists(Path.Combine(profilesRoot, "ASupprimer", "mods", "dropmod-3.0.0.jar")),
+                        string.Join(", ", dropRes.GetProperty("imported").EnumerateArray().Select(x => x.GetString())));
+                    string errDrop = "";
+                    try { await Call("importDropped", new { name = "note.txt", dataBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("x")) }); } catch (Exception ex) { errDrop = ex.Message; }
+                    Check(sb, ref errors, "importDropped : extension refusee", errDrop.Contains("non pris en charge"), errDrop);
+
+                    // ---- Outils 0.10 a 0.12 : configs, packs, crash, collections, mrpack, predownload, recherche, loaders, migration, comparaison ----
+                    var cfgDir = Path.Combine(profilesRoot, "ASupprimer", "config");
+                    Directory.CreateDirectory(cfgDir);
+                    File.WriteAllText(Path.Combine(cfgDir, "test-pack.toml"), "valeur = 1\n", new UTF8Encoding(false));
+                    var cl = await Call("configList");
+                    var crc = await Call("configRead", new { rel = "test-pack.toml" });
+                    await Call("configSave", new { rel = "test-pack.toml", text = "valeur = 2\n" });
+                    bool fileSaved = File.ReadAllText(Path.Combine(cfgDir, "test-pack.toml")).Contains("valeur = 2") && File.Exists(Path.Combine(cfgDir, "test-pack.toml.bak")) && File.ReadAllText(Path.Combine(cfgDir, "test-pack.toml.bak")).Contains("valeur = 1");
+                    var crs = await Call("configRestore", new { rel = "test-pack.toml" });
+                    bool fileRestored = File.ReadAllText(Path.Combine(cfgDir, "test-pack.toml")).Contains("valeur = 1") && Str(crs, "text").Contains("valeur = 1");
+                    Check(sb, ref errors, "configs : liste, lecture, enregistrement (.bak), restauration", Len(cl, "files") >= 1 && Str(crc, "text").Contains("valeur = 1") && fileSaved && fileRestored, $"fichiers={Len(cl, "files")} rel={Str(crc, "rel")}");
+
+                    var rpDir = Path.Combine(profilesRoot, "ASupprimer", "resourcepacks");
+                    Directory.CreateDirectory(rpDir);
+                    File.WriteAllText(Path.Combine(rpDir, "pack-test.zip"), "zip");
+                    var pl = await Call("packsList");
+                    var pd = await Call("packDelete", new { kind = "resource", name = "pack-test.zip" });
+                    Check(sb, ref errors, "packs : resource pack liste puis supprime", Len(pl, "resourcepacks") == 1 && Len(pd, "resourcepacks") == 0 && !File.Exists(Path.Combine(rpDir, "pack-test.zip")), $"avant={Len(pl, "resourcepacks")} apres={Len(pd, "resourcepacks")}");
+
+                    var logDir = Path.Combine(profilesRoot, "ASupprimer", "logs");
+                    Directory.CreateDirectory(logDir);
+                    File.WriteAllText(Path.Combine(logDir, "latest.log"), "[12:00:00] [main/INFO] Starting\n[12:00:01] [main/ERROR] Failed to load mod file mods\\dropmod-3.0.0.jar\njava.lang.NoClassDefFoundError: dropmod/Main\n", new UTF8Encoding(false));
+                    var crash = await Call("crashAnalyze");
+                    bool crashOk = Bool(crash, "found") && crash.GetProperty("suspects").EnumerateArray().Any(x => Str(x, "name").Contains("dropmod", StringComparison.OrdinalIgnoreCase) && Bool(x, "inError")) && crash.GetProperty("errors").GetArrayLength() >= 1;
+                    Check(sb, ref errors, "crashAnalyze : erreur detectee, mod cite (dropmod) dans une erreur", crashOk, Str(crash, "summary") + " | suspects=" + string.Join(",", crash.GetProperty("suspects").EnumerateArray().Select(x => Str(x, "name") + ":" + Bool(x, "inError"))));
+
+                    var colSave = await Call("collectionSave", new { name = "Test Ferrite", sourceId = "modrinth", items = new[] { new { sourceId = "modrinth", modId = "uXXizFIs", name = "FerriteCore" } } });
+                    var colApply = await Call("collectionApply", new { name = "Test Ferrite" });
+                    bool colApplied = Len(colApply, "installed") >= 1 && InstalledStore.Load(Path.Combine(profilesRoot, "ASupprimer")).Any(m => m.Name.Contains("FerriteCore"));
+                    var colDel = await Call("collectionDelete", new { name = "Test Ferrite" });
+                    Check(sb, ref errors, "collections : enregistrer, appliquer (installe FerriteCore), supprimer", colSave.GetArrayLength() == 1 && colApplied && colDel.GetArrayLength() == 0,
+                        $"enregistrees={colSave.GetArrayLength()} installees={(Len(colApply, "installed"))} restantes={colDel.GetArrayLength()}");
+
+                    string mcUrl = "https://cdn.modrinth.com/data/uXXizFIs/versions/CtXsUUz6/ferritecore-5.0.3-forge.jar";
+                    string mcSha1 = "59245ec84ca1e3639237f5a04fe6f7556a9ec2bb", mcSha512 = "dd553aad3900f01a9924e906516ec6a74e671319e091bd9b37974e2cf11b00d5cfb1faa6a883c5c413d966696ed5e1d987de3d9cbe862ae9f13f48463d0f16b7";
+                    string MakeMrpack(string file, string sha1, string sha512, string relPath, bool withOverride = true)
+                    {
+                        var idx = "{\"formatVersion\":1,\"game\":\"minecraft\",\"versionId\":\"test-1.0\",\"name\":\"Pack Test Kiwi\",\"files\":[{\"path\":\"" + relPath + "\",\"hashes\":{\"sha1\":\"" + sha1 + "\",\"sha512\":\"" + sha512 + "\"},\"env\":{\"client\":\"required\",\"server\":\"required\"},\"downloads\":[\"" + mcUrl + "\"],\"fileSize\":116824}],\"dependencies\":{\"minecraft\":\"1.19.2\",\"forge\":\"43.2.8\"}}";
+                        using var z = System.IO.Compression.ZipFile.Open(file, System.IO.Compression.ZipArchiveMode.Create);
+                        var e = z.CreateEntry("modrinth.index.json");
+                        using (var w = new StreamWriter(e.Open(), new UTF8Encoding(false))) w.Write(idx);
+                        if (withOverride)
+                        {
+                            var o = z.CreateEntry("overrides/config/pack-test.toml");
+                            using var w2 = new StreamWriter(o.Open(), new UTF8Encoding(false));
+                            w2.Write("pack = true\n");
+                        }
+                        return file;
+                    }
+                    var expForge1192 = MinecraftLauncher.GetVersions().FirstOrDefault(v => v.McVersion == "1.19.2" && v.Loader is "Forge" or "Forge (legacy)");
+                    var impOk = await Call("importMrpack", new { path = MakeMrpack(Path.Combine(testRoot, "pack-ok.mrpack"), mcSha1, mcSha512, "mods/ferritecore-5.0.3-forge.jar") });
+                    var packProfile = Str(impOk, "profile");
+                    var packDir = Path.Combine(profilesRoot, packProfile);
+                    bool impOkCheck = Bool(impOk, "ok") && Bool(impOk, "launchVersionFound") && expForge1192 != null && Str(impOk, "launchVersion") == expForge1192.Id && packProfile.Length > 0
+                        && File.Exists(Path.Combine(packDir, "mods", "ferritecore-5.0.3-forge.jar")) && File.Exists(Path.Combine(packDir, "config", "pack-test.toml")) && File.Exists(Path.Combine(packDir, "kiwihub-profile.json"))
+                        && InstalledStore.Load(packDir).Any(m => m.Source == "modrinth" && m.Name.Contains("FerriteCore"));
+                    var packMods = InstalledStore.Load(packDir);
+                    Check(sb, ref errors, "import .mrpack : profil dedie, mod reconnu Modrinth, overrides, meta (version Forge 1.19.2)", impOkCheck,
+                        Str(impOk, "message") + $" | launch={Str(impOk, "launchVersion")} (attendu {expForge1192?.Id}) found={Bool(impOk, "launchVersionFound")} mods=" + string.Join(",", packMods.Select(m => m.Source + ":" + m.Name + ":" + m.VersionNumber)));
+                    var errBad = await CallError("importMrpack", new { path = MakeMrpack(Path.Combine(testRoot, "pack-bad.mrpack"), new string('0', 40), mcSha512, "mods/mauvais.jar", false) });
+                    Check(sb, ref errors, "import .mrpack : hash altere refuse (profil non cree, erreur claire)", errBad.Contains("empreinte") && !Directory.Exists(Path.Combine(profilesRoot, "Pack Test Kiwi test-1.0 (2)")), errBad);
+                    var errTrav = await CallError("importMrpack", new { path = MakeMrpack(Path.Combine(testRoot, "pack-trav.mrpack"), mcSha1, mcSha512, "../evil.jar", false) });
+                    Check(sb, ref errors, "import .mrpack : chemin interdit (../evil.jar) refuse", errTrav.Contains("chemin refusé") && !File.Exists(Path.Combine(profilesRoot, "evil.jar")) && !File.Exists(Path.Combine(testRoot, "evil.jar")), errTrav);
+                    var outMr = Path.Combine(testRoot, "export-test.mrpack");
+                    var expMr = await Call("exportMrpack", new { path = outMr });
+                    bool expOk = File.Exists(outMr);
+                    string expDetail = "";
+                    if (expOk)
+                    {
+                        using var ez = System.IO.Compression.ZipFile.OpenRead(outMr);
+                        var ie = ez.GetEntry("modrinth.index.json");
+                        if (ie != null)
+                        {
+                            using var sr = new StreamReader(ie.Open());
+                            var txt = sr.ReadToEnd();
+                            expOk = txt.Contains("ferritecore-5.0.3-forge.jar") && txt.Contains(mcSha1) && txt.Contains("\"forge\"") && txt.Contains("43.2.") && ez.GetEntry("overrides/mods/ferritecore-5.0.3-forge.jar") == null && ez.GetEntry("overrides/config/pack-test.toml") != null;
+                            expDetail = txt.Contains(mcSha1) ? "hash + deps Forge OK" : "index incomplet";
+                        }
+                        else { expOk = false; expDetail = "index absent"; }
+                    }
+                    Check(sb, ref errors, "export .mrpack : index (fichier Modrinth + hash + dependances Forge) + overrides config", expOk, expDetail + " | " + Str(expMr, "message").Replace("\n", " "));
+
+                    var pre = await Call("predownload", new { sourceId = "modrinth", modIds = new[] { "uXXizFIs" } });
+                    Check(sb, ref errors, "predownload : fichier mis en cache hors-ligne", Int(pre, "files") >= 1 && Int(pre, "bytes") > 0, Str(pre, "message"));
+
+                    var gsr = await Call("globalSearch", new { q = "Ferrite" });
+                    bool gsOk = gsr.GetProperty("groups").EnumerateArray().Any(gr => Str(gr, "label").StartsWith("Modrinth") && gr.GetProperty("items").EnumerateArray().Any(it => Str(it, "name").Contains("Ferrite", StringComparison.OrdinalIgnoreCase) && Str(it, "sourceId") == "modrinth"));
+                    Check(sb, ref errors, "globalSearch : Modrinth interroge et resultats groupes", gsOk, string.Join(" ; ", gsr.GetProperty("groups").EnumerateArray().Select(gr => Str(gr, "label") + ":" + gr.GetProperty("items").GetArrayLength())));
+
+                    var lvF = await Call("loaderVersions", new { loader = "Fabric", mcVersion = "1.21" });
+                    var lvG = await Call("loaderVersions", new { loader = "Forge", mcVersion = "1.20.1" });
+                    var lvN = await Call("loaderVersions", new { loader = "NeoForge", mcVersion = "1.20.1" });
+                    Check(sb, ref errors, "loaderVersions : Fabric (1.21) + Forge (1.20.1), NeoForge refuse pour 1.20.1", Len(lvF, "versions") > 0 && Len(lvG, "versions") > 0 && Str(lvN, "error").Contains("1.20.2"), $"fabric={Len(lvF, "versions")} ({Str(lvF, "versions")})" );
+
+                    var altForge = MinecraftLauncher.GetVersions().FirstOrDefault(v => v.IsModded && v.McVersion == "1.19.2" && v.Loader == "Forge" && v.Id != mcPick.Id);
+                    if (altForge != null)
+                    {
+                        var mig = await Call("migratePreview", new { targetMc = "1.19.2", targetLoader = "Forge", targetLaunchVersion = altForge.Id });
+                        bool migOk = Str(mig, "error") == "" && mig.GetProperty("compatible").EnumerateArray().Any(x => Str(x, "name").Contains("FerriteCore"));
+                        Check(sb, ref errors, "migratePreview : FerriteCore compatible pour " + altForge.Id, migOk, $"compatibles={mig.GetProperty("compatible").GetArrayLength()} incompatibles={mig.GetProperty("incompatible").GetArrayLength()} locaux={mig.GetProperty("local").GetArrayLength()}");
+                    }
+                    var cmp = await Call("profileCompare", new { a = "renomme", b = "test" });
+                    Check(sb, ref errors, "profileCompare : comparaison de deux profils", Str(cmp, "profileA") == "renomme" && Str(cmp, "profileB") == "test", $"communs={Int(cmp, "common")}");
+
+                    // ---- Outils 0.13 : sauvegardes de mondes ----
+                    await Call("selectProfile", new { profile = "ASupprimer" });
+                    var savesDir = Path.Combine(profilesRoot, "ASupprimer", "saves", "Mon Monde");
+                    Directory.CreateDirectory(Path.Combine(savesDir, "region"));
+                    File.WriteAllText(Path.Combine(savesDir, "level.dat"), "niveau-v1", new UTF8Encoding(false));
+                    File.WriteAllBytes(Path.Combine(savesDir, "region", "r.0.0.mca"), new byte[] { 1, 2, 3, 4 });
+                    File.WriteAllText(Path.Combine(savesDir, "session.lock"), "verrou");
+                    var wl = await Call("worldsBackups");
+                    bool wlOk = Len(wl, "worlds") == 1 && Str(wl.GetProperty("worlds")[0], "folder") == "Mon Monde" && Bool(wl.GetProperty("worlds")[0], "modifiedSinceBackup")
+                                && Int(wl.GetProperty("worlds")[0], "backupCount") == 0 && Int(wl, "keep") >= 1;
+                    Check(sb, ref errors, "worldsBackups : monde liste, modifie, sans sauvegarde", wlOk, $"mondes={Len(wl, "worlds")} msg={Str(wl, "message")}");
+                    var wb1 = await Call("worldBackupNow");
+                    var wlAfter1 = wb1.GetProperty("data").GetProperty("worlds")[0];
+                    var wbWorldDir = Path.Combine(AppPaths.Root, "backups", "worlds", mcKey, "ASupprimer", "Mon Monde");
+                    bool wb1Ok = Int(wb1, "created") == 1 && Int(wlAfter1, "backupCount") == 1 && !Bool(wlAfter1, "modifiedSinceBackup") && Directory.Exists(wbWorldDir) && Directory.GetFiles(wbWorldDir, "*.zip").Length == 1;
+                    string zipCheck = "";
+                    if (wb1Ok)
+                    {
+                        using var zz = System.IO.Compression.ZipFile.OpenRead(Directory.GetFiles(wbWorldDir, "*.zip")[0]);
+                        bool hasLevel = zz.GetEntry("level.dat") != null;
+                        bool hasRegion = zz.GetEntry("region/r.0.0.mca") != null;
+                        bool noLock = zz.GetEntry("session.lock") == null;
+                        wb1Ok = hasLevel && hasRegion && noLock;
+                        zipCheck = $"level={hasLevel} region={hasRegion} sansLock={noLock}";
+                    }
+                    Check(sb, ref errors, "worldBackupNow : archive zip creee (hors profil, sans session.lock)", wb1Ok, $"{Str(wb1, "message")} {zipCheck}");
+
+                    File.WriteAllText(Path.Combine(savesDir, "level.dat"), "niveau-v2", new UTF8Encoding(false));
+                    var wb2 = await Call("worldBackupNow", new { world = "Mon Monde" });
+                    var wlAfter2 = wb2.GetProperty("data").GetProperty("worlds")[0];
+                    string oldBackup = "";
+                    foreach (var b in wlAfter2.GetProperty("backups").EnumerateArray()) oldBackup = Str(b, "name");
+                    bool wb2Ok = Int(wb2, "created") == 1 && Int(wlAfter2, "backupCount") == 2 && oldBackup.EndsWith(".zip");
+                    var wbr = oldBackup.Length > 0 ? await Call("worldBackupRestore", new { world = "Mon Monde", name = oldBackup }) : default;
+                    bool restoreOk = oldBackup.Length > 0 && File.ReadAllText(Path.Combine(savesDir, "level.dat")) == "niveau-v1" && File.Exists(Path.Combine(savesDir, "region", "r.0.0.mca"));
+                    var wlAfterRestore = oldBackup.Length > 0 ? wbr.GetProperty("data").GetProperty("worlds")[0] : default;
+                    bool safetyOk = false;
+                    if (oldBackup.Length > 0)
+                        foreach (var b in wlAfterRestore.GetProperty("backups").EnumerateArray())
+                            if (Str(b, "name").Contains("avant-restauration")) safetyOk = true;
+                    Check(sb, ref errors, "worldBackupRestore : monde restaure (v1) + sauvegarde de securite du monde courant", wb2Ok && restoreOk && safetyOk && Int(wlAfterRestore, "backupCount") == 3,
+                        $"{Str(wbr, "message")} niveau={File.ReadAllText(Path.Combine(savesDir, "level.dat"))} backups={Int(wlAfterRestore, "backupCount")} securite={safetyOk}");
+
+                    await Call("saveSettings", new { worldBackupKeep = 2, worldBackupMaxMb = 500, worldBackups = true });
+                    await Call("worldBackupNow", new { world = "Mon Monde" });
+                    var wbRot = await Call("worldBackupNow", new { world = "Mon Monde" });
+                    var wlRot = wbRot.GetProperty("data").GetProperty("worlds")[0];
+                    var stRot = await Call("init");
+                    bool rotOk = Int(wlRot, "backupCount") == 2 && Int(stRot.GetProperty("settings"), "worldBackupKeep") == 2 && Bool(stRot.GetProperty("settings"), "worldBackups");
+                    Check(sb, ref errors, "rotation : 2 archives conservees (worldBackupKeep=2) et reglages persistes", rotOk, $"backups={Int(wlRot, "backupCount")} keep={Int(stRot.GetProperty("settings"), "worldBackupKeep")}");
+
+                    await Call("saveSettings", new { worldBackupMaxMb = 1 });
+                    var bigFile = Path.Combine(savesDir, "region", "gros.mca");
+                    File.WriteAllBytes(bigFile, new byte[2 * 1024 * 1024]);
+                    var wbBig = await Call("worldBackupNow", new { world = "Mon Monde" });
+                    bool bigOk = Int(wbBig, "created") == 0 && Len(wbBig, "errors") >= 1;
+                    File.Delete(bigFile);
+                    await Call("saveSettings", new { worldBackupKeep = 5, worldBackupMaxMb = 500 });
+                    Check(sb, ref errors, "limite de taille : monde trop volumineux ignore avec message", bigOk, Str(wbBig, "message"));
+                    var newestName = "";
+                    foreach (var b in wlRot.GetProperty("backups").EnumerateArray()) { newestName = Str(b, "name"); break; }
+                    var wbd = await Call("worldBackupDelete", new { world = "Mon Monde", name = newestName });
+                    Check(sb, ref errors, "worldBackupDelete : sauvegarde supprimee", Int(wbd.GetProperty("data").GetProperty("worlds")[0], "backupCount") == 1, newestName);
+
+                    // ---- Outils 0.13 : partage leger de profil (code KH1 + fichier) ----
+                    var expLocal = await Call("profileShareExport", new { includeConfigs = false });
+                    bool expLocalOk = Bool(expLocal, "ok") && Int(expLocal, "excludedLocal") >= 1 && !Str(expLocal, "json").Contains("\"source\": \"local\"");
+                    Check(sb, ref errors, "profileShareExport : mods locaux non partageables signales et exclus", expLocalOk, $"locauxExclus={Int(expLocal, "excludedLocal")} mods={Int(expLocal, "mods")}");
+                    await Call("selectProfile", new { profile = packProfile });
+                    var expShare = await Call("profileShareExport", new { includeConfigs = true });
+                    bool expShareOk = Bool(expShare, "ok") && Str(expShare, "code").StartsWith("KH1:") && Bool(expShare, "codeUsable")
+                                      && Str(expShare, "json").Contains("kiwihub-profile") && Str(expShare, "json").Contains("config/pack-test.toml") && Int(expShare, "configs") >= 1 && Int(expShare, "mods") >= 1;
+                    Check(sb, ref errors, "profileShareExport : code KH1 + JSON leger (mods, configs)", expShareOk, $"code={Int(expShare, "codeLength")} car. mods={Int(expShare, "mods")} configs={Int(expShare, "configs")} msg={Str(expShare, "message")}");
+                    var shareFile = Path.Combine(testRoot, "partage.kiwiprofile");
+                    var expFile = await Call("profileShareExport", new { includeConfigs = true, path = shareFile });
+                    Check(sb, ref errors, "profileShareExport (fichier .kiwiprofile) : fichier ecrit sans chemin absolu", Bool(expFile, "ok") && File.Exists(shareFile) && Str(expFile, "filePath") == shareFile && !File.ReadAllText(shareFile).Contains(testRoot) && !File.ReadAllText(shareFile).Contains(profilesRoot), Str(expFile, "message"));
+
+                    var prevShare = await Call("profileSharePreview", new { code = Str(expShare, "code") });
+                    bool prevOk = Bool(prevShare, "compatible") && Str(prevShare, "game") == "minecraft" && Str(prevShare, "mcVersion") == "1.19.2" && Int(prevShare, "resolvable") >= 1 && Int(prevShare, "unresolved") == 0
+                                  && prevShare.GetProperty("mods").EnumerateArray().Any(m => Str(m, "name").Contains("FerriteCore") && Str(m, "status") == "ok" && Str(m, "version") == "5.0.3-forge");
+                    Check(sb, ref errors, "profileSharePreview : FerriteCore 5.0.3-forge resolu, configs listees", prevOk, $"prets={Int(prevShare, "resolvable")} problemes={Int(prevShare, "unresolved")} configs={Int(prevShare, "configs")}");
+                    var impShare = await Call("profileShareImport", new { code = Str(expShare, "code"), name = "PartageTest", includeConfigs = true });
+                    var shareDir = Path.Combine(profilesRoot, "PartageTest");
+                    bool impShareOk = Bool(impShare, "ok") && Str(impShare, "profile") == "PartageTest" && Int(impShare, "installed") >= 1 && Int(impShare, "configs") >= 1
+                                      && File.Exists(Path.Combine(shareDir, "mods", "ferritecore-5.0.3-forge.jar")) && File.Exists(Path.Combine(shareDir, "config", "pack-test.toml"))
+                                      && File.ReadAllText(Path.Combine(shareDir, "config", "pack-test.toml")).Contains("pack = true")
+                                      && File.Exists(Path.Combine(shareDir, "kiwihub-profile.json")) && File.ReadAllText(Path.Combine(shareDir, "kiwihub-profile.json")).Contains("1.19.2")
+                                      && InstalledStore.Load(shareDir).Any(m => m.Name.Contains("FerriteCore") && m.VersionNumber == "5.0.3-forge");
+                    Check(sb, ref errors, "profileShareImport : profil recree (mod telecharge, config, meta 1.19.2)", impShareOk, Str(impShare, "message") + " err=" + string.Join(" | ", impShare.GetProperty("errors").EnumerateArray().Select(x => x.GetString())));
+                    var prevShareFile = await Call("profileSharePreview", new { path = shareFile });
+                    var errShare = await CallError("profileSharePreview", new { code = Str(expShare, "code").Length > 8 ? Str(expShare, "code")[..^6] + "AAAAAA" : "KH1:xxxx" });
+                    Check(sb, ref errors, "partage : fichier .kiwiprofile analysable, code altere refuse", Bool(prevShareFile, "compatible") && errShare.Length > 0 && errShare.Contains("altéré"), $"fichierCompatible={Bool(prevShareFile, "compatible")} erreur={errShare}");
+
+                    // ---- Outils 0.14 : modpacks CurseForge (.zip) ----
+                    void MakeCfZip(string file, string manifestJson, bool withOverrides = true, bool withManifest = true)
+                    {
+                        using var z = System.IO.Compression.ZipFile.Open(file, System.IO.Compression.ZipArchiveMode.Create);
+                        if (withManifest)
+                        {
+                            var e = z.CreateEntry("manifest.json");
+                            using var w = new StreamWriter(e.Open(), new UTF8Encoding(false));
+                            w.Write(manifestJson);
+                        }
+                        if (withOverrides)
+                        {
+                            var o = z.CreateEntry("overrides/config/cf-test.toml");
+                            using var w2 = new StreamWriter(o.Open(), new UTF8Encoding(false));
+                            w2.Write("cf = true\n");
+                        }
+                    }
+                    var cfOkZip = Path.Combine(testRoot, "cf-ok.zip");
+                    MakeCfZip(cfOkZip, "{\"manifestType\":\"minecraftModpack\",\"manifestVersion\":1,\"name\":\"Pack CF Test\",\"version\":\"1.0\",\"author\":\"Test\",\"minecraft\":{\"version\":\"1.19.2\",\"modLoaders\":[{\"id\":\"forge-43.2.8\",\"primary\":true}]},\"files\":[],\"overrides\":\"overrides\"}");
+                    var cfImp = await Call("importCurseForgeZip", new { path = cfOkZip });
+                    var cfProfile = Str(cfImp, "profile");
+                    var cfDir = Path.Combine(profilesRoot, cfProfile);
+                    bool cfOk = Bool(cfImp, "ok") && cfProfile.Length > 0 && Str(cfImp, "mcVersion") == "1.19.2" && Str(cfImp, "loader") == "Forge" && Str(cfImp, "packName") == "Pack CF Test"
+                                && File.Exists(Path.Combine(cfDir, "config", "cf-test.toml")) && File.Exists(Path.Combine(cfDir, "kiwihub-profile.json")) && File.ReadAllText(Path.Combine(cfDir, "kiwihub-profile.json")).Contains("curseforgezip");
+                    Check(sb, ref errors, "importCurseForgeZip : manifest + overrides -> profil dedie, meta Forge 1.19.2", cfOk, Str(cfImp, "message") + $" profil={cfProfile}");
+
+                    var cfBadType = Path.Combine(testRoot, "cf-badtype.zip");
+                    MakeCfZip(cfBadType, "{\"manifestType\":\"otherPack\",\"name\":\"X\"}", false);
+                    string errCfType = "";
+                    try { await Call("importCurseForgeZip", new { path = cfBadType }); } catch (Exception ex) { errCfType = ex.Message; }
+                    var cfNoMan = Path.Combine(testRoot, "cf-noman.zip");
+                    MakeCfZip(cfNoMan, "", false, false);
+                    string errCfNoMan = "";
+                    try { await Call("importCurseForgeZip", new { path = cfNoMan }); } catch (Exception ex) { errCfNoMan = ex.Message; }
+                    var cfBadFile = Path.Combine(testRoot, "cf-badfile.zip");
+                    MakeCfZip(cfBadFile, "{\"manifestType\":\"minecraftModpack\",\"name\":\"Pack CF Bad\",\"version\":\"1.0\",\"minecraft\":{\"version\":\"1.19.2\",\"modLoaders\":[{\"id\":\"forge-43.2.8\",\"primary\":true}]},\"files\":[{\"projectID\":1,\"fileID\":1,\"required\":true}],\"overrides\":\"overrides\"}", false);
+                    string errCfFile = "";
+                    try { await Call("importCurseForgeZip", new { path = cfBadFile }); } catch (Exception ex) { errCfFile = ex.Message; }
+                    Check(sb, ref errors, "importCurseForgeZip : manifestType invalide, manifest absent, fichier introuvable -> erreurs claires sans profil",
+                        errCfType.Contains("manifestType") && errCfNoMan.Contains("manifest.json") && errCfFile.Contains("Aucun fichier du modpack") && !Directory.Exists(Path.Combine(profilesRoot, "Pack CF Bad 1.0")),
+                        $"{errCfType} | {errCfNoMan} | {errCfFile}");
+
+                    var stMcRm = await Call("removeGame", new { key = mcKey });
+                    Check(sb, ref errors, "retrait du jeu Minecraft", Len(stMcRm, "games") == 1 && Str(stMcRm, "activeGameKey") == "bridge-test", Str(stMcRm, "activeGameKey"));
+                }
+            }
+
+            // ---- Outils 0.14 : loaders Unity par profil (BepInExPack / MelonLoader) ----
+            await Call("selectProfile", new { profile = "test" });
+            var uls = await Call("unityLoaderStatus");
+            Check(sb, ref errors, "unityLoaderStatus : BepInEx 5 Mono absent d'un profil vide", Bool(uls, "applicable") && Str(uls, "loaderId") == "BepInExMono" && Str(uls, "status") == "missing" && Str(uls, "packageId") == "BepInEx-BepInExPack",
+                $"status={Str(uls, "status")} msg={Str(uls, "message")}");
+            var ulv = await Call("unityLoaderVersions");
+            Check(sb, ref errors, "unityLoaderVersions : versions officielles BepInExPack listees", Len(ulv, "versions") >= 1 && Str(ulv, "latestVersion").Length > 0, $"latest={Str(ulv, "latestVersion")} n={Len(ulv, "versions")} err={Str(ulv, "error")}");
+            var testProfileDir = Path.Combine(profilesRoot, "test");
+            Directory.CreateDirectory(Path.Combine(testProfileDir, "BepInEx", "config"));
+            File.WriteAllText(Path.Combine(testProfileDir, "BepInEx", "config", "keep.cfg"), "garder = oui\n", new UTF8Encoding(false));
+            var uli = await Call("unityLoaderInstall", new { action = "repair" });
+            bool uliOk = Bool(uli, "ok") && Str(uli, "version").Length > 0 && Str(uli.GetProperty("status"), "status") == "ok"
+                         && File.Exists(Path.Combine(testProfileDir, "BepInEx", "core", "BepInEx.Preloader.dll")) && File.Exists(Path.Combine(testProfileDir, "BepInEx", "core", "BepInEx.dll"))
+                         && File.Exists(Path.Combine(fakeGame, "winhttp.dll")) && File.Exists(Path.Combine(testProfileDir, "BepInEx", "config", "keep.cfg"));
+            Check(sb, ref errors, "unityLoaderInstall (reparer) : BepInExPack installe, injecte dans le jeu factice, config conservee", uliOk,
+                Str(uli, "message") + " err=" + string.Join(" | ", uli.GetProperty("errors").EnumerateArray().Select(x => x.GetString())));
+            File.Delete(Path.Combine(testProfileDir, "BepInEx", "core", "BepInEx.dll"));
+            var ulsMissing = await Call("unityLoaderStatus");
+            bool incompleteOk = Str(ulsMissing, "status") == "incomplete" && ulsMissing.GetProperty("missingFiles").EnumerateArray().Any(x => (x.GetString() ?? "").Contains("BepInEx.dll"));
+            Check(sb, ref errors, "unityLoaderStatus : fichier coeur supprime -> incomplete + fichier manquant liste", incompleteOk, Str(ulsMissing, "message"));
+            var uli2 = await Call("unityLoaderInstall", new { action = "repair" });
+            Check(sb, ref errors, "unityLoaderInstall (reparer) : fichier manquant restaure, statut ok", Bool(uli2, "ok") && Str(uli2.GetProperty("status"), "status") == "ok", Str(uli2, "message"));
+            var ulv2 = await Call("unityLoaderVersions");
+            var ulVersions = ulv2.GetProperty("versions");
+            if (Len(ulv2, "versions") >= 2)
+            {
+                string olderVer = ulVersions[ulVersions.GetArrayLength() - 1].GetString() ?? "";
+                var ulOld = await Call("unityLoaderInstall", new { action = "update", version = olderVer });
+                var ulv3 = await Call("unityLoaderVersions");
+                bool updateProposed = Bool(ulOld, "ok") && Str(ulOld, "version") == olderVer && Str(ulOld.GetProperty("status"), "installedVersion") == olderVer && Bool(ulv3, "updateAvailable");
+                var ulNew = await Call("unityLoaderInstall", new { action = "update" });
+                var ulv4 = await Call("unityLoaderVersions");
+                bool updated = Bool(ulNew, "ok") && Str(ulNew, "version") == Str(ulv2, "latestVersion") && Str(ulNew.GetProperty("status"), "status") == "ok" && !Bool(ulv4, "updateAvailable");
+                Check(sb, ref errors, "unityLoaderInstall (update) : ancienne version -> MAJ proposee -> derniere version installee", updateProposed && updated,
+                    $"ancienne={olderVer} proposee={updateProposed} derniere={Str(ulNew, "version")} aJour={!Bool(ulv4, "updateAvailable")}");
+            }
+            var ulf = await Call("unityLoaderStatus");
+            Check(sb, ref errors, "unityLoaderStatus : etat final complet", Str(ulf, "status") == "ok" && Str(ulf, "installedVersion").Length > 0, $"v={Str(ulf, "installedVersion")} msg={Str(ulf, "message")}");
+
+            // Reglages + erreurs
+            var stSet = await Call("saveSettings", new { autoScan = false, autoCheckUpdates = true });
+            bool setOk = !Bool(stSet.GetProperty("settings"), "autoScan") && Bool(stSet.GetProperty("settings"), "autoCheckUpdates");
+            Check(sb, ref errors, "saveSettings autoScan=false + autoCheckUpdates=true", setOk);
+            stSet = await Call("saveSettings", new { autoScan = true, autoCheckUpdates = false });
+            bool setOff = Bool(stSet.GetProperty("settings"), "autoScan") && !Bool(stSet.GetProperty("settings"), "autoCheckUpdates");
+            Check(sb, ref errors, "saveSettings autoScan=true + autoCheckUpdates=false", setOff);
+            var errCmd = await CallError("commande-inconnue");
+            Check(sb, ref errors, "commande inconnue -> erreur propre", errCmd.Length > 0, errCmd);
+
+            await Call("openUrl", new { url = "https://thunderstore.io/" });
+            Check(sb, ref errors, "openUrl transmis a l'hote", host.LastOpenedUrl == "https://thunderstore.io/", host.LastOpenedUrl ?? "");
+
+            // Restauration injection dossier jeu factice
+            var rest = await Call("restoreInjection");
+            Check(sb, ref errors, "restauration injection (dossier factice propre)", Bool(rest, "ok") && Int(rest, "count") > 0 && !File.Exists(Path.Combine(fakeGame, "winhttp.dll")), $"count={Int(rest, "count")}");
+        }
+        catch (Exception ex)
+        {
+            errors++;
+            sb.AppendLine("[EXCEPTION] " + ex);
+        }
+        finally
+        {
+            try
+            {
+                var fakeCfg = new GameConfig { Key = "bridge-test", Exe = fakeExe };
+                if (InjectionManager.LoadManifest(fakeCfg) != null) InjectionManager.RestoreInjection(fakeCfg);
+            }
+            catch { }
+            AppPaths.RootOverride = null;
+            try { if (Directory.Exists(testRoot)) Directory.Delete(testRoot, true); } catch { }
+        }
+        return Finish(sb, errors, "selftest-bridge.txt");
+    }
+
+    private static string SafeTestFileName(string s) => string.Join("_", s.Split(Path.GetInvalidFileNameChars(), StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>Selftest lanceur Minecraft : versions installees, Java detecte, resolution de commande (Forge/NeoForge/Fabric/legacy/vanilla) sans lancer le jeu.</summary>
+    public static Task<int> RunMinecraftLaunch(AppSettings settings)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("KiwiHub selftest-minecraft");
+        var errors = 0;
+        var tmp = Path.Combine(Path.GetTempPath(), "kiwihub-mclaunch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(tmp);
+            var mcDir = MinecraftLauncher.MinecraftDir();
+            var versions = MinecraftLauncher.GetVersions();
+            var javas = MinecraftLauncher.GetJavas();
+            sb.AppendLine($"  .minecraft: {mcDir} (versions={versions.Count})");
+            sb.AppendLine("  java detectes: " + string.Join(", ", javas.Select(j => j.Major + " (" + j.Source + ")").Distinct()));
+            Check(sb, ref errors, "versions Minecraft listees", versions.Count > 0, $"{versions.Count} version(s)");
+            Check(sb, ref errors, "Java detecte", javas.Count > 0, string.Join(", ", javas.Select(j => j.Major).Distinct()));
+            Check(sb, ref errors, "UUID hors-ligne", System.Text.RegularExpressions.Regex.IsMatch(MinecraftLauncher.OfflineUuid("TestJoueur"), "^[0-9a-f]{8}-[0-9a-f]{4}-3[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"), MinecraftLauncher.OfflineUuid("TestJoueur"));
+
+            var javaMajors = javas.Select(j => j.Major).ToHashSet();
+            int planned = 0, skippedJava = 0;
+            var problems = new List<string>();
+            foreach (var v in versions)
+            {
+                if (!javaMajors.Contains(v.JavaMajor)) { skippedJava++; continue; }
+                var game = new GameConfig { Key = "mc-selftest", Name = "Minecraft", Kind = "minecraft", Loader = Loaders.MinecraftMods.Id, MinecraftLaunchVersion = v.Id, MinecraftUsername = "TestJoueur", MinecraftMemoryMb = 4096 };
+                var dir = Path.Combine(tmp, "profile-" + SafeTestFileName(v.Id));
+                try
+                {
+                    var plan = MinecraftLauncher.Resolve(game, dir, false);
+                    bool ok = File.Exists(plan.FileName) && plan.Args.Count > 10 && plan.WorkingDirectory == dir && plan.MainClass.Length > 0 && plan.ClasspathCount > 0
+                        && plan.Args.Contains("-Xmx4096M") && plan.Args.Contains("--gameDir") && plan.Args.Contains("--username") && plan.Args.Contains("TestJoueur");
+                    if (!ok) problems.Add($"{v.Id}: plan incomplet (args={plan.Args.Count}, cp={plan.ClasspathCount})");
+                    planned++;
+                }
+                catch (Exception ex) { problems.Add($"{v.Id}: {ex.Message}"); }
+            }
+            Check(sb, ref errors, "resolution des versions avec Java dispo (Forge/NeoForge/Fabric/OptiFine/vanilla)", problems.Count == 0 && planned > 0,
+                $"{planned} version(s) resolue(s), {skippedJava} ignoree(s) faute de Java, erreurs={problems.Count}" + (problems.Count > 0 ? " : " + string.Join(" | ", problems.Take(4)) : ""));
+
+            var derived = versions.ToDictionary(v => v.Id, v => v.McVersion, StringComparer.OrdinalIgnoreCase);
+            var packs = new[] { "ForgeOptiFine 1.19.2", "bah oui dcp", "CARFTOWN RP", "DeceasedCraft - Urban Zombie Apocalypse DeceasedCraft-5.5.5", "From the Fog Reimagined FTFReimagined-3.2" };
+            bool packsOk = derived.TryGetValue("ForgeOptiFine 1.19.2", out var dForge) && dForge == "1.19.2"
+                && (!derived.TryGetValue("bah oui dcp", out var d1) || d1 == "1.19.2")
+                && (!derived.TryGetValue("CARFTOWN RP", out var d2) || d2 == "1.19.2")
+                && (!derived.TryGetValue("DeceasedCraft - Urban Zombie Apocalypse DeceasedCraft-5.5.5", out var d3) || d3 == "1.18.2")
+                && (!derived.TryGetValue("From the Fog Reimagined FTFReimagined-3.2", out var d4) || d4 == "1.20.1");
+            Check(sb, ref errors, "versions MC derivees (ForgeOptiFine 1.19.2, modpacks Forge 1.19.2 / 1.18.2 / 1.20.1)", packsOk,
+                string.Join(", ", packs.Where(derived.ContainsKey).Select(id => id + "=" + derived[id])));
+
+            var forge = versions.FirstOrDefault(v => v.Id.Equals("ForgeOptiFine 1.19.2", StringComparison.OrdinalIgnoreCase));
+            if (forge != null)
+            {
+                var game = new GameConfig { Key = "mc-selftest", Name = "Minecraft", Kind = "minecraft", Loader = Loaders.MinecraftMods.Id, MinecraftLaunchVersion = forge.Id, MinecraftUsername = "Notch", MinecraftMemoryMb = 3072 };
+                var dir = Path.Combine(tmp, "profile-forge");
+                var plan = MinecraftLauncher.Resolve(game, dir, false);
+                Check(sb, ref errors, "Forge 1.19.2 : BootstrapLauncher + module path + gameDir profil", plan.MainClass.Contains("BootstrapLauncher") && plan.DisplayCommand.Contains("bootstraplauncher") && plan.DisplayCommand.Contains(dir) && plan.JavaMajor == 17,
+                    $"main={plan.MainClass} java={plan.JavaMajor} cp={plan.ClasspathCount}");
+            }
+            var legacy = versions.FirstOrDefault(v => v.Id.Equals("Forge 1.7.10", StringComparison.OrdinalIgnoreCase));
+            if (legacy != null)
+            {
+                var game = new GameConfig { Key = "mc-selftest", Name = "Minecraft", Kind = "minecraft", Loader = Loaders.MinecraftMods.Id, MinecraftLaunchVersion = legacy.Id, MinecraftUsername = "Notch" };
+                var dir = Path.Combine(tmp, "profile-legacy");
+                var plan = MinecraftLauncher.Resolve(game, dir, false);
+                Check(sb, ref errors, "Forge 1.7.10 (legacy) : LaunchWrapper + Java 8 + arguments", plan.MainClass.Contains("launchwrapper") && plan.JavaMajor == 8 && plan.Args.Contains("--username") && plan.Args.Contains("Notch") && plan.Args.Contains("--gameDir") && plan.Args.Contains(dir),
+                    $"main={plan.MainClass} java={plan.JavaMajor} args={plan.Args.Count}");
+            }
+            var anyModded = versions.FirstOrDefault(v => v.IsModded && javaMajors.Contains(v.JavaMajor));
+            if (anyModded != null)
+            {
+                var game = new GameConfig { Key = "mc-selftest", Name = "Minecraft", Kind = "minecraft", Loader = Loaders.MinecraftMods.Id, MinecraftLaunchVersion = anyModded.Id, MinecraftUsername = "Notch" };
+                var dir = Path.Combine(tmp, "profile-vanilla");
+                try
+                {
+                    var plan = MinecraftLauncher.Resolve(game, dir, true);
+                    var targetVer = versions.First(v => v.Id.Equals(plan.VersionId, StringComparison.OrdinalIgnoreCase));
+                    Check(sb, ref errors, "Lancer sans mods : version vanilla ciblee", targetVer.Loader == "Vanilla" && targetVer.McVersion == anyModded.McVersion, $"version moddee={anyModded.Id} ({anyModded.McVersion}) -> vanilla={plan.VersionId}");
+                }
+                catch (Exception ex) { Check(sb, ref errors, "Lancer sans mods : version vanilla ciblee", false, ex.Message); }
+            }
+            string errNoVer = "";
+            try { MinecraftLauncher.Resolve(new GameConfig { Key = "mc-selftest", Kind = "minecraft", Loader = Loaders.MinecraftMods.Id }, Path.Combine(tmp, "p2"), false); }
+            catch (Exception ex) { errNoVer = ex.Message; }
+            Check(sb, ref errors, "version non choisie : message explicite", errNoVer.Contains("Choisis la version Minecraft"), errNoVer);
+        }
+        catch (Exception ex) { errors++; sb.AppendLine("[EXCEPTION] " + ex); }
+        finally { try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { } }
+        return Task.FromResult(Finish(sb, errors, "selftest-minecraft.txt"));
+    }
+
+    /// <summary>Selftest du module Java : correspondances majeur/composant, chemins surs, SHA-1, manifeste officiel Mojang,
+    /// installation reelle des runtimes manquants (21 delta, 25 epsilon) et detection par version de Minecraft.</summary>
+    public static async Task<int> RunJava(AppSettings settings)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("KiwiHub selftest-java");
+        var errors = 0;
+        var tmp = Path.Combine(Path.GetTempPath(), "kiwihub-java-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(tmp);
+
+            // 1) Correspondances majeur <-> composant Mojang
+            var map = new (int Major, string Comp)[] { (8, "jre-legacy"), (16, "java-runtime-alpha"), (17, "java-runtime-gamma"), (21, "java-runtime-delta"), (25, "java-runtime-epsilon") };
+            bool mapOk = map.All(m => JavaRuntimes.ComponentForMajor(m.Major) == m.Comp && JavaRuntimes.MajorForComponent(m.Comp) == m.Major)
+                && JavaRuntimes.MajorForComponent("java-runtime-beta") == 17 && JavaRuntimes.MajorForComponent("java-runtime-gamma-snapshot") == 17
+                && JavaRuntimes.ComponentForMajor(11) == "";
+            Check(sb, ref errors, "correspondance majeur <-> composant Mojang (8, 16, 17, 21, 25)", mapOk,
+                string.Join(", ", map.Select(m => m.Major + "=" + m.Comp)));
+
+            // 2) Chemins surs (anti-traversee)
+            var baseDir = Path.Combine(tmp, "rt");
+            Directory.CreateDirectory(baseDir);
+            Check(sb, ref errors, "chemins du manifeste : bin/javaw.exe accepte, traversee/absolu/lecteur refuses",
+                JavaRuntimes.SafeTarget(baseDir, "bin/javaw.exe") != null
+                && JavaRuntimes.SafeTarget(baseDir, "../evil.exe") == null
+                && JavaRuntimes.SafeTarget(baseDir, "bin/../../evil.exe") == null
+                && JavaRuntimes.SafeTarget(baseDir, "C:\\Windows\\evil.exe") == null
+                && JavaRuntimes.SafeTarget(baseDir, "/etc/passwd") == null
+                && JavaRuntimes.SafeTarget(baseDir, "bin\\javaw.exe") != null
+                && JavaRuntimes.SafeRel("") == null,
+                "bin/javaw.exe, bin\\javaw.exe OK ; ../evil.exe, bin/../../evil.exe, C:\\Windows\\evil.exe, /etc/passwd refuses");
+
+            // 3) Verification SHA-1
+            var abc = Path.Combine(tmp, "abc.txt");
+            File.WriteAllText(abc, "abc");
+            Check(sb, ref errors, "SHA-1 : empreinte valide acceptee, empreinte alteree refusee",
+                JavaRuntimes.Sha1Match(abc, "a9993e364706816aba3e25717850c26c9cd0d89d") && !JavaRuntimes.Sha1Match(abc, "0000000000000000000000000000000000000000") && !JavaRuntimes.Sha1Match(abc, ""),
+                "abc -> a9993e36…");
+
+            // 4) Manifeste officiel Mojang (all.json)
+            Dictionary<string, MojangRuntimeInfo> all = new();
+            string fetchError = "";
+            try { all = await JavaRuntimes.GetAllAsync(false); }
+            catch (Exception ex) { fetchError = ex.Message; }
+            bool allOk = fetchError.Length == 0 && map.All(m => all.TryGetValue(m.Comp, out var inf) && inf.ManifestUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && inf.Name.Length > 0);
+            Check(sb, ref errors, "manifeste officiel Mojang (windows-x64) : 5 runtimes avec URL et version", allOk,
+                fetchError.Length > 0 ? fetchError : string.Join(" | ", map.Select(m => all.TryGetValue(m.Comp, out var inf) ? $"{m.Comp}={inf.Name}" : m.Comp + "=absent")));
+
+            // 5) Versions de Minecraft : Java requis et composant issus des JSON
+            var versions = MinecraftLauncher.GetVersions();
+            var v121 = versions.FirstOrDefault(v => v.Id == "1.21");
+            var v265 = versions.FirstOrDefault(v => v.Id == "26.4.1");
+            var v1192 = versions.FirstOrDefault(v => v.Id == "1.19.2");
+            Check(sb, ref errors, "JSON de versions : Java requis + composant (1.21 -> 21/delta, 26.4.1 -> 25/epsilon, 1.19.2 -> 17/gamma)",
+                v121 != null && v121.JavaMajor == 21 && v121.JavaComponent == "java-runtime-delta"
+                && v265 != null && v265.JavaMajor == 25 && v265.JavaComponent == "java-runtime-epsilon"
+                && v1192 != null && v1192.JavaMajor == 17 && v1192.JavaComponent.StartsWith("java-runtime-", StringComparison.OrdinalIgnoreCase),
+                $"1.21={v121?.JavaMajor}/{v121?.JavaComponent} ; 26.4.1={v265?.JavaMajor}/{v265?.JavaComponent} ; 1.19.2={v1192?.JavaMajor}/{v1192?.JavaComponent}");
+
+            // 6) Major non fourni par Mojang
+            string errMajor = "";
+            try { await JavaRuntimes.InstallAsync(11); } catch (Exception ex) { errMajor = ex.Message; }
+            Check(sb, ref errors, "majeur non fourni (11) refuse proprement", errMajor.Contains("n'est pas fourni"), errMajor);
+
+            // 7) Installation reelle des runtimes manquants (21 delta, 25 epsilon) puis detection
+            var javasBefore = MinecraftLauncher.GetJavas();
+            var availMajors = javasBefore.Select(j => j.Major).ToHashSet();
+            var installedNow = new List<int>();
+            foreach (var major in new[] { 21, 25 })
+            {
+                if (availMajors.Contains(major)) continue;
+                var last = new JavaInstallProgress();
+                var prox = new SelfTestProgress(p => last = p);
+                try
+                {
+                    var entry = await JavaRuntimes.InstallAsync(major, prox);
+                    installedNow.Add(major);
+                    Check(sb, ref errors, $"installation Java {major} (Mojang {entry.Component} {entry.Version})", entry.Major == major && entry.Files > 50 && last.Done && File.Exists(Path.Combine(JavaRuntimes.RuntimeDirOverride ?? Path.Combine(MinecraftLauncher.MinecraftDir(), "runtime"), entry.Dir, "bin", "javaw.exe")),
+                        $"{entry.Files} fichiers, progression {last.Percent:0} %, {entry.Dir}");
+                }
+                catch (Exception ex) { Check(sb, ref errors, $"installation Java {major}", false, ex.Message); }
+            }
+            if (installedNow.Count == 0) sb.AppendLine("  (Java 21 et 25 deja presents : installation reelle sautee)");
+
+            var javasAfter = MinecraftLauncher.GetJavas();
+            var managedComps = JavaRuntimes.ManagedComponents();
+            bool has21 = javasAfter.Any(j => j.Major == 21), has25 = javasAfter.Any(j => j.Major == 25);
+            Check(sb, ref errors, "Java 21 et 25 detectes apres installation (runtime Mojang)", has21 && has25,
+                string.Join(", ", javasAfter.Select(j => $"{j.Major} {j.Version} [{j.Source}]{(j.Managed ? " (géré)" : "")}").Distinct()));
+            Check(sb, ref errors, "runtimes.json : composants gérés par KiwiHub", managedComps.Contains("java-runtime-delta") && managedComps.Contains("java-runtime-epsilon"), string.Join(", ", managedComps));
+            Check(sb, ref errors, "toutes les versions installees ont leur Java requis",
+                versions.All(v => javasAfter.Any(j => j.Major == v.JavaMajor)),
+                string.Join(", ", versions.Where(v => javasAfter.All(j => j.Major != v.JavaMajor)).Select(v => v.Id + " (Java " + v.JavaMajor + ")")));
+
+            // 8) Java force par jeu : chemin valide -> utilise ; Java d'un autre majeur -> message clair
+            var java17ForForce = javasAfter.FirstOrDefault(j => j.Major == 17);
+            if (java17ForForce != null && v1192 != null)
+            {
+                var gameForce = new GameConfig { Key = "mc-java-force", Name = "Minecraft", Kind = "minecraft", Loader = Loaders.MinecraftMods.Id, MinecraftLaunchVersion = "1.19.2", MinecraftUsername = "TestJava", MinecraftMemoryMb = 2048, MinecraftJavaPath = java17ForForce.Path, MinecraftJvmArgs = "-XX:+UseG1GC -XX:MaxGCPauseMillis=50" };
+                try
+                {
+                    var plan = MinecraftLauncher.Resolve(gameForce, Path.Combine(tmp, "profile-force"), false);
+                    Check(sb, ref errors, "Java force par jeu + arguments JVM personnalises", plan.FileName.Equals(java17ForForce.Path, StringComparison.OrdinalIgnoreCase) && plan.JavaMajor == 17 && plan.Args.Contains("-XX:+UseG1GC") && plan.Args.Contains("-XX:MaxGCPauseMillis=50"),
+                        $"java={plan.JavaMajor} args={plan.Args.Count}");
+                }
+                catch (Exception ex) { Check(sb, ref errors, "Java force par jeu + arguments JVM personnalises", false, ex.Message); }
+
+                var bad = gameForce.Clone();
+                bad.MinecraftJavaPath = Path.Combine(tmp, "introuvable", "javaw.exe");
+                string errBad = "";
+                try { MinecraftLauncher.Resolve(bad, Path.Combine(tmp, "p-bad"), false); } catch (Exception ex) { errBad = ex.Message; }
+                Check(sb, ref errors, "Java force introuvable refuse avec message clair", errBad.Contains("introuvable") && errBad.Contains("Automatique"), errBad);
+
+                var java8 = javasAfter.FirstOrDefault(j => j.Major == 8);
+                if (java8 != null)
+                {
+                    var bad2 = gameForce.Clone();
+                    bad2.MinecraftJavaPath = java8.Path;
+                    string errBad2 = "";
+                    try { MinecraftLauncher.Resolve(bad2, Path.Combine(tmp, "p-bad2"), false); } catch (Exception ex) { errBad2 = ex.Message; }
+                    Check(sb, ref errors, "Java force incompatible (8 pour 1.19.2) refuse avec message clair", errBad2.Contains("ne correspond pas à Java 17"), errBad2);
+                }
+            }
+
+            // 9) Desinstallation : refuse un Java non gere par KiwiHub
+            string errUn = "";
+            try { JavaRuntimes.Uninstall(11); } catch (Exception ex) { errUn = ex.Message; }
+            Check(sb, ref errors, "desinstallation d'un Java non gere refusee", errUn.Contains("reste manuelle"), errUn);
+        }
+        catch (Exception ex) { errors++; sb.AppendLine("[EXCEPTION] " + ex); }
+        finally { try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { } }
+        return Finish(sb, errors, "selftest-java.txt");
+    }
+
+    private sealed class SelfTestProgress : IProgress<JavaInstallProgress>
+    {
+        private readonly Action<JavaInstallProgress> _cb;
+        public SelfTestProgress(Action<JavaInstallProgress> cb) => _cb = cb;
+        public void Report(JavaInstallProgress value) => _cb(value);
+    }
+
+    private static string HashFile(string path)
+    {
+        using var fs = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(fs));
+    }
+
+    private static int Finish(StringBuilder sb, int errors, string file)
+    {
+        sb.AppendLine(errors == 0 ? "RESULTAT : SUCCES" : $"RESULTAT : {errors} ECHEC(S)");
+        var text = sb.ToString();
+        Console.Write(text);
+        try { File.WriteAllText(Path.Combine(AppPaths.Root, file), text, Encoding.UTF8); } catch { }
+        return errors == 0 ? 0 : 1;
+    }
+}

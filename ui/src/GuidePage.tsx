@@ -1,0 +1,656 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, ArrowRight, BookOpen, Coffee, Compass, Gamepad2, Info, Lightbulb, Package, Search, Settings as SettingsIcon, ShieldCheck, Wrench, X } from "lucide-react";
+import type { GameInfo, PageId } from "./types";
+import { EmptyState, Fold, cn } from "./lib";
+
+// ---------------------------------------------------------------------------
+// Guide complet : sections, recherche, sommaire, liens vers les ecrans
+// ---------------------------------------------------------------------------
+
+type GuideBlock =
+  | { t: "p"; text: string }
+  | { t: "steps"; items: string[] }
+  | { t: "list"; items: string[] }
+  | { t: "tip"; text: string }
+  | { t: "warn"; text: string }
+  | { t: "keys"; items: [string, string][] };
+
+type GuideSection = {
+  id: string;
+  title: string;
+  icon: ReactNode;
+  intro?: string;
+  blocks: GuideBlock[];
+  actions?: { label: string; page: string; primary?: boolean }[];
+  more?: { title: string; page: string; text: string }[];
+};
+
+const SECTIONS: GuideSection[] = [
+  {
+    id: "demarrage",
+    title: "Démarrage rapide en 5 étapes",
+    icon: <Compass size={15} />,
+    intro: "KiwiHub installe, organise et lance tes mods pour plusieurs jeux (jeux Unity via Thunderstore, Minecraft Java via Modrinth/CurseForge) sans jamais toucher à tes sauvegardes.",
+    blocks: [
+      {
+        t: "steps",
+        items: [
+          "**Choisis ton jeu** en haut à droite (menu déroulant du nom du jeu). S'il n'apparaît pas : « Rechercher les jeux » ou l'onglet « Catalogue de jeux ».",
+          "**Crée ou choisis un profil** (menu du profil, en haut à droite) : un profil est un dossier isolé qui contient les mods et les configurations d'une partie.",
+          "**Parcours le catalogue** dans « Découvrir » et clique sur « Installer » : les dépendances et le pack loader nécessaire sont ajoutés automatiquement.",
+          "**Vérifie ton profil** avec « Diagnostic » (dans Mods installés) : version, Java, fichiers, dépendances. Corrige en un clic si besoin.",
+          "**Lance le jeu** avec « Lancer moddé ». Si quelque chose manque, KiwiHub explique quoi faire avant de démarrer."
+        ]
+      },
+      { t: "tip", text: "Perdu à tout moment ? Ouvre cette page avec le bouton **?** en haut à droite, ou la palette **Ctrl+K** → « Guide »." }
+    ],
+    actions: [
+      { label: "Ouvrir Découvrir", page: "discover", primary: true },
+      { label: "Catalogue de jeux", page: "games" },
+      { label: "Mods installés", page: "installed" },
+      { label: "Réglages", page: "settings" }
+    ]
+  },
+  {
+    id: "comprendre",
+    title: "Comprendre KiwiHub (vocabulaire de base)",
+    icon: <BookOpen size={15} />,
+    blocks: [
+      {
+        t: "list",
+        items: [
+          "**Jeu** : un jeu configuré dans KiwiHub. Chaque jeu a son type (Thunderstore/Unity ou Minecraft), son loader et ses profils.",
+          "**Profil** : un dossier isolé (mods, configurations, loader) pour une partie. Tu peux en avoir plusieurs par jeu (ex. « Survie », « Test ») et basculer de l'un à l'autre sans rien perdre.",
+          "**Catalogue** : la liste des mods disponibles pour le jeu : Thunderstore pour les jeux Unity, Modrinth et CurseForge pour Minecraft.",
+          "**Loader** : l'outil qui charge les mods dans le jeu (BepInEx, MelonLoader, BepInEx 6 IL2CPP pour Unity ; Forge, NeoForge, Fabric, Quilt, OptiFine pour Minecraft).",
+          "**Mods locaux** : des fichiers que tu ajoutes toi-même (.zip, .dll, .jar) ou que tu déposes dans le dossier du profil.",
+          "**Données KiwiHub** : %APPDATA%\\KiwiHub (réglages, cache, profils, corbeille, journal). En mode portable : dossier KiwiHubData à côté de l'exécutable."
+        ]
+      },
+      { t: "tip", text: "Règle d'or : **tes sauvegardes de jeu ne sont jamais modifiées par KiwiHub**. Les écritures dans le dossier d'un jeu Unity (injection) sont sauvegardées et réversibles." }
+    ]
+  },
+  {
+    id: "jeux",
+    title: "Ajouter et gérer tes jeux",
+    icon: <Gamepad2 size={15} />,
+    blocks: [
+      { t: "p", text: "KiwiHub détecte automatiquement les jeux **réellement moddables** : jeux Unity (Mono ou IL2CPP) disposant d'un catalogue Thunderstore avec assez de vrais mods, et Minecraft Java." },
+      {
+        t: "steps",
+        items: [
+          "Menu du jeu (en haut à droite) → « Rechercher les jeux » : KiwiHub inspecte Steam, Epic, Ubisoft, Xbox, Minecraft et tes disques.",
+          "Coche les jeux à ajouter puis « Ajouter la sélection ». Les doublons (plusieurs copies du même jeu) sont regroupés et la version Steam est préférée.",
+          "Un jeu absent du scan ? Onglet « Catalogue de jeux » → cherche-le → « Ajouter » (nom et catalogue pré-remplis), puis indique l'exécutable.",
+          "Pour modifier un jeu : Réglages → « Modifier le jeu » (nom, type, exécutable, catalogue, options)."
+        ]
+      },
+      { t: "warn", text: "Les jeux Unreal, Godot, GameMaker, les jeux sans catalogue et les jeux équipés d'un anti-triche (Easy Anti-Cheat, BattlEye…) ne sont pas proposés : le modding y est impossible ou risqué." },
+      { t: "tip", text: "Un jeu proposé à tort ? Décoche-le : il sera ignoré définitivement. Un jeu ajouté par erreur ? Réglages → « Retirer le jeu » (le jeu et ses fichiers ne sont pas supprimés)." }
+    ]
+  },
+  {
+    id: "unity",
+    title: "Jeux Unity (Thunderstore) : installer, activer, lancer",
+    icon: <Package size={15} />,
+    blocks: [
+      { t: "p", text: "Pour les jeux Unity, un **loader** (BepInEx, MelonLoader…) est nécessaire dans le profil : il est fourni par un « pack loader » présent dans le catalogue du jeu." },
+      {
+        t: "steps",
+        items: [
+          "Dans « Découvrir », cherche un mod puis « Installer » : KiwiHub résout les dépendances et installe aussi le pack loader s'il en faut un.",
+          "Va dans « Mods installés » : chaque mod a un interrupteur actif/inactif, un cadenas (verrouiller la version) et une corbeille (désinstaller).",
+          "« Vérifier les mises à jour » compare tes versions au catalogue ; « Tout mettre à jour » applique les mises à jour disponibles (les mods verrouillés sont ignorés).",
+          "« Lancer moddé » vérifie d'abord le profil (loader installé, mods actifs, fichiers présents, anti-triche) et demande confirmation si quelque chose cloche.",
+          "« Lancer sans mods » démarre le jeu sans charger les mods (utile pour comparer ou jouer en ligne).",
+          "L'icône terminal (à droite de la barre de lancement) affiche la commande exacte qui sera exécutée."
+        ]
+      },
+      {
+        t: "list",
+        items: [
+          "**Où vont les fichiers ?** Les mods sont extraits dans le dossier du profil (ex. BepInEx\\plugins, Mods\\) ; seul le strict nécessaire est copié dans le dossier du jeu (winhttp.dll, doorstop_config.ini, BepInEx\\core) pour que le jeu charge le loader.",
+          "**Restaurer le dossier du jeu** (Réglages → Outils) retire l'injection et remet les fichiers d'origine du jeu.",
+          "**Supprimer BepInEx\\interop** (Réglages → Outils) corrige les erreurs de types après une mise à jour du jeu ; le dossier est régénéré au prochain lancement."
+        ]
+      }
+    ],
+    actions: [
+      { label: "Découvrir", page: "discover", primary: true },
+      { label: "Mods installés", page: "installed" },
+      { label: "Réglages", page: "settings" }
+    ]
+  },
+  {
+    id: "minecraft",
+    title: "Minecraft : versions, Java, mémoire et lancement",
+    icon: <Coffee size={15} />,
+    blocks: [
+      { t: "p", text: "KiwiHub lance Minecraft **directement en Java** avec la version que tu choisis (Forge, NeoForge, Fabric, Quilt, OptiFine ou vanilla). Le dossier du profil sert de dossier de jeu : les mods de `mods\\` du profil sont chargés et les sauvegardes restent propres au profil." },
+      { t: "p", text: "KiwiHub lit les versions installées dans `.minecraft\\versions` (celles du launcher officiel ou d'un autre launcher) et complète tout seul les bibliothèques, le client.jar et les assets officiels manquants (Mojang, Forge, NeoForge, Fabric)." },
+      {
+        t: "steps",
+        items: [
+          "Ouvre **Réglages → Minecraft — lancement direct** (jeu Minecraft sélectionné) et choisis la **Version à lancer** (ex. ForgeOptiFine 1.19.2, NeoForge 1.21, Fabric…).",
+          "Vérifie **Java** : l'onglet « Java » montre les Java 8/16/17/21/25 requis par tes versions et les installe en un clic depuis les runtimes officiels Mojang (SHA-1 vérifié, installés dans .minecraft\\runtime, partagés avec le launcher officiel).",
+          "Choisis ton **pseudo hors-ligne**, la **mémoire** allouée (2 à 16 Go ; une alerte apparaît si tu dépasses la RAM du PC) et éventuellement les **arguments JVM** (G1GC, Aikar's flags, ZGC Java 21+ ou personnalisés).",
+          "Enregistre. Le catalogue Modrinth/CurseForge et le loader du catalogue se synchronisent sur la version choisie (ex. Forge + MC 1.19.2).",
+          "Installe des mods depuis « Découvrir » : seuls les mods compatibles avec cette version et ce loader sont proposés.",
+          "« Lancer moddé » démarre Java avec la version choisie et le dossier du profil ; « Lancer sans mods » démarre la version vanilla correspondante (même version de Minecraft, sans loader)."
+        ]
+      },
+      {
+        t: "list",
+        items: [
+          "**Java utilisé** : « Automatique » prend le Java requis par la version (le plus proche de la version, runtime Mojang en priorité). Tu peux forcer un Java détecté : KiwiHub refuse s'il ne correspond pas au majeur requis.",
+          "**Quel Java pour quelle version ?** 1.7.10 à 1.16.5 → Java 8 ; 1.17 → Java 16 ; 1.18 à 1.20.4 → Java 17 ; 1.20.5 à 1.21.x → Java 21 ; 26.x → Java 25.",
+          "**Préparation au premier lancement** : si des fichiers manquent, une carte de progression « Préparation de Minecraft » s'affiche pendant le téléchargement (client, bibliothèques, assets).",
+          "**Version par profil** : un profil de modpack peut imposer sa propre version (elle est prioritaire sur le réglage du jeu et le jeu s'y adapte quand tu actives le profil)."
+        ]
+      },
+      { t: "warn", text: "Si Java requis manque, « Lancer moddé » ouvre un message avec le bouton « Ouvrir l'onglet Java » : installe le runtime (ex. Java 21), puis relance le lancement. Aucune version n'est téléchargée à ta place en dehors des fichiers officiels de la version choisie." }
+    ],
+    actions: [
+      { label: "Onglet Java", page: "java", primary: true },
+      { label: "Réglages Minecraft", page: "settings" },
+      { label: "Découvrir", page: "discover" }
+    ]
+  },
+  {
+    id: "mods",
+    title: "Gérer les mods : installer, verrouiller, réparer",
+    icon: <Wrench size={15} />,
+    blocks: [
+      {
+        t: "list",
+        items: [
+          "**Fiche mod** : clique sur une carte du catalogue pour voir la description officielle, les images, les dépendances et l'onglet « Versions ».",
+          "**Installer une version précise** : onglet « Versions » de la fiche → bouton « Cette version » (la version actuellement installée est marquée « installée »).",
+          "**Verrouiller un mod** : cadenas dans « Mods installés ». Sa version est ignorée par « Vérifier les mises à jour » et « Tout mettre à jour ».",
+          "**Désinstaller** : la corbeille place les fichiers du mod dans la corbeille KiwiHub (restaurables 7 jours, Réglages → Corbeille).",
+          "**Mods locaux** : onglet « Mods locaux » → importe un .zip, .dll/.jar ou un dossier ; les .jar déposés directement dans `mods\\` (Minecraft) sont détectés automatiquement (« Mods détectés dans mods\\ ») → « Ajouter » ou « Tout ajouter ».",
+          "**Glisser-déposer** : dépose un .zip, .jar ou .dll sur la fenêtre KiwiHub pour l'importer dans le profil actif (128 Mo max)."
+        ]
+      },
+      { t: "p", text: "**Diagnostic du profil (Mod Doctor)** — bouton « Diagnostic » dans « Mods installés » : vérifie la version Minecraft, Java requis, Java forcé, l'exécutable et l'anti-triche, le loader, les mods actifs, les fichiers présents, les dépendances manquantes ou désactivées et les conflits réels entre mods actifs (deux mods qui fournissent le même fichier DLL/jar, ou doublons d'identifiant)." },
+      {
+        t: "list",
+        items: [
+          "« Nettoyer » : retire de la liste les entrées dont le fichier n'existe plus (le .jar manquant n'est pas recréé).",
+          "« Réactiver » : rallume les dépendances désactivées d'un mod actif.",
+          "« Installer » : télécharge les dépendances manquantes depuis leur source officielle.",
+          "« Désactiver <mod> » (en cas de conflit) : désactive uniquement le mod choisi ; l'autre reste actif et les fichiers partagés sont conservés. Rien n'est désactivé automatiquement et « Tout réparer » ne tranche jamais un conflit à ta place.",
+          "« Tout réparer » applique toutes les réparations proposées (hors conflits)."
+        ]
+      }
+    ],
+    actions: [
+      { label: "Mods installés", page: "installed", primary: true },
+      { label: "Mods locaux", page: "local" },
+      { label: "Découvrir", page: "discover" }
+    ]
+  },
+  {
+    id: "profils",
+    title: "Profils, corbeille et sauvegardes",
+    icon: <ShieldCheck size={15} />,
+    blocks: [
+      {
+        t: "list",
+        items: [
+          "**Un profil = un dossier isolé** (mods, configurations, loader). Le profil actif est utilisé pour le catalogue, les installations et le lancement.",
+          "**Changer de profil** : menu du profil en haut à droite, onglet « Profils » ou palette Ctrl+K. Le choix est mémorisé pour chaque jeu.",
+          "**Créer, dupliquer, renommer, supprimer** un profil depuis l'onglet « Profils ».",
+          "**Partager** : « Exporter le profil actif (.zip) » et « Importer un profil (.zip) » (onglet Mods locaux).",
+          "**Partage léger** (Profils → « Partager » ou Mods locaux → « Partager par code ou fichier léger ») : génère un code `KH1:` (copiable dans un message) ou un fichier `.kiwiprofile` contenant la liste des mods avec leur version exacte et, en option, les petites configs texte. « Importer un code / fichier » affiche un aperçu puis recrée un nouveau profil en téléchargeant les mods depuis leurs sources officielles. Aucun binaire, les mods locaux ne sont pas partagés.",
+          "**Sauvegardes de mondes Minecraft** (Découvrir → bouton archive de la barre de lancement) : archives zip des mondes du profil, sauvegarde automatique des mondes modifiés avant chaque lancement, rotation (5 par défaut), restauration avec copie de sécurité du monde courant. Les archives restent dans `%APPDATA%\\KiwiHub\\backups\\worlds` même si le profil est supprimé.",
+          "**Corbeille KiwiHub** (Réglages → Corbeille) : les profils supprimés et les mods désinstallés sont conservés 7 jours ; « Restaurer » les remet en place (un profil restauré est réactivé)."
+        ]
+      },
+      { t: "tip", text: "Les profils peuvent être stockés ailleurs (Réglages → Dossier des profils), par exemple sur un autre disque." }
+    ],
+    actions: [{ label: "Profils", page: "profiles", primary: true }]
+  },
+  {
+    id: "catalogue",
+    title: "Catalogue de jeux",
+    icon: <Gamepad2 size={15} />,
+    blocks: [
+      { t: "p", text: "L'onglet « Catalogue de jeux » liste tous les jeux couverts par Thunderstore. « Ajouter » ouvre l'ajout avec le nom et le catalogue pré-remplis (la communauté est vérifiée automatiquement) ; il ne reste qu'à indiquer l'exécutable. « Ouvrir » bascule sur un jeu déjà configuré." }
+    ],
+    actions: [{ label: "Catalogue de jeux", page: "games", primary: true }]
+  },
+  {
+    id: "modpacks",
+    title: "Modpacks (.mrpack, CurseForge .zip) et instances",
+    icon: <Package size={15} />,
+    intro: "Un modpack devient un profil dédié (une « instance ») : ses mods, ses configurations et sa version de Minecraft sont isolés des autres profils. Le profil d'origine et tes sauvegardes ne sont jamais touchés.",
+    blocks: [
+      {
+        t: "steps",
+        items: [
+          "Onglet **Mods locaux** → carte « Partager un profil » → « Importer un modpack (.mrpack) » : choisis un fichier Modrinth (.mrpack).",
+          "KiwiHub lit `modrinth.index.json`, télécharge les mods depuis les URLs officielles du pack en vérifiant les empreintes SHA-1/SHA-512, extrait `overrides/` et `client-overrides/`, puis reconnaît les mods Modrinth (les autres deviennent des mods locaux).",
+          "Un profil au nom du pack est créé, avec la version de Minecraft, le loader et la version à lancer du pack. Si la version correspondante n'est pas installée dans `.minecraft\\versions`, KiwiHub le signale : installe-la (launcher officiel ou Réglages → installer un loader) puis choisis-la dans Réglages → Minecraft.",
+          "« Importer un modpack CurseForge (.zip) » : KiwiHub lit `manifest.json` (version Minecraft, loader, fichiers `projectID`/`fileID`, overrides), télécharge chaque fichier via l'API CurseForge (clé API requise, hash vérifiés), applique les overrides et crée un profil dédié (les mods reconnus par empreinte sont marqués Modrinth, les autres sont locaux).",
+          "« Importer une instance (Prism / CurseForge) » : sélectionne le dossier d'une instance Prism Launcher, MultiMC (`mmc-pack.json`) ou CurseForge (`minecraftinstance.json`) → mods, configs, resource packs et shaders sont copiés dans un nouveau profil.",
+          "« Exporter en modpack (.mrpack) » : exporte le profil actif (mods Modrinth avec hash + dépendances, autres mods et configurations en overrides). « Exporter en pack serveur (.mrpack) » marque les mods comme requis côté serveur."
+        ]
+      },
+      { t: "tip", text: "Quand tu actives un profil de modpack, le jeu (catalogue, Réglages, Diagnostic) suit la version et le loader de ce pack. Un lancement utilise toujours la version du profil en priorité." },
+      { t: "warn", text: "Un modpack importé peut demander une version de Minecraft ou de loader que tu n'as pas encore : le profil est créé quand même, mais le lancement affichera un message clair tant que la version n'est pas installée." }
+    ],
+    actions: [{ label: "Mods locaux", page: "local", primary: true }]
+  },
+  {
+    id: "console",
+    title: "Console en direct et assistant de crash",
+    icon: <Wrench size={15} />,
+    blocks: [
+      { t: "p", text: "Quand tu lances un jeu, KiwiHub suit le processus et affiche sa **console en direct** : les lignes du journal s'affichent au fil de l'eau (erreurs en rouge, avertissements en orange). La console s'ouvre automatiquement, se réduit en pastille en bas à droite (statut « En cours » / « Terminé ») et propose « Arrêter » pour fermer le jeu." },
+      {
+        t: "list",
+        items: [
+          "**Minecraft** : le journal suivi est `logs\\latest.log` du profil ; **BepInEx** : `BepInEx\\LogOutput.log` ; **MelonLoader** : `MelonLoader\\Latest.log`.",
+          "Un code de sortie anormal déclenche un message avec le code et te renvoie vers l'assistant de crash.",
+          "**Assistant de crash** (Mods installés → « Crash ») : lit `latest.log`, le dernier `crash-reports\\crash-*.txt` et les journaux BepInEx/MelonLoader, affiche le résumé de l'erreur, les extraits, et rapproche les lignes d'erreur des mods installés.",
+          "Un mod cité dans une ligne d'erreur est marqué « cité dans une erreur » : le bouton « Désactiver » l'éteint dans le profil pour tester immédiatement. Relance ensuite « Ré-analyser » ou le jeu."
+        ]
+      },
+      { t: "tip", text: "Après avoir désactivé un mod suspect, relance le jeu : si le crash disparaît, le coupable est confirmé ; sinon réactiver-le et désactive le suivant de la liste." }
+    ],
+    actions: [{ label: "Mods installés (Crash)", page: "installed", primary: true }]
+  },
+  {
+    id: "loaders",
+    title: "Installer un loader et migrer un profil",
+    icon: <Coffee size={15} />,
+    blocks: [
+      { t: "p", text: "Pas de version moddée pour ta version de Minecraft ? KiwiHub peut créer la version pour toi avec le loader officiel, sans quitter l'application." },
+      {
+        t: "steps",
+        items: [
+          "**Réglages → Minecraft — lancement direct** → « Installer un loader… ».",
+          "Choisis la **version Minecraft** (parmi tes versions vanilla installées), le **loader** (Fabric, Forge, NeoForge, Quilt) et sa **version** (la dernière est proposée).",
+          "Clique « Installer » : Forge/NeoForge lancent l'installeur officiel en mode headless (Java requis vérifié automatiquement) ; Fabric/Quilt récupèrent le profil officiel depuis l'API du loader. La progression s'affiche.",
+          "La nouvelle version apparaît ensuite dans « Version à lancer » (Réglages → Minecraft) et dans les versions cibles de la migration.",
+          "**Migrer ce profil…** (même carte) : choisis une version + loader cibles installés → « Analyser » montre les mods compatibles, incompatibles (avec la raison) et les mods locaux non migrés → « Créer le profil migré » crée une copie avec les mods réinstallés dans leur version compatible. Le profil d'origine reste intact."
+        ]
+      },
+      { t: "p", text: "**Loaders Unity (BepInEx 5 Mono, BepInEx 6 IL2CPP, MelonLoader)** : dans Mods installés, la carte « Loader du profil » indique l'état (Complet, Absent, Incomplet, Mauvais loader), la version installée et les fichiers manquants. « Installer / Réparer » retélécharge le pack officiel Thunderstore (BepInExPack, BepInExPack_IL2CPP ou MelonLoader), le réextrait sans toucher aux mods ni aux configurations, et le réinjecte dans le dossier du jeu (avec sauvegarde). « Mettre à jour » installe la dernière version officielle quand elle est plus récente. Le Mod Doctor contrôle aussi l'état du loader." },
+      { t: "warn", text: "L'installation d'un loader télécharge des fichiers officiels dans `.minecraft\\libraries` et crée une version dans `.minecraft\\versions` (comme le launcher officiel). Le Java requis par la version cible doit être présent (onglet Java)." }
+    ],
+    actions: [
+      { label: "Réglages Minecraft", page: "settings", primary: true },
+      { label: "Onglet Java", page: "java" },
+      { label: "Mods installés", page: "installed" }
+    ]
+  },
+  {
+    id: "recherche",
+    title: "Recherche universelle, collections, comparaison et profils existants",
+    icon: <Search size={15} />,
+    blocks: [
+      {
+        t: "list",
+        items: [
+          "**Recherche universelle** (icône radar en haut à droite ou Ctrl+K → « Recherche universelle ») : cherche dans Modrinth, dans les catalogues Thunderstore de tes jeux configurés et dans les mods installés du profil actif ; clique sur un résultat pour ouvrir sa fiche ou changer de jeu.",
+          "**Collections** : dans Découvrir, coche des mods → « Collection » → donne un nom. La collection apparaît dans Mods locaux → « Collections » : « Installer » réinstalle tous ses mods (dernières versions compatibles) en un clic, la corbeille la supprime.",
+          "**Téléchargement hors-ligne** : coche des mods → « Hors-ligne » télécharge les mods et leurs dépendances dans le cache ; tu pourras les installer ensuite sans réseau (le cache est vérifié par empreinte).",
+          "**Comparer deux profils** (onglet Profils → « Comparer ») : choisis A (référence) et B (à aligner) → liste des mods seulement dans A, seulement dans B et des versions différentes → « Aligner B sur A » ajoute, met à jour et retire (corbeille) les mods de B pour qu'il corresponde à A.",
+          "**Profils existants** (Mods locaux → « Importer un profil existant ») : KiwiHub détecte les profils Thunderstore Mod Manager, r2modman, Gale, Prism/MultiMC et CurseForge présents sur le PC et les copie dans un nouveau profil KiwiHub (les originaux ne sont pas modifiés).",
+          "**Filtre « Compatible serveur »** (Découvrir) : masque les mods qui ne fonctionnent pas en multijoueur/serveur (données Modrinth)."
+        ]
+      }
+    ],
+    actions: [{ label: "Découvrir", page: "discover", primary: true }]
+  },
+  {
+    id: "configs",
+    title: "Configurations, resource packs et shaders",
+    icon: <SettingsIcon size={15} />,
+    blocks: [
+      { t: "p", text: "**Configs** (Mods installés → « Configs ») ouvre un éditeur pour les fichiers de configuration du profil actif : `config\\` pour Minecraft, `BepInEx\\config\\` pour BepInEx (ou `MelonLoader\\UserData\\`)." },
+      {
+        t: "steps",
+        items: [
+          "Choisis un fichier à gauche (filtre possible), modifie le texte à droite puis « Enregistrer » : l'ancienne version est conservée en `.bak`.",
+          "En cas d'erreur, « Restaurer .bak » remet la version précédente. « Recharger » relit le fichier sur le disque.",
+          "Ferme le jeu avant de modifier une configuration, sinon tes changements peuvent être écrasés par le jeu."
+        ]
+      },
+      { t: "p", text: "**Resource packs & shaders** (Mods locaux, Minecraft) : liste les `.zip` des dossiers `resourcepacks\\` et `shaderpacks\\` du profil actif, permet d'importer un `.zip`, d'ouvrir le dossier ou de supprimer un pack. L'activation se fait dans les options de Minecraft." }
+    ],
+    actions: [{ label: "Mods installés", page: "installed", primary: true }]
+  },
+  {
+    id: "outils",
+    title: "Outils : Java, entretien, diagnostic, journal",
+    icon: <SettingsIcon size={15} />,
+    blocks: [
+      {
+        t: "list",
+        items: [
+          "**Onglet Java** : Java 8/16/17/21/25 requis par tes versions, installation depuis le manifeste officiel Mojang, désinstallation des runtimes installés par KiwiHub, ouverture du dossier.",
+          "**Rapport de diagnostic** (Réglages → Outils) : crée un .zip avec le rapport (jeux, Java, versions), les réglages **sans la clé API**, le journal, les auto-tests et le dernier log Minecraft — pratique pour demander de l'aide.",
+          "**Espace disque & entretien** : tailles du cache des catalogues, du cache WebView2, de la corbeille, des backups d'injection, des profils et du journal ; « Vider le cache des catalogues », « Vider le cache WebView2 » (cache disque du navigateur intégré, sans toucher aux réglages, profils ni localStorage), « Vider la corbeille », « Nettoyer les anciens backups » (le dernier backup par jeu est conservé).",
+          "**Mises à jour au démarrage** (Réglages → Général) : option désactivée par défaut ; une fois activée, KiwiHub vérifie silencieusement les mises à jour du profil actif au démarrage et affiche un badge avec le nombre de mises à jour disponibles, sans rien installer et sans télémétrie. Le bouton « Vérifier les mises à jour » reste disponible à tout moment.",
+          "**Journal** : %APPDATA%\\KiwiHub\\kiwihub.log (ou KiwiHubData\\kiwihub.log en mode portable).",
+          "**Clé API CurseForge** : facultative, stockée uniquement dans %APPDATA%\\KiwiHub\\settings.json (champ masqué), jamais dans les logs ni les captures."
+        ]
+      }
+    ],
+    actions: [
+      { label: "Onglet Java", page: "java" },
+      { label: "Réglages", page: "settings", primary: true }
+    ]
+  },
+  {
+    id: "raccourcis",
+    title: "Raccourcis clavier",
+    icon: <Lightbulb size={15} />,
+    blocks: [
+      {
+        t: "keys",
+        items: [
+          ["Ctrl+K", "Palette de commandes (pages, actions, jeux, profils, mods)"],
+          ["Ctrl+F", "Recherche dans le catalogue affiché"],
+          ["F5 / Ctrl+R", "Rafraîchir la page ou le catalogue"],
+          ["Échap", "Fermer la modale ou le menu en cours"],
+          ["?", "Bouton ? en haut à droite : ouvrir ce guide"]
+        ]
+      },
+      { t: "tip", text: "**Reprendre** (barre de lancement Minecraft) : relance directement une sauvegarde du profil (Minecraft 1.20+), sans passer par le menu du jeu." },
+      { t: "tip", text: "**Raccourci Bureau** (onglet Profils) : crée un raccourci qui lance le jeu immédiatement avec le profil actif (`KiwiHub.exe --launch=jeu/profil`), sans ouvrir l'interface." }
+    ]
+  },
+  {
+    id: "faq",
+    title: "Dépannage et questions fréquentes",
+    icon: <Info size={15} />,
+    blocks: [
+      { t: "p", text: "**« Java 21 est requis pour cette version »** — Va dans l'onglet Java et clique « Installer (Mojang) » sur la ligne Java 21 (ou « Installer les manquants »), puis relance le lancement." },
+      { t: "p", text: "**« Aucun mod actif dans ce profil »** — Le profil ne contient aucun mod activé : le jeu se lancera sans mods. Installe des mods depuis Découvrir ou active-les dans Mods installés ; confirme « Lancer » pour jouer sans mods." },
+      { t: "p", text: "**« Choisis la version Minecraft à lancer »** — Réglages → Minecraft → Version à lancer. Le catalogue se synchronise ensuite sur cette version." },
+      { t: "p", text: "**« Exécutable introuvable » (jeu Unity)** — Réglages → Modifier le jeu → indique le bon .exe. Pour Minecraft, l'exécutable est optionnel : KiwiHub lance Java directement." },
+      { t: "p", text: "**Le jeu Unity ne démarre pas ou plante après une mise à jour du jeu** — Réglages → Outils → « Supprimer BepInEx\\interop », puis relance. Vérifie aussi le loader dans « Diagnostic »." },
+      { t: "p", text: "**Un mod a disparu ou un .jar manque** — Ouvre « Diagnostic » : les entrées sans fichiers sont signalées et peuvent être nettoyées ; réinstalle le mod depuis le catalogue si besoin. Un mod désinstallé peut être restauré depuis la corbeille (7 jours)." },
+      { t: "p", text: "**Windows SmartScreen / antivirus bloque winhttp.dll ou l'injection** — C'est le fonctionnement normal de BepInEx (proxy Doorstop). Autorise le fichier ou restaure le dossier du jeu depuis Réglages → Outils si tu ne veux plus modder ce jeu." },
+      { t: "p", text: "**Le catalogue CurseForge est vide** — Ajoute ta clé API dans Réglages → Général (champ masqué). Sans clé, Modrinth reste disponible et CurseForge propose un repli manuel pour les téléchargements." },
+      { t: "p", text: "**Opération annulée / installation impossible** — Une seule installation à la fois : attends la fin de l'opération en cours. Vérifie ta connexion ; les téléchargements viennent uniquement des sources officielles (Thunderstore, Modrinth, CurseForge, Mojang, Forge, NeoForge, Fabric)." },
+      { t: "p", text: "**Où sont mes données / comment sauvegarder KiwiHub ?** — %APPDATA%\\KiwiHub (settings.json, profiles, cache, backups ; corbeille dans trash). En mode portable, tout est dans KiwiHubData à côté de l'exe. Le bouton « Dossier des données » (Réglages → Outils) l'ouvre." },
+      { t: "p", text: "**Un modpack importé ne se lance pas / version introuvable** — Le pack demande une version de Minecraft et un loader précis. Installe-les (Réglages → « Installer un loader… » ou launcher officiel), puis choisis la version dans Réglages → Minecraft. Le profil du pack s'y adapte automatiquement." },
+      { t: "p", text: "**Le jeu plante au démarrage** — Ouvre Mods installés → « Crash » : l'assistant lit les journaux et te propose de désactiver le mod cité dans l'erreur. Tu peux aussi suivre les lignes en direct dans la console pendant le lancement." },
+      { t: "p", text: "**Un fichier de configuration ne semble pas pris en compte** — Vérifie que le jeu est fermé avant d'enregistrer (Configs), puis relance-le. « Restaurer .bak » remet la version précédente si besoin." }
+    ]
+  },
+  {
+    id: "glossaire",
+    title: "Glossaire",
+    icon: <BookOpen size={15} />,
+    blocks: [
+      {
+        t: "list",
+        items: [
+          "**Loader** : programme qui charge les mods au démarrage du jeu (BepInEx, MelonLoader, Forge, NeoForge, Fabric, Quilt, OptiFine).",
+          "**Pack loader** : paquet du catalogue qui installe le loader dans le profil (ex. BepInExPack, MelonLoader).",
+          "**Dépendance** : mod requis par un autre mod ; KiwiHub les installe automatiquement.",
+          "**Instance / Pack** : profil dédié à un modpack (version Minecraft, loader et mods propres).",
+          "**Runtime Java** : l'environnement Java qui exécute Minecraft (Java 8, 16, 17, 21 ou 25).",
+          "**Arguments JVM** : options passées à Java pour les performances (G1GC, ZGC, Aikar's flags…).",
+          "**.minecraft** : dossier de Minecraft (%APPDATA%\\.minecraft) : versions, bibliothèques, assets, runtimes.",
+          "**Cache** : copies locales des catalogues et du manifeste Java pour un affichage rapide / hors-ligne.",
+          "**SHA-1** : empreinte de fichier utilisée pour vérifier qu'un téléchargement est intact.",
+          "**Corbeille** : espace de 7 jours pour restaurer mods et profils supprimés."
+        ]
+      }
+    ]
+  },
+  {
+    id: "autotests",
+    title: "Auto-tests, mode portable et nouveautés",
+    icon: <Search size={15} />,
+    blocks: [
+      { t: "p", text: "KiwiHub embarque des auto-tests accessibles en ligne de commande : `KiwiHub.exe --selftest`, `--selftest-install`, `--selftest-cw`, `--selftest-mc`, `--selftest-games`, `--selftest-scan`, `--selftest-bridge`, `--selftest-minecraft`, `--selftest-java`. Les résultats sont écrits dans %APPDATA%\\KiwiHub\\selftest*.txt (aucun jeu n'est lancé)." },
+      { t: "tip", text: "Mode portable : crée un fichier vide `portable.txt` à côté de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) pour ranger toutes les données dans `KiwiHubData` à côté de l'exécutable. Pratique pour une clé USB." }
+    ]
+  }
+];
+
+// ---------------------------------------------------------------------------
+// Rendu du texte enrichi : `code` et **gras**
+// ---------------------------------------------------------------------------
+
+function Rich({ text }: { text: string }) {
+  const parts = useMemo(() => {
+    const out: ReactNode[] = [];
+    const re = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    let i = 0;
+    while ((m = re.exec(text))) {
+      if (m.index > last) out.push(text.slice(last, m.index));
+      const tok = m[0];
+      if (tok.startsWith("`")) {
+        out.push(
+          <code key={i++} className="font-mono text-[11.5px] bg-white/[0.07] border border-line rounded-[5px] px-1 py-0.5 text-ink-soft break-all">
+            {tok.slice(1, -1)}
+          </code>
+        );
+      } else {
+        out.push(
+          <strong key={i++} className="text-ink font-semibold">
+            {tok.slice(2, -2)}
+          </strong>
+        );
+      }
+      last = m.index + tok.length;
+    }
+    if (last < text.length) out.push(text.slice(last));
+    return out;
+  }, [text]);
+  return <>{parts}</>;
+}
+
+function Block({ b }: { b: GuideBlock }) {
+  if (b.t === "p") {
+    return (
+      <p className="text-[13px] text-ink-soft leading-relaxed">
+        <Rich text={b.text} />
+      </p>
+    );
+  }
+  if (b.t === "tip") {
+    return (
+      <div className="rounded-[11px] border border-kiwi/25 bg-kiwi/[0.05] px-3.5 py-2.5 text-[12.5px] text-ink-soft leading-relaxed flex items-start gap-2.5">
+        <Lightbulb size={15} className="text-kiwi mt-0.5 shrink-0" />
+        <span>
+          <Rich text={b.text} />
+        </span>
+      </div>
+    );
+  }
+  if (b.t === "warn") {
+    return (
+      <div className="rounded-[11px] border border-warn/25 bg-warn/[0.05] px-3.5 py-2.5 text-[12.5px] text-ink-soft leading-relaxed flex items-start gap-2.5">
+        <AlertTriangle size={15} className="text-warn mt-0.5 shrink-0" />
+        <span>
+          <Rich text={b.text} />
+        </span>
+      </div>
+    );
+  }
+  if (b.t === "steps") {
+    return (
+      <ol className="flex flex-col gap-2">
+        {b.items.map((it, i) => (
+          <li key={i} className="flex items-start gap-2.5 text-[13px] text-ink-soft leading-relaxed">
+            <span className="w-[22px] h-[22px] rounded-full bg-kiwi/12 border border-kiwi/25 text-kiwi text-[11.5px] font-extrabold flex items-center justify-center shrink-0 mt-[1px] tabular-nums">{i + 1}</span>
+            <span className="min-w-0 flex-1">
+              <Rich text={it} />
+            </span>
+          </li>
+        ))}
+      </ol>
+    );
+  }
+  if (b.t === "list") {
+    return (
+      <ul className="flex flex-col gap-2">
+        {b.items.map((it, i) => (
+          <li key={i} className="flex items-start gap-2.5 text-[13px] text-ink-soft leading-relaxed">
+            <span className="w-[6px] h-[6px] rounded-full bg-kiwi shrink-0 mt-[7px]" />
+            <span className="min-w-0 flex-1">
+              <Rich text={it} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      {b.items.map(([k, v], i) => (
+        <div key={i} className="flex items-start gap-3 text-[13px] text-ink-soft">
+          <span className="kbd shrink-0 mt-[1px]">{k}</span>
+          <span>
+            <Rich text={v} />
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+export default function GuidePage({ game, onNavigate }: { game: GameInfo | null; onNavigate: (page: string) => void }) {
+  const [q, setQ] = useState("");
+  const [active, setActive] = useState(SECTIONS[0].id);
+  const refs = useRef<Record<string, HTMLElement | null>>({});
+
+  const filtered = useMemo(() => {
+    const t = Fold(q).trim();
+    if (!t) return SECTIONS;
+    return SECTIONS.filter((s) => {
+      const hay = Fold([s.title, s.intro ?? "", ...s.blocks.flatMap((b) => (b.t === "keys" ? b.items.map(([k, v]) => k + " " + v) : b.t === "p" || b.t === "tip" || b.t === "warn" ? [b.text] : b.items))].join(" "));
+      return t.split(/\s+/).every((w) => hay.includes(w));
+    });
+  }, [q]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      let cur = "";
+      for (const s of filtered) {
+        const el = refs.current[s.id];
+        if (el && el.getBoundingClientRect().top <= 140) cur = s.id;
+      }
+      if (cur) setActive(cur);
+    };
+    window.addEventListener("scroll", onScroll, true);
+    return () => window.removeEventListener("scroll", onScroll, true);
+  }, [filtered]);
+
+  const goto = (id: string) => {
+    setActive(id);
+    const el = refs.current[id];
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-[260px_minmax(0,1fr)] gap-4 items-start">
+      {/* Sommaire */}
+      <div className="card p-4 xl:sticky xl:top-0">
+        <div className="flex items-center gap-2 mb-3">
+          <div className="w-8 h-8 rounded-[10px] bg-kiwi/10 border border-kiwi/20 text-kiwi flex items-center justify-center shrink-0">
+            <BookOpen size={15} />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[13px] font-bold tracking-tight">Guide KiwiHub</div>
+            <div className="text-[11px] text-faint">Tout comprendre, pas à pas</div>
+          </div>
+        </div>
+        <div className="relative mb-3">
+          <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher dans le guide…" className="input h-9 pl-8 pr-8 text-[12.5px]" spellCheck={false} />
+          {q.length > 0 && (
+            <button className="absolute right-2.5 top-1/2 -translate-y-1/2 text-faint hover:text-ink" onClick={() => setQ("")} title="Effacer">
+              <X size={13} />
+            </button>
+          )}
+        </div>
+        <nav className="flex flex-col gap-0.5 max-h-[52vh] overflow-y-auto pr-1">
+          {filtered.map((s) => (
+            <button
+              key={s.id}
+              onClick={() => goto(s.id)}
+              className={cn(
+                "flex items-center gap-2 px-2.5 py-2 rounded-[9px] text-left text-[12.5px] transition-colors",
+                active === s.id ? "bg-kiwi/[0.1] text-ink font-semibold" : "text-muted hover:bg-white/[0.04] hover:text-ink-soft"
+              )}
+            >
+              <span className={active === s.id ? "text-kiwi shrink-0" : "text-faint shrink-0"}>{s.icon}</span>
+              <span className="truncate">{s.title}</span>
+            </button>
+          ))}
+          {filtered.length === 0 && <div className="text-[12px] text-faint px-2 py-3">Aucune section ne correspond à « {q} ».</div>}
+        </nav>
+        {game && (
+          <div className="mt-3 pt-3 border-t border-line text-[11.5px] text-faint leading-relaxed">
+            Jeu actif : <span className="text-ink-soft font-semibold">{game.name}</span>
+            {game.isMinecraft ? " · Minecraft (Java)" : game.community ? ` · Thunderstore · ${game.community}` : ""}
+          </div>
+        )}
+      </div>
+
+      {/* Contenu */}
+      <div className="flex flex-col gap-4 min-w-0">
+        {filtered.length === 0 && (
+          <div className="card">
+            <EmptyState pose={2} title="Aucun résultat dans le guide" text={`Aucune section ne contient « ${q} ». Essaie un mot plus simple (java, profil, mod, lancer, corbeille…).`}>
+              <button className="btn" onClick={() => setQ("")}>
+                Effacer la recherche
+              </button>
+            </EmptyState>
+          </div>
+        )}
+        {filtered.map((s) => (
+          <section
+            key={s.id}
+            ref={(el) => {
+              refs.current[s.id] = el;
+            }}
+            id={"guide-" + s.id}
+            className="card p-5 scroll-mt-4"
+          >
+            <div className="flex items-start gap-3 mb-3">
+              <div className="w-9 h-9 rounded-[11px] bg-kiwi/10 border border-kiwi/20 text-kiwi flex items-center justify-center shrink-0">{s.icon}</div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-[15px] font-extrabold tracking-tight leading-snug">{s.title}</h2>
+                {s.intro && (
+                  <p className="text-[12.5px] text-muted leading-relaxed mt-1">
+                    <Rich text={s.intro} />
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-col gap-3">
+              {s.blocks.map((b, i) => (
+                <Block key={i} b={b} />
+              ))}
+            </div>
+            {s.actions && s.actions.length > 0 && (
+              <div className="flex flex-wrap gap-2 mt-4 pt-3.5 border-t border-line">
+                {s.actions.map((a) => (
+                  <button key={a.page + a.label} className={cn("btn btn-sm", a.primary && "btn-primary")} onClick={() => onNavigate(a.page)}>
+                    {a.label} <ArrowRight size={13} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}

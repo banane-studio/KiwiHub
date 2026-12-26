@@ -1,0 +1,281 @@
+KiwiHub 0.15 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Minecraft Java)
+=====================================================================================================
+
+Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
+Lancer : double-clic sur KiwiHub.exe (dans dist\). Rien d'autre a installer : le .NET est inclus.
+Minecraft : Java 8 (1.7.10-1.16.5), Java 16 (1.17), Java 17 (1.18-1.20.4), Java 21 (1.20.5-1.21.x) ou Java 25 (26.x)
+selon la version a lancer ; KiwiHub detecte les runtimes Mojang (.minecraft\runtime) et les JDK/JRE systeme, et installe
+en un clic les runtimes officiels Mojang manquants depuis l'onglet Java.
+Donnees : %APPDATA%\KiwiHub\ (settings.json, cache\, backups\, profiles\, trash\, kiwihub.log).
+Minecraft : .minecraft\kiwihub-runtimes.json retient les runtimes installes par KiwiHub ; .minecraft\runtime partage avec le launcher officiel.
+WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
+Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
+
+Nouveautes 0.15
+----------------
+- Mod Doctor - conflits reels : le Diagnostic detecte deux mods actifs qui fournissent le meme fichier DLL/jar
+  et les doublons d'identifiant. Le conflit est affiche clairement (fichier ou identifiant + mods concernes) avec
+  un bouton « Desactiver <mod> » pour chacun des mods impliques : seule l'entree choisie est desactivee (fichiers
+  propres deplaces dans .disabled\\.mods, fichiers partages conserves pour l'autre mod). Aucune action automatique
+  silencieuse ; « Tout reparer » ne tranche jamais un conflit.
+- Verification silencieuse des mises a jour au demarrage : nouvelle option Reglages -> General « Verifier les mises
+  a jour au demarrage », DESACTIVEE par defaut. Une fois activee, KiwiHub verifie en arriere-plan les mises a jour
+  du profil actif au lancement, sans dialogue ni telechargement ni installation automatique et sans telemetrie,
+  puis affiche un badge avec le nombre de mises a jour disponibles (barre laterale + barre de lancement). Le bouton
+  manuel « Verifier les mises a jour » reste inchange. Auparavant une verification etait lancee automatiquement
+  a l'ouverture de Mods installes : elle est supprimee.
+- Badges de pack corriges dans Mods installes : « Pack : <nom> », « Version du pack : <version> » et
+  « Version a lancer : <id> » sont affiches separement (auparavant « Version du pack » affichait en realite
+  l'identifiant de version a lancer, et la version du pack etait collee au nom).
+- Entretien - cache WebView2 : Reglages -> Outils affiche la taille du cache WebView2 et un bouton « Vider le cache
+  WebView2 ». Le nettoyage utilise l'API officielle ClearBrowsingDataAsync(DiskCache) du profil WebView2, sans
+  redemarrer KiwiHub et sans toucher aux reglages, profils ni au localStorage (onboarding...). Dossier concerne :
+  %LOCALAPPDATA%\\KiwiHub\\WebView2.
+- Version 0.15.0.
+
+Nouveautes 0.13 et 0.14
+------------------------
+- Sauvegardes de mondes Minecraft (0.13, Decouvrir -> bouton archive de la barre de lancement) : archives zip
+  des mondes du profil (saves\<monde>, sans session.lock), stockees hors du profil dans
+  %APPDATA%\KiwiHub\backups\worlds\<jeu>\<profil>\<monde>\<horodatage>.zip (conservees meme si le profil est supprime).
+  Sauvegarde automatique avant chaque lancement modde (uniquement les mondes modifies depuis la derniere archive),
+  bouton Sauvegarder (par monde ou Sauvegarder maintenant), rotation (5 archives par monde par defaut, reglable 1-30),
+  limite de taille par monde (500 Mo par defaut, 0 = illimite), liste des archives, suppression. Restauration :
+  le monde courant est d'abord sauvegarde (« avant-restauration ») puis remplace par l'archive (confirmation demandee).
+  Reglages dans la modale (sauvegarde auto, archives par monde, limite Mo) enregistres dans settings.json.
+- Partage leger de profil (0.13, Profils -> Partager, Mods locaux -> Partager par code ou fichier leger) : code
+  autonome « KH1: » (JSON compresse en base64url, sans serveur) ou fichier .kiwiprofile, contenant uniquement la liste
+  des mods (source, id, version exacte, verrouillage) + jeu / version MC / loader / version de lancement + pack d'origine.
+  Option « Inclure les configurations » : petits fichiers texte de config\ ou BepInEx\config\ / MelonLoader\UserData\
+  (64 Ko par fichier, 256 Ko au total, 100 fichiers max). Aucun binaire, aucun chemin absolu, aucune cle API ; les mods
+  locaux sont signales et exclus. Si le code depasse 2400 caracteres, KiwiHub propose le fichier .kiwiprofile.
+  Import (Profils -> Importer un code / fichier) : analyse avant application (mods resolus avec version exacte,
+  introuvables, incompatibles avec la raison, configs), nom du nouveau profil, telechargement depuis les sources
+  officielles (dependances ajoutees), profil existant jamais modifie ; code altere ou format inconnu refuse.
+- Loaders Unity par profil (0.14, Mods installes -> carte « Loader du profil ») : BepInEx 5 Mono, BepInEx 6 IL2CPP,
+  MelonLoader. Statut : Complet / Absent / Incomplet / Mauvais loader, version installee, fichiers coeur manquants,
+  injection Doorstop dans le dossier du jeu. Actions : Installer / Reparer (re-telecharge le pack officiel Thunderstore
+  BepInEx-BepInExPack, BepInEx-BepInExPack_IL2CPP ou LavaGang-MelonLoader, reextrait sans toucher aux mods ni aux configs,
+  reinjecte dans le dossier du jeu avec sauvegarde) et Mettre a jour (version officielle plus recente proposee, ou version
+  choisie). Le Mod Doctor controle aussi l'etat du loader.
+- Modpacks CurseForge .zip (0.14, Mods locaux -> Importer un modpack CurseForge (.zip)) : lit manifest.json
+  (minecraft.version, modLoaders Forge/NeoForge/Fabric/Quilt, files projectID/fileID, overrides), cree un profil dedie,
+  telecharge chaque fichier via l'API CurseForge (cle API requise, hash SHA-1/MD5 verifies), applique les overrides
+  (chemins controles, fichiers reserves refuses), reconnait les mods (Modrinth par empreinte, sinon local), ecrit
+  kiwihub-profile.json (source curseforgezip) et aligne le jeu sur la version/loader du pack ; erreurs listees par
+  fichier, aucun profil conserve si aucun fichier n'a pu etre telecharge.
+- Correctif important : la cle API CurseForge enregistree dans settings.json est desormais active des le demarrage
+  de l'application (elle ne l'etait qu'apres une nouvelle saisie dans Reglages).
+- Version 0.14.0.
+
+Nouveautes 0.10 a 0.12
+----------------------
+- Profils = instances (0.10) : chaque profil a son propre dossier de jeu (mods\, config\, logs\, saves\, natives\)
+  isole du .minecraft global ; le fichier kiwihub-profile.json du profil retient la version a lancer (LaunchVersion),
+  la version Minecraft, le loader et le pack d'origine. Activer un profil de modpack aligne automatiquement le jeu.
+- Modpacks .mrpack (0.10) : import depuis Mods locaux (fichiers Modrinth verifies SHA-1 + SHA-512, overrides
+  config\ et defaultconfigs\, chemins controles, fichiers reserves refuses, erreur claire si aucun fichier n'a pu etre
+  telecharge) dans un profil dedie avec badge Pack + version du pack ; export .mrpack du profil (mods Modrinth +
+  overrides non-Modrinth, 40 Mo max) et export « pack serveur » (dependances optionnelles cote serveur, obligatoires cote client).
+- Instances PrismLauncher / MultiMC et CurseForge (0.10) : import direct en profil KiwiHub (mods, config, meta).
+- Console en direct (0.10) : panneau fixe en bas a droite, journal du jeu diffuse en temps reel (Minecraft
+  logs\latest.log, Unity BepInEx\LogOutput.log ou MelonLoader\Latest.log), erreurs en rouge, avertissements en orange,
+  bouton « Arreter » avec confirmation, pastille reductible et statut En cours / Termine (code de sortie).
+- Assistant de crash (0.10) : lit latest.log, le dernier crash-report et les journaux BepInEx/MelonLoader, resume
+  l'erreur, cite les mods presents dans les lignes d'erreur et propose de les desactiver/reactiver.
+- Lancement direct sans interface (0.10) : option --launch=<jeu>/<profil> (utilisee par le raccourci Bureau et les
+  lancements rapides) ; lance le jeu avec la version/Java du profil puis quitte immediatement.
+- Installer un loader (0.10.1, Reglages -> Minecraft) : Forge et NeoForge via l'installeur officiel en mode headless
+  (java + launcher_profiles.json, version 1.20.1-forge-47.4.32 par exemple), Fabric et Quilt via les API officielles
+  (profil JSON officiel, bibliotheques telechargees au lancement) ; liste des versions disponibles par version de MC.
+- Migration de profil (0.10.1) : analyse les mods du profil contre une version/loader cible (compatibles, incompatibles
+  avec la raison, mods locaux non migres) puis cree une copie du profil avec les mods adaptes.
+- Collections (0.10.1) : enregistrer les mods d'un profil sous un nom (ex. Essentiels) et les appliquer en un clic
+  sur un autre profil ou une autre version ; collections listables et supprimables.
+- Recherche universelle (0.11, icone radar ou Ctrl+K) : cherche dans Modrinth, les catalogues Thunderstore des jeux
+  configures et les mods installes ; un clic ouvre la fiche du mod ou bascule sur le bon jeu.
+- Importer un profil existant (0.11, Mods locaux) : detecte sur le PC les profils Thunderstore Mod Manager, r2modman,
+  Gale, Prism/MultiMC et CurseForge (nombre de mods, jeu cible) et les copie dans KiwiHub sans modifier l'original.
+- Comparer deux profils (0.11, Profils) : mods seulement dans A, seulement dans B, versions differentes ; « Aligner B
+  sur A » ajoute, met a jour et retire les mods de B (vers la corbeille).
+- Editeur de configurations (0.12, Mods installes -> Configs) : fichiers config\ ou BepInEx\config\ du profil,
+  enregistrement avec sauvegarde .bak, restauration en un clic.
+- Packs et resource packs (0.12) : liste, import et suppression de packs de mods (dossier packs\), resource packs et
+  shaders du profil listes et supprimables ; filtre « Compatible serveur » dans Decouvrir (exclut les mods client uniquement).
+- Raccourci Bureau (Profils) et Quick Play (0.12) : cree un raccourci « KiwiHub - <jeu> - <profil> » sur le Bureau
+  (--launch=jeu/profil) ; menu « Reprendre » dans la barre de lancement pour demarrer directement dans un monde
+  sauvegarde du profil (--quickPlaySingleplayer, Minecraft 1.20+).
+- Pre-telechargement « Hors-ligne » (0.12, Decouvrir) : prepare a l'avance les mods d'un profil pour y jouer sans connexion.
+- Assistant de premier lancement (0.12) : 3 etapes a la premiere ouverture (jeux, profil, installer et lancer),
+  « Passer » / « Ne plus afficher », relancable depuis Ctrl+K.
+- Onglet Guide (0.9.1, finalise en 0.12) : 18 sections (demarrage, jeux, Minecraft, mods, profils, modpacks, console,
+  crash, loaders, migration, recherche, collections, comparaison, configs, packs, raccourcis, depannage, glossaire),
+  sommaire avec suivi de lecture, recherche interne, boutons d'action vers les ecrans ; bouton ? dans l'en-tete et
+  entrees dans Ctrl+K.
+- Lancement (0.9.1) : modale « Lancement impossible » avec la cause et un bouton vers l'onglet Java ou les Reglages,
+  attente si une installation/mise a jour est en cours, carte « Preparation de Minecraft » avec les etapes, cache
+  des catalogues par loader + version, bouton Actualiser dans les mods detectes.
+- Version 0.12.0.
+
+Nouveautes 0.9
+---------------
+- Onglet Java : detecte le Java requis par chaque version de Minecraft (javaVersion du JSON de version, composant Mojang
+  jre-legacy / java-runtime-alpha / -gamma / -delta / -epsilon) et l'installe en un clic depuis le manifeste officiel
+  Mojang (SHA-1 verifie, chemins du manifeste controles, 400+ fichiers, progression + Annuler). Liste des Java 8/16/17/21/25
+  avec versions de Minecraft concernees, source (KiwiHub / runtime Minecraft / systeme / JAVA_HOME), chemin et dossier.
+  Desinstallation possible uniquement pour les runtimes installes par KiwiHub (suivi dans .minecraft\kiwihub-runtimes.json).
+- Reglages -> Minecraft : RAM systeme affichee + alerte si la memoire depasse la RAM ; « Java utilise » (Automatique ou
+  force parmi les Java detectes, controle du majeur requis) ; arguments JVM par preset (G1GC simple, Aikar's flags, ZGC
+  generationnel Java 21+) ou personnalises ; bouton « Installer Java X (Mojang) » directement sur la version concernee.
+- Mod Doctor (Diagnostic du profil, bouton dans Mods installes) : verifie version Minecraft/Java/Java force, executable et
+  anti-triche, loader, mods actifs, fichiers presents, dependances manquantes ou desactivees ; actions de reparation
+  (Nettoyer les entrees sans fichiers, Reactiver les dependances, Installer les dependances manquantes, Tout reparer).
+- Mods detectes dans mods\ : les .jar deposes a la main sont analyses (mods.toml Forge/NeoForge, fabric.mod.json,
+  quilt.mod.json, mcmod.info) -> nom, version, loader, auteurs, dependances ; « Ajouter » / « Tout ajouter » les integre
+  a KiwiHub (source local, activables/desactivables/supprimables).
+- Verrouiller un mod (cadenas sur la ligne) : ignore par les verifications de MAJ et « Tout mettre a jour » ; badge
+  « verrouille ». Fiche mod > Versions : bouton « Cette version » pour installer une version precise (dependances resolues).
+- Corbeille KiwiHub : les mods desinstalles et les profils supprimes sont conserves 7 jours (archive .zip + metadonnees)
+  et restaurables en un clic (Reglages -> Corbeille) ; « Vider la corbeille » avec confirmation.
+- Reglages -> Espace disque & entretien : tailles du cache des catalogues, corbeille, backups d'injection, profils, journal,
+  contenu ; « Vider le cache des catalogues », « Vider la corbeille », « Nettoyer les anciens backups » (dernier conserve
+  par jeu) ; « Rapport de diagnostic » (.zip : rapport, settings sans cle API, journal, auto-tests, dernier log Minecraft).
+- Glisser-deposer un fichier .zip / .jar / .dll sur la fenetre KiwiHub pour l'importer dans le profil actif (128 Mo max).
+- Version 0.9.0.
+
+Nouveautes 0.8
+---------------
+- Minecraft : vrai lanceur direct Java (le lancement n'ouvre plus seulement le launcher). KiwiHub lit
+  .minecraft\versions\<id>\<id>.json (heritage inheritsFrom compris), telecharge les bibliotheques / client.jar / index
+  et objets d'assets officiels manquants (Mojang, Forge, NeoForge, Fabric), extrait les natives et demarre javaw avec
+  la version choisie (Forge, NeoForge, Fabric, OptiFine ou vanilla) : classe principale, module path, arguments JVM/jeu
+  a regles (os, arch, features) et placeholders officiels. « Lancer sans mods » demarre la version vanilla correspondante.
+  Pour Forge/NeoForge modernes, le jar du jeu est copie sous le nom <version_name>.jar attendu par l'installeur.
+- Reglages -> Minecraft : choix de la version a lancer (versions moddees / vanilla installees, Java requis signale
+  sur chaque version), pseudo hors-ligne (UUID hors-ligne), memoire allouee (2 a 12 Go). La version catalogue Minecraft
+  est synchronisee sur la version choisie. Java detecte dans .minecraft\runtime et les JDK/JRE systeme ; message clair
+  si Java manquant (Java 21 requis pour 1.20.5+ / 1.21, non installe sur ce PC : les versions concernees sont marquees).
+- Partie isolee : le dossier du profil sert de gameDir ; les mods de mods\ du profil sont charges et les sauvegardes
+  restent propres au profil. Pre-verification avant lancement (version choisie, Java, aucun mod actif) + confirmation.
+- Catalogue de jeux : nouvel onglet listant tous les jeux couverts par Thunderstore (406) avec recherche ; « Ajouter »
+  ouvre l'ajout avec nom et catalogue pre-remplis et verification automatique ; « Ouvrir » pour un jeu deja configure.
+- Scan : seules les communautes avec assez de vrais mods (>= 5 hors loaders et gestionnaires de mods) sont proposees ;
+  les faux candidats comme Inside the Backrooms (4 paquets dont 1 seul mod) sont exclus, les jeux deja configures aussi.
+- Auto-tests : ajout de --selftest-minecraft (versions, Java, resolution des commandes Forge/NeoForge/Fabric/legacy/vanilla).
+- Version 0.8.0.
+
+Nouveautes 0.7
+---------------
+- Nouvelle interface : application web embarquee (WebView2 + React / TypeScript / Tailwind) dans l'exe unique.
+  Theme sombre, barre superieure (jeu, profil actif, palette), navigation laterale, cartes de mods avec icones,
+  recherche instantanee, filtres en menus, toasts, barres de progression flottantes, etats vides illustres.
+- Decouvrir : barre de lancement (Lancer modde / Lancer sans mods / Voir la commande), recherche, tri,
+  filtres (categorie, version, auteur, statut : installes / non installes / mises a jour / favoris,
+  bascules Deprecies / NSFW / Incompatibles), favoris (etoile), selection en lot + « Installer la selection ».
+- Fiche mod pleine page : en-tete (icone, auteur, version, telechargements, taille), onglets Description
+  (markdown officiel), Images (galerie + visionneuse) et Versions, dependances avec etat installe.
+- Mods installes : interrupteurs actif/inactif, recherche, verification des mises a jour, « Tout mettre a jour »,
+  selection en lot (activer / desactiver / desinstaller), confirmation avant suppression.
+- Profils : un profil actif par jeu, memorise et jamais reinitialise ; selection depuis l'en-tete, l'onglet Profils
+  ou Ctrl+K ; cartes de profils (actif, nombre de mods, activer, ouvrir, dupliquer, renommer, exporter, supprimer) ;
+  creation et import de profils.
+- Mods locaux : import .zip / .dll / .jar / dossier, export / import de profil .zip, liste des mods locaux.
+- Reglages : etat du jeu, lancement (Steam, AppID, arguments avances, dossier des profils), general
+  (scan au demarrage, cle API CurseForge masquee), outils (restaurer le dossier du jeu, supprimer BepInEx\interop,
+  journal, dossier des donnees).
+- Detection : uniquement les jeux reellement moddables (Unity Mono/IL2CPP avec catalogue Thunderstore, ou Minecraft) ;
+  Unreal, Godot, GameMaker, moteur inconnu et anti-triche exclus ; doublons (F:/G:, dossier test...) regroupes
+  (chemin Steam prioritaire). Confirmation avant ajout ; les jeux decoches sont ignores definitivement.
+- Sources interchangeables : interface IModSource (Thunderstore, Modrinth, CurseForge), telechargement officiel
+  uniquement. Resume Thunderstore repris de la description de version quand le champ global est vide ; icones des mods.
+- Raccourcis : Ctrl+K palette de commandes, Ctrl+F recherche, F5 / Ctrl+R rafraichir, Echap fermer.
+- Auto-tests : --selftest, --selftest-install, --selftest-cw, --selftest-mc, --selftest-games, --selftest-scan,
+  --selftest-bridge (pont UI), --scan-report.
+- Version 0.7.0.
+
+Auto-tests
+----------
+9 auto-tests en ligne de commande sur dist\KiwiHub.exe (recapitulatifs dans %APPDATA%\KiwiHub\selftest*.txt) :
+- --selftest             : verification de base.
+- --selftest-install     : 21 OK (injection, sauvegardes, manifestes, restauration).
+- --selftest-cw          : 41 OK (Content Warning / BepInEx, depots, sources).
+- --selftest-mc          : 23 OK (Modrinth, CurseForge, dependances, versions).
+- --selftest-games       : 130 OK (detection des jeux, scan, catalogues, filtres).
+- --selftest-scan        : 37 OK (communaute Thunderstore, faux candidats, doublons).
+- --selftest-bridge      : 86 OK (pont UI : etat, profils, lancement, Java, Mod Doctor, corbeille, stats, diagnostic,
+                            editeur de configs + .bak, packs, assistant de crash, collections, import/export .mrpack
+                            valide / hash altere / chemin interdit, pre-telechargement, recherche universelle,
+                            versions de loader, apercu de migration, comparaison de profils ; 0.13 : sauvegardes de
+                            mondes zip + rotation + restauration avec copie de securite + limite de taille, partage
+                            code KH1 / fichier .kiwiprofile, apercu, import, code altere refuse ; 0.14 : import
+                            CurseForge .zip (manifest, overrides, erreurs), statut / reparation / mise a jour des
+                            loaders Unity BepInExPack ; 0.15 : conflits Mod Doctor (fichier DLL/jar partage +
+                            doublon d'identifiant, desactivation manuelle ciblee disable:<index>, fichiers partages
+                            conserves), option autoCheckUpdates desactivee par defaut / persistee, stats et
+                            nettoyage du cache WebView2).
+- --selftest-minecraft   : 9 OK (versions, Java requis, commandes de lancement, Quick Play).
+- --selftest-java        : 13 OK (correspondances majeur/composant, chemins, SHA-1, manifeste officiel Mojang,
+                            installation reelle, detection, Java force, desinstallation refusee hors KiwiHub).
+- Verification E2E sur l'exe local 0.15.0 (mode portable) : 193 controles UI OK / 0 echec, 0 erreur JS
+  (badges de pack separes, conflits Mod Doctor + desactivation ciblee, MAJ silencieuses au demarrage,
+  cache WebView2, MelonLoader 0.7.5 reel, non-regression 0.8 a 0.14).
+- --launch=<jeu>/<profil> : lancement direct sans interface (utilise par le raccourci Bureau).
+
+Minecraft : notes
+-----------------
+- Java 21 (java-runtime-delta 21.0.13.1-1) et Java 25 (java-runtime-epsilon 25.0.5.1-1) installes depuis Mojang dans
+  .minecraft\runtime : les 39 versions de Minecraft detectees ont leur Java.
+- Loaders : Forge/NeoForge utilisent l'installeur officiel (java.exe --installClient, launcher_profiles.json requis) ;
+  Fabric/Quilt telechargent le profil JSON officiel et les bibliotheques sont fetchees au lancement.
+- Console et arret : le bouton Arreter ferme le processus du jeu (confirmation demandee) ; les sauvegardes du monde
+  en cours ne sont jamais modifiees par KiwiHub.
+
+Developpement
+-------------
+- Interface : dossier ui\ (npm install puis npm run build -> ui\dist, embarque dans l'exe au build .NET).
+- Application : dotnet build KiwiHub.csproj -c Release ; publish single-file win-x64 dans dist\.
+- Pont UI : AppBridge.cs (commandes JSON) ; hote WebView2 : AppHost.cs ; ressources servies depuis l'exe (aucun fichier externe).
+- Ancienne interface WinForms : dossier legacy-winforms\ (hors compilation, reference).
+
+Onglets
+-------
+1. Decouvrir          : lancement (Lancer modde / sans mods, Reprendre un monde, Hors-ligne), Mondes & sauvegardes
+                        (bouton archive), catalogue, fiche mod, recherche universelle, filtre Compatible serveur, collection.
+2. Catalogue de jeux  : tous les jeux Thunderstore, ajout en un clic (nom + catalogue pre-remplis).
+3. Mods installes     : Loader du profil (Unity : installer / reparer / mettre a jour), activer / desactiver,
+                        verrouiller, mettre a jour, desinstaller (corbeille), Diagnostic (Mod Doctor), Configs
+                        (editeur + .bak), Crash (assistant).
+4. Profils            : gerer et choisir le profil actif, Partager (code / fichier leger), Importer un code / fichier,
+                        Comparer / Aligner, Raccourci Bureau, Migrer ce profil.
+5. Mods locaux        : importer des mods, detecter les .jar non geres, .mrpack, modpack CurseForge (.zip), instance
+                        Prism/CurseForge, pack serveur, profils existants (TMM, r2modman, Gale, Prism, CurseForge),
+                        collections, resource packs et shaders, partager par code ou fichier leger / .zip.
+6. Java               : runtimes officiels Mojang 8/16/17/21/25, installation / desinstallation, versions MC concernees.
+7. Reglages           : jeu, Minecraft (version a lancer, pseudo, memoire, Java utilise, arguments JVM, Installer un
+                        loader, Migrer ce profil), lancement, general, outils (rapport de diagnostic, corbeille),
+                        espace disque & entretien.
+8. Guide              : documentation complete (18 sections, recherche, sommaire, actions directes).
+
+Securite
+--------
+- HTTPS uniquement, aucun rehost : les mods sont telecharges depuis leurs sources officielles.
+- Cle API CurseForge stockee uniquement dans %APPDATA%\KiwiHub\settings.json (champ masque), jamais dans le code, les logs, les captures ou ce fichier.
+- Extraction zip controlee (liste blanche par loader ; protection zip-slip ; anti zip-bomb).
+- Import .mrpack : SHA-1 / SHA-512 verifies, URL https uniquement, chemins controles, fichiers reserves refuses.
+- Injection dans le dossier du jeu : sauvegarde automatique + manifeste, reversible via Reglages -> Restaurer le dossier du jeu.
+- Les sauvegardes du jeu ne sont jamais touchees.
+- Aucun serveur, aucune telemetrie : tout est local.
+
+Depannage
+---------
+- Interface vide ou erreur WebView2 : installer « Microsoft Edge WebView2 Runtime » puis relancer KiwiHub.
+- Catalogue CurseForge vide avec « Cle API CurseForge absente » : saisir la cle dans Reglages.
+- Erreurs de types / crash apres une mise a jour du jeu : Reglages -> « Supprimer BepInEx\interop », relancer.
+- Un jeu detecte a tort : le decocher dans « Jeux detectes » (ignore definitivement) ou le retirer
+  (Retirer ne supprime ni le jeu ni les profils).
+- Un lancement echoue : la modale « Lancement impossible » indique la cause (Java manquant, version introuvable,
+  installation en cours...) et ouvre directement l'ecran a corriger ; la Console en direct et l'assistant de crash
+  aident a identifier un mod fautif.
+- Forge/NeoForge ne demarre pas : verifier que .minecraft\launcher_profiles.json existe (cree par un lancement du
+  launcher officiel ou par l'installeur KiwiHub) et relancer l'installation du loader.
+- Log : %APPDATA%\KiwiHub\kiwihub.log (ou KiwiHubData\kiwihub.log en portable).
