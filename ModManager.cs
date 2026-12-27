@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text.Json;
 
 namespace KiwiHub;
 
@@ -13,7 +14,7 @@ public static class ModManager
 
     public static bool AllowedTopLevel(string rel) => Loaders.BepInExIL2CPP.IsAllowed(rel) || Loaders.BepInExMono.IsAllowed(rel);
 
-    private static string? SafeRelative(string entryName)
+    internal static string? SafeRelative(string entryName)
     {
         var rel = entryName.Replace('\\', '/').TrimStart('/');
         if (rel.Length == 0 || rel.Contains(':') || rel.StartsWith('/')) return null;
@@ -24,7 +25,7 @@ public static class ModManager
 
     private static string Full(string root, string rel) => Path.GetFullPath(Path.Combine(root, rel));
 
-    private static bool Inside(string root, string path)
+    internal static bool Inside(string root, string path)
     {
         var r = Path.GetFullPath(root).TrimEnd('\\') + '\\';
         return Path.GetFullPath(path).StartsWith(r, StringComparison.OrdinalIgnoreCase);
@@ -329,18 +330,24 @@ public static class ModManager
         var mods = InstalledStore.Load(profileDir);
         bool IsTarget(InstalledMod m) => m.Source.Equals(mod.Source, StringComparison.OrdinalIgnoreCase) && m.EffectiveProjectId.Equals(mod.EffectiveProjectId, StringComparison.OrdinalIgnoreCase);
         var others = mods.Where(m => !IsTarget(m)).ToList();
-        var shared = new HashSet<string>(others.SelectMany(m => m.Files), StringComparer.OrdinalIgnoreCase);
+        var shared = new HashSet<string>(others.SelectMany(m => m.Files).Select(r => SafeRelative(r) ?? r), StringComparer.OrdinalIgnoreCase);
+        var disabledRoot = Path.Combine(profileDir, DisabledDir);
 
-        foreach (var rel in mod.Files)
+        foreach (var raw in mod.Files)
         {
+            var rel = SafeRelative(raw);
+            if (rel == null) { AppPaths.Log("Desinstallation : chemin refuse " + raw); continue; }
             if (shared.Contains(rel)) continue;
-            foreach (var candidate in new[] { Full(profileDir, rel), Full(Path.Combine(profileDir, DisabledDir), rel) })
+            var active = Full(profileDir, rel);
+            var parked = Full(disabledRoot, rel);
+            if (!Inside(profileDir, active) || !Inside(disabledRoot, parked)) { AppPaths.Log("Desinstallation : chemin hors profil " + raw); continue; }
+            foreach (var candidate in new[] { active, parked })
             {
                 try { if (File.Exists(candidate)) File.Delete(candidate); } catch (Exception ex) { AppPaths.Log("Suppression impossible " + candidate + " : " + ex.Message); }
             }
         }
         PruneEmptyDirs(profileDir);
-        PruneEmptyDirs(Path.Combine(profileDir, DisabledDir));
+        PruneEmptyDirs(disabledRoot);
 
         mods.RemoveAll(IsTarget);
         InstalledStore.Save(profileDir, mods);
@@ -353,14 +360,17 @@ public static class ModManager
         var mods = InstalledStore.Load(profileDir);
         bool IsTarget(InstalledMod m) => m.Source.Equals(mod.Source, StringComparison.OrdinalIgnoreCase) && m.EffectiveProjectId.Equals(mod.EffectiveProjectId, StringComparison.OrdinalIgnoreCase);
         var others = mods.Where(m => !IsTarget(m)).ToList();
-        var shared = new HashSet<string>(others.SelectMany(m => m.Files), StringComparer.OrdinalIgnoreCase);
+        var shared = new HashSet<string>(others.SelectMany(m => m.Files).Select(r => SafeRelative(r) ?? r), StringComparer.OrdinalIgnoreCase);
         var disabledRoot = Path.Combine(profileDir, DisabledDir);
 
-        foreach (var rel in mod.Files)
+        foreach (var raw in mod.Files)
         {
+            var rel = SafeRelative(raw);
+            if (rel == null) { AppPaths.Log("Activation/desactivation : chemin refuse " + raw); continue; }
             if (shared.Contains(rel)) continue;
             var active = Full(profileDir, rel);
             var parked = Full(disabledRoot, rel);
+            if (!Inside(profileDir, active) || !Inside(disabledRoot, parked)) { AppPaths.Log("Activation/desactivation : chemin hors profil " + raw); continue; }
             if (enabled && File.Exists(parked))
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(active)!);
@@ -388,14 +398,17 @@ public static class ModManager
         var mod = mods[index];
         if (!mod.Enabled) return false;
         var others = mods.Where((_, i) => i != index).ToList();
-        var shared = new HashSet<string>(others.SelectMany(m => m.Files), StringComparer.OrdinalIgnoreCase);
+        var shared = new HashSet<string>(others.SelectMany(m => m.Files).Select(r => SafeRelative(r) ?? r), StringComparer.OrdinalIgnoreCase);
         var disabledRoot = Path.Combine(profileDir, DisabledDir);
-        foreach (var rel in mod.Files)
+        foreach (var raw in mod.Files)
         {
+            var rel = SafeRelative(raw);
+            if (rel == null) { AppPaths.Log("Desactivation : chemin refuse " + raw); continue; }
             if (shared.Contains(rel)) continue;
             var active = Full(profileDir, rel);
-            if (!File.Exists(active)) continue;
             var parked = Full(disabledRoot, rel);
+            if (!Inside(profileDir, active) || !Inside(disabledRoot, parked)) { AppPaths.Log("Desactivation : chemin hors profil " + raw); continue; }
+            if (!File.Exists(active)) continue;
             Directory.CreateDirectory(Path.GetDirectoryName(parked)!);
             File.Move(active, parked, true);
         }
@@ -532,6 +545,33 @@ public static class ModManager
         ZipFile.CreateFromDirectory(profileDir, zipFile, CompressionLevel.Optimal, includeBaseDirectory: true);
     }
 
+    private static void ValidateInstalledManifest(string profileRoot, string manifestPath)
+    {
+        if (!File.Exists(manifestPath)) return;
+        List<InstalledMod>? list;
+        try
+        {
+            list = JsonSerializer.Deserialize<List<InstalledMod>>(File.ReadAllText(manifestPath), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException("installed.json illisible : " + ex.Message);
+        }
+        if (list == null) return;
+        var disabledRoot = Path.Combine(profileRoot, DisabledDir);
+        foreach (var mod in list)
+        {
+            if (mod.Files == null) continue;
+            foreach (var raw in mod.Files)
+            {
+                var rel = SafeRelative(raw);
+                if (rel == null) throw new InvalidOperationException("installed.json refuse : chemin invalide (" + raw + ").");
+                if (!Inside(profileRoot, Full(profileRoot, rel)) || !Inside(disabledRoot, Full(disabledRoot, rel)))
+                    throw new InvalidOperationException("installed.json refuse : chemin hors du profil (" + raw + ").");
+            }
+        }
+    }
+
     public static void ImportProfile(string zipFile, string targetProfileDir)
     {
         Directory.CreateDirectory(targetProfileDir);
@@ -560,6 +600,7 @@ public static class ModManager
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
                 totalActual += CopyEntryLimited(e, dest, MaxZipTotalBytes - totalActual);
             }
+            ValidateInstalledManifest(temp, Path.Combine(temp, "installed.json"));
             foreach (var file in Directory.GetFiles(temp, "*", SearchOption.AllDirectories))
             {
                 var rel = Path.GetRelativePath(temp, file);

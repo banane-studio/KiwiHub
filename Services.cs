@@ -2213,6 +2213,50 @@ public static class SelfTest
             await Call("openUrl", new { url = "https://thunderstore.io/" });
             Check(sb, ref errors, "openUrl transmis a l'hote", host.LastOpenedUrl == "https://thunderstore.io/", host.LastOpenedUrl ?? "");
 
+            // Refus : chemins hors profil (installed.json, corbeille)
+            {
+                var secRoot = Path.Combine(testRoot, "securite");
+                var secProfile = Path.Combine(secRoot, "profil");
+                Directory.CreateDirectory(secProfile);
+                var outside = Path.Combine(secRoot, "outside.txt");
+                File.WriteAllText(outside, "hors profil");
+                var insideFile = Path.Combine(secProfile, "mods", "ok.dll");
+                Directory.CreateDirectory(Path.GetDirectoryName(insideFile)!);
+                File.WriteAllText(insideFile, "mod");
+
+                var evil = new InstalledMod { Source = "local", FullName = "evil", ProjectId = "evil", Name = "evil", Files = new List<string> { "..\\outside.txt", "mods\\..\\..\\outside.txt", "mods\\ok.dll" } };
+                ModManager.Uninstall(secProfile, evil);
+                Check(sb, ref errors, "Uninstall ignore les chemins hors profil (outside conserve, ok.dll supprime)", File.Exists(outside) && !File.Exists(insideFile));
+
+                Directory.CreateDirectory(Path.GetDirectoryName(insideFile)!);
+                File.WriteAllText(insideFile, "mod");
+                ModManager.SetEnabled(secProfile, evil, false);
+                Check(sb, ref errors, "SetEnabled ignore les chemins hors profil (outside conserve, ok.dll deplace)", File.Exists(outside) && !File.Exists(insideFile) && File.Exists(Path.Combine(secProfile, ".disabled", "mods", "ok.dll")));
+                ModManager.SetEnabled(secProfile, evil, true);
+                Check(sb, ref errors, "SetEnabled (reactivation) ignore les chemins hors profil", File.Exists(outside) && File.Exists(insideFile));
+
+                InstalledStore.Save(secProfile, new List<InstalledMod> { new() { Source = "local", FullName = "evil2", ProjectId = "evil2", Name = "evil2", Files = new List<string> { "..\\outside.txt", "mods\\ok.dll" } } });
+                var disableOk = ModManager.DisableAt(secProfile, 0);
+                Check(sb, ref errors, "DisableAt ignore les chemins hors profil (outside conserve, ok.dll deplace)", disableOk && File.Exists(outside) && File.Exists(Path.Combine(secProfile, ".disabled", "mods", "ok.dll")));
+
+                var badZip = Path.Combine(secRoot, "bad-installed.zip");
+                using (var z = System.IO.Compression.ZipFile.Open(badZip, System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    var entry = z.CreateEntry("installed.json");
+                    using var w = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+                    w.Write("[{\"Namespace\":\"local\",\"Name\":\"x\",\"FullName\":\"x\",\"ProjectId\":\"x\",\"Source\":\"local\",\"Files\":[\"..\\\\outside.txt\"]}]");
+                }
+                var importBad = Path.Combine(secRoot, "import-bad");
+                bool impRejected = false;
+                try { ModManager.ImportProfile(badZip, importBad); } catch (InvalidOperationException) { impRejected = true; }
+                Check(sb, ref errors, "ImportProfile refuse installed.json avec chemin hors profil", impRejected && File.Exists(outside) && !File.Exists(Path.Combine(importBad, "installed.json")),
+                    $"rejet={impRejected} outside={File.Exists(outside)} manifest={File.Exists(Path.Combine(importBad, "installed.json"))}");
+
+                int trashBefore = TrashStore.List().Count;
+                var trashEntry = TrashStore.AddMod(copy.Games[0], "test", secProfile, new InstalledMod { Source = "local", FullName = "evil3", ProjectId = "evil3", Name = "evil3", VersionNumber = "1", Files = new List<string> { "..\\outside.txt" } });
+                Check(sb, ref errors, "TrashStore.AddMod ignore les chemins hors profil", trashEntry == null && TrashStore.List().Count == trashBefore && File.Exists(outside));
+            }
+
             // Restauration injection dossier jeu factice
             var rest = await Call("restoreInjection");
             Check(sb, ref errors, "restauration injection (dossier factice propre)", Bool(rest, "ok") && Int(rest, "count") > 0 && !File.Exists(Path.Combine(fakeGame, "winhttp.dll")), $"count={Int(rest, "count")}");

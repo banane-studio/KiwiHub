@@ -240,10 +240,13 @@ public static class TrashStore
         try
         {
             var files = new List<(string, string)>();
-            foreach (var rel in mod.Files)
+            foreach (var raw in mod.Files)
             {
+                var rel = ModManager.SafeRelative(raw);
+                if (rel == null) { AppPaths.Log("Corbeille mod : chemin refuse " + raw); continue; }
                 var active = Path.Combine(profileDir, rel);
                 var parked = Path.Combine(profileDir, ModManager.DisabledDir, rel);
+                if (!ModManager.Inside(profileDir, active) || !ModManager.Inside(profileDir, parked)) { AppPaths.Log("Corbeille mod : chemin hors profil " + raw); continue; }
                 if (File.Exists(active)) files.Add((active, rel));
                 else if (File.Exists(parked)) files.Add((parked, rel));
             }
