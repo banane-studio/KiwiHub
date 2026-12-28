@@ -52,11 +52,12 @@ public static class MinecraftLauncher
 
     public const long MaxMcDownloadBytes = ModManager.MaxZipEntryBytes;
     public const long MaxAssetIndexBytes = 16L * 1024 * 1024;
-    /// <summary>Hotes Mojang utilises par les JSON de version et les telechargements du lanceur.</summary>
+    /// <summary>Hotes Mojang et Maven des loaders utilises par les JSON de version et les telechargements du lanceur.</summary>
     public static readonly IReadOnlySet<string> DownloadHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "piston-meta.mojang.com", "piston-data.mojang.com", "launchermeta.mojang.com", "launcher.mojang.com",
-        "libraries.minecraft.net", "resources.download.minecraft.net"
+        "libraries.minecraft.net", "resources.download.minecraft.net",
+        "maven.fabricmc.net", "maven.minecraftforge.net", "maven.neoforged.net"
     };
 
     /// <summary>Dossier .minecraft (surchargeable pour les tests : DirOverride ou variable KIWIHUB_MC_DIR).</summary>

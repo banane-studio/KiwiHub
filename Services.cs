@@ -967,7 +967,8 @@ public static class SelfTest
                 bool LogHas(string s) => File.Exists(AppPaths.LogFile) && File.ReadAllText(AppPaths.LogFile).Contains(s);
                 Directory.CreateDirectory(hardenedTmp);
                 var expectedHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                { "piston-meta.mojang.com", "piston-data.mojang.com", "launchermeta.mojang.com", "launcher.mojang.com", "libraries.minecraft.net", "resources.download.minecraft.net" };
+                { "piston-meta.mojang.com", "piston-data.mojang.com", "launchermeta.mojang.com", "launcher.mojang.com", "libraries.minecraft.net", "resources.download.minecraft.net",
+                  "maven.fabricmc.net", "maven.minecraftforge.net", "maven.neoforged.net" };
                 bool hostsOk = MinecraftLauncher.DownloadHosts.Count == expectedHosts.Count && expectedHosts.All(MinecraftLauncher.DownloadHosts.Contains);
 
                 int mcCalls = 0;
@@ -1000,6 +1001,22 @@ public static class SelfTest
                     okDownload && errBadHash.Contains("Empreinte") && errBig.Contains("trop volumineux") && !File.Exists(badHashFile) && !File.Exists(badHashFile + ".part") && !File.Exists(bigFile)
                     && LogHas("Empreinte SHA1/SHA512 invalide pour lib-badhash.jar") && LogHas("Telechargement refuse pour lib-big.jar : fichier trop volumineux"),
                     $"ok={okDownload} badHash={errBadHash} big={errBig}");
+
+                // ---- Tache 6b : hotes Maven des loaders (Fabric, Forge, NeoForge) ajoutes a l'allowlist (sans reseau reel) ----
+                foreach (var loaderHost in new[] { "maven.fabricmc.net", "maven.minecraftforge.net", "maven.neoforged.net" })
+                {
+                    var hostOkFile = Path.Combine(dlDir, "loader-" + loaderHost + "-ok.jar");
+                    await HttpDownloader.DownloadToPathAsync("https://" + loaderHost + "/com/example/loader.jar", hostOkFile, 1024,
+                        new Dictionary<string, string> { ["sha1"] = libSha1 }, MinecraftLauncher.DownloadHosts, LibOk, default, "loader-" + loaderHost + "-ok.jar");
+                    bool hostOk = File.Exists(hostOkFile) && File.ReadAllBytes(hostOkFile).SequenceEqual(libBody);
+                    var hostBadFile = Path.Combine(dlDir, "loader-" + loaderHost + "-badhash.jar");
+                    string hostBadErr = "";
+                    try { await HttpDownloader.DownloadToPathAsync("https://" + loaderHost + "/com/example/bad.jar", hostBadFile, 1024,
+                        new Dictionary<string, string> { ["sha1"] = new string('0', 40) }, MinecraftLauncher.DownloadHosts, LibOk, default, "loader-" + loaderHost + "-badhash.jar"); } catch (Exception ex) { hostBadErr = ex.Message; }
+                    Check(sb, ref errors, "telechargement loader " + loaderHost + " : sha1 correct accepte, sha1 faux refuse",
+                        hostOk && hostBadErr.Contains("Empreinte") && !File.Exists(hostBadFile) && !File.Exists(hostBadFile + ".part"),
+                        $"ok={hostOk} badHash={hostBadErr}");
+                }
 
                 var libRoot = Path.Combine(hardenedTmp, "libraries");
                 Directory.CreateDirectory(libRoot);
