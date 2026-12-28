@@ -248,12 +248,38 @@ public sealed class AppHost : Form, IBridgeHost
         return dlg.ShowDialog(this) == DialogResult.OK ? dlg.FileName : null;
     }
 
+    public bool ConfirmExecutableChange(string? previousExe, string newExe)
+    {
+        var oldLabel = string.IsNullOrWhiteSpace(previousExe) ? "(aucun)" : previousExe;
+        var msg = "Le chemin de l'exécutable de ce jeu change :\n\n"
+                  + "Ancien : " + oldLabel + "\n"
+                  + "Nouveau : " + newExe + "\n\n"
+                  + "KiwiHub lancera ce programme avec les arguments du jeu. Confirmer ce changement ?";
+        return MessageBox.Show(this, msg, "KiwiHub - Confirmer l'exécutable", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    public bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs)
+    {
+        var msg = "Les arguments de lancement de « " + gameName + " » changent :\n\n"
+                  + "Moddé avant : " + (previousModdedArgs.Length == 0 ? "(aucun)" : previousModdedArgs) + "\n"
+                  + "Moddé après : " + (newModdedArgs.Length == 0 ? "(aucun)" : newModdedArgs) + "\n\n"
+                  + "Vanilla avant : " + (previousVanillaArgs.Length == 0 ? "(aucun)" : previousVanillaArgs) + "\n"
+                  + "Vanilla après : " + (newVanillaArgs.Length == 0 ? "(aucun)" : newVanillaArgs) + "\n\n"
+                  + "Confirmer ces arguments ?";
+        return MessageBox.Show(this, msg, "KiwiHub - Confirmer les arguments de lancement", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
     public void OpenFolder(string path)
     {
         try
         {
-            if (!string.IsNullOrWhiteSpace(path) && (Directory.Exists(path) || File.Exists(path)))
-                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+            if (!BridgeSecurity.IsSafeFolderPath(path))
+            {
+                AppPaths.Log("Ouvrir dossier refuse : " + (path ?? "(vide)"));
+                return;
+            }
+            var full = Path.GetFullPath(path!.Trim().Trim('"'));
+            Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = "\"" + full + "\"", UseShellExecute = false });
         }
         catch (Exception ex) { AppPaths.Log("Ouvrir dossier : " + ex.Message); }
     }
@@ -262,11 +288,12 @@ public sealed class AppHost : Form, IBridgeHost
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(url)) return;
-            if (File.Exists(url) || Directory.Exists(url))
-                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
-            else if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
-                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            if (!BridgeSecurity.TryGetSafeHttpUri(url, out var uri, out var reason))
+            {
+                AppPaths.Log("Ouvrir URL refuse : " + reason + " (" + (url ?? "") + ")");
+                return;
+            }
+            Process.Start(new ProcessStartInfo { FileName = uri!.AbsoluteUri, UseShellExecute = true });
         }
         catch (Exception ex) { AppPaths.Log("Ouvrir URL : " + ex.Message); }
     }

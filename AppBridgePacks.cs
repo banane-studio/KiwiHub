@@ -544,10 +544,10 @@ public sealed partial class AppBridge
             ["files"] = files,
             ["dependencies"] = deps
         };
-        if (File.Exists(zipPath)) File.Delete(zipPath);
         int ovAdded = 0;
-        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        BridgeSecurity.WriteFileReplacing(zipPath, tmp =>
         {
+            using var zip = ZipFile.Open(tmp, ZipArchiveMode.Create);
             var ie = zip.CreateEntry("modrinth.index.json", CompressionLevel.Optimal);
             using (var w = new StreamWriter(ie.Open(), new UTF8Encoding(false))) w.Write(JsonSerializer.Serialize(idx, new JsonSerializerOptions { WriteIndented = true }));
             var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -561,7 +561,7 @@ public sealed partial class AppBridge
                 if (!added.Add(entryName) || !File.Exists(abs)) continue;
                 try { zip.CreateEntryFromFile(abs, entryName, CompressionLevel.Optimal); ovAdded++; } catch (Exception ex) { AppPaths.Log("Export mrpack " + rel + " : " + ex.Message); }
             }
-        }
+        });
         AppPaths.Log($"mrpack exporte : {zipPath} ({files.Count} fichiers Modrinth, {ovAdded} overrides)");
         return new SimpleResultDto { Ok = true, Message = $"{files.Count} fichier(s) Modrinth, {ovAdded} fichier(s) en overrides\n{zipPath}" };
     }

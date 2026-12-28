@@ -351,9 +351,18 @@ public sealed partial class AppBridge
         };
         if (saveFile || !string.IsNullOrWhiteSpace(path))
         {
-            var target = !string.IsNullOrWhiteSpace(path) ? path! : _host.PickSaveShare($"{g.Key}-{HttpDownloader.SafeFileName(pname)}.kiwiprofile");
-            if (string.IsNullOrWhiteSpace(target)) return new ProfileShareExportDto { Ok = false, Message = "" };
-            File.WriteAllText(target, json, new UTF8Encoding(false));
+            string target;
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                target = ResolveRendererExportPath(path!, ShareExportExtensions, "Partage profil");
+            }
+            else
+            {
+                var picked = _host.PickSaveShare($"{g.Key}-{HttpDownloader.SafeFileName(pname)}.kiwiprofile") ?? "";
+                if (string.IsNullOrWhiteSpace(picked)) return new ProfileShareExportDto { Ok = false, Message = "" };
+                target = NormalizeDialogExportPath(picked, "Partage profil");
+            }
+            BridgeSecurity.WriteFileReplacing(target, tmp => File.WriteAllText(tmp, json, new UTF8Encoding(false)));
             dto.FilePath = target;
         }
         var msg = $"{dto.Mods} mod(s), {dto.Configs} config(s)";

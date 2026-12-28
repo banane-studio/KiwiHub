@@ -17,6 +17,8 @@ public interface IBridgeHost
     void OpenFolder(string path);
     void OpenUrl(string url);
     Task<bool> ClearWebView2CacheAsync();
+    bool ConfirmExecutableChange(string? previousExe, string newExe);
+    bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs);
 }
 
 // ---------------------------------------------------------------------------
@@ -342,6 +344,9 @@ public sealed partial class AppBridge
     private string? _catalogSourceId;
     private CancellationTokenSource? _catalogCts;
     private readonly Dictionary<string, GameScanner.CandidateGroup> _pendingScan = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _pickedExes = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly string[] MrpackExportExtensions = { ".mrpack", ".zip" };
+    private static readonly string[] ShareExportExtensions = { ".kiwiprofile" };
 
     private int _busy;
     private int _scanning;
@@ -508,7 +513,7 @@ public sealed partial class AppBridge
                 var g = NeedGame();
                 var name = ArgStr(a, "name");
                 if (!ProfileManager.List(g).Contains(name)) throw new InvalidOperationException("Profil introuvable.");
-                _host.OpenFolder(ProfileManager.Dir(g, name));
+                SafeOpenFolder(ProfileManager.Dir(g, name));
                 return new SimpleResultDto();
             }
 
@@ -688,6 +693,9 @@ public sealed partial class AppBridge
                 bool vanilla = ArgBool(a, "vanilla");
                 bool force = ArgBool(a, "force");
                 if (g.IsMinecraft) return LaunchMinecraft(g, vanilla, force, ArgStr(a, "world"));
+                // L'autorisation de l'executable est verifiee avant et independamment de force :
+                // force=true ne fait que confirmer les avertissements de LaunchCheck (anti-triche, mods...).
+                if (!BridgeSecurity.IsSafeExecutablePath(g.Exe, out _)) return new LaunchDto { Launched = false, Error = "Exécutable refusé : " + g.Exe, Blocking = true, Problems = new List<string> { "Exécutable refusé : " + g.Exe } };
                 if (!File.Exists(g.Exe)) return new LaunchDto { Launched = false, Error = "Exécutable introuvable : " + g.Exe, Blocking = true, Problems = new List<string> { "Exécutable introuvable : " + g.Exe } };
                 string profileDir = vanilla ? (ActiveProfileDir(g) ?? "") : EnsureProfileDir(g);
                 var problems = LaunchCheck.Problems(g, profileDir.Length > 0 ? profileDir : null, vanilla);
@@ -707,11 +715,17 @@ public sealed partial class AppBridge
             {
                 var g2 = NeedGame();
                 var pname2 = ActiveProfileName(g2, true) ?? throw new InvalidOperationException("Aucun profil à exporter.");
-                var zip = ArgStr(a, "path");
-                if (zip.Length == 0)
+                var rawPath = ArgStr(a, "path");
+                string zip;
+                if (string.IsNullOrWhiteSpace(rawPath))
                 {
-                    zip = _host.PickSaveZip($"{g2.Key}-{pname2}.mrpack");
+                    zip = _host.PickSaveZip($"{g2.Key}-{pname2}.mrpack") ?? "";
                     if (string.IsNullOrWhiteSpace(zip)) return new SimpleResultDto { Ok = false, Message = "" };
+                    zip = NormalizeDialogExportPath(zip, "Export mrpack");
+                }
+                else
+                {
+                    zip = ResolveRendererExportPath(rawPath, MrpackExportExtensions, "Export mrpack");
                 }
                 return ExportMrpack(zip, server: ArgBool(a, "server"));
             }
@@ -835,7 +849,7 @@ public sealed partial class AppBridge
             {
                 var pf = PackFolder(ArgStr(a, "kind"));
                 Directory.CreateDirectory(pf);
-                _host.OpenFolder(pf);
+                SafeOpenFolder(pf);
                 return new SimpleResultDto { Ok = true, Message = pf };
             }
 
@@ -867,7 +881,7 @@ public sealed partial class AppBridge
                 var pW = ActiveProfileName(gW, true) ?? throw new InvalidOperationException("Aucun profil sélectionné.");
                 var dirW = Path.Combine(WorldBackups.WorldsRoot(gW.Key), HttpDownloader.SafeFileName(pW));
                 Directory.CreateDirectory(dirW);
-                _host.OpenFolder(dirW);
+                SafeOpenFolder(dirW);
                 return new SimpleResultDto { Ok = true, Message = dirW };
             }
 
@@ -913,11 +927,17 @@ public sealed partial class AppBridge
             {
                 var gs = NeedGame();
                 var pns = ActiveProfileName(gs, true) ?? throw new InvalidOperationException("Aucun profil à exporter.");
-                var zs = ArgStr(a, "path");
-                if (zs.Length == 0)
+                var rawZ = ArgStr(a, "path");
+                string zs;
+                if (string.IsNullOrWhiteSpace(rawZ))
                 {
-                    zs = _host.PickSaveZip($"{gs.Key}-{pns}-serveur.mrpack");
+                    zs = _host.PickSaveZip($"{gs.Key}-{pns}-serveur.mrpack") ?? "";
                     if (string.IsNullOrWhiteSpace(zs)) return new SimpleResultDto { Ok = false, Message = "" };
+                    zs = NormalizeDialogExportPath(zs, "Export pack serveur");
+                }
+                else
+                {
+                    zs = ResolveRendererExportPath(rawZ, MrpackExportExtensions, "Export pack serveur");
                 }
                 return ExportMrpack(zs, server: true);
             }
@@ -976,7 +996,7 @@ public sealed partial class AppBridge
                 var comp = JavaRuntimes.ComponentForMajor(ArgInt(a, "major", 0));
                 var rtDir = Path.Combine(MinecraftLauncher.MinecraftDir(), "runtime", comp);
                 if (comp.Length == 0 || !Directory.Exists(rtDir)) throw new InvalidOperationException("Dossier du runtime introuvable : " + rtDir);
-                _host.OpenFolder(rtDir);
+                SafeOpenFolder(rtDir);
                 return new SimpleResultDto { Ok = true, Message = rtDir };
             }
 
@@ -1015,6 +1035,11 @@ public sealed partial class AppBridge
             case "browseExe":
             {
                 var picked = _host.PickExe(ArgStr(a, "current"));
+                if (!string.IsNullOrWhiteSpace(picked))
+                {
+                    var norm = GameSources.NormalizeExe(picked);
+                    if (norm.Length > 0) _pickedExes.Add(norm);
+                }
                 return new SimpleResultDto { Ok = !string.IsNullOrWhiteSpace(picked), Message = picked ?? "" };
             }
 
@@ -1074,25 +1099,30 @@ public sealed partial class AppBridge
             }
 
             case "openLog":
-                _host.OpenUrl(AppPaths.LogFile);
+                // OpenUrl n'accepte plus de chemin local : on ouvre le dossier qui contient le journal.
+                SafeOpenFolder(AppPaths.Root);
                 return new SimpleResultDto();
 
             case "openDataFolder":
-                _host.OpenFolder(AppPaths.Root);
+                SafeOpenFolder(AppPaths.Root);
                 return new SimpleResultDto();
 
             case "openUrl":
             {
                 var url = ArgStr(a, "url");
-                if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
-                    _host.OpenUrl(url);
+                if (!BridgeSecurity.TryGetSafeHttpUri(url, out _, out var urlReason))
+                {
+                    AppPaths.Log("Ouverture URL refusee : " + urlReason + ".");
+                    throw new InvalidOperationException("URL refusee : " + urlReason + ".");
+                }
+                _host.OpenUrl(url.Trim());
                 return new SimpleResultDto();
             }
 
             case "openGameFolder":
             {
                 var g = _settings.Games.FirstOrDefault(x => x.Key == ArgStr(a, "key")) ?? ActiveGame();
-                if (g != null && !string.IsNullOrWhiteSpace(g.Exe)) _host.OpenFolder(Path.GetDirectoryName(g.Exe) ?? "");
+                if (g != null && !string.IsNullOrWhiteSpace(g.Exe)) SafeOpenFolder(Path.GetDirectoryName(g.Exe) ?? "");
                 return new SimpleResultDto();
             }
 
@@ -2044,6 +2074,47 @@ public sealed partial class AppBridge
         }
     }
 
+    private void SafeOpenFolder(string? path)
+    {
+        if (!BridgeSecurity.IsSafeFolderPath(path))
+        {
+            AppPaths.Log("Ouverture dossier refusee : " + (path ?? "(vide)"));
+            return;
+        }
+        _host.OpenFolder(Path.GetFullPath(path!.Trim().Trim('"')));
+    }
+
+    private static string ResolveRendererExportPath(string rawPath, string[] allowedExtensions, string label)
+    {
+        if (!BridgeSecurity.TryValidateExportFileName(rawPath, allowedExtensions, out var fileName, out var err))
+        {
+            AppPaths.Log(label + " refuse : " + err + " (" + rawPath + ")");
+            throw new InvalidOperationException(label + " refuse : " + err + ".");
+        }
+        var exportsDir = Path.GetFullPath(AppPaths.ExportsDir);
+        Directory.CreateDirectory(exportsDir);
+        var target = Path.GetFullPath(Path.Combine(exportsDir, fileName));
+        var parent = Path.GetDirectoryName(target) ?? "";
+        if (!ModManager.Inside(exportsDir, target)
+            || !string.Equals(parent.TrimEnd('\\'), exportsDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        {
+            AppPaths.Log(label + " refuse : cible hors du dossier d'exports (" + rawPath + ")");
+            throw new InvalidOperationException(label + " refuse : cible hors du dossier d'exports.");
+        }
+        return target;
+    }
+
+    private static string NormalizeDialogExportPath(string dialogPath, string label)
+    {
+        var target = Path.GetFullPath(dialogPath.Trim().Trim('"'));
+        if (Directory.Exists(target))
+        {
+            AppPaths.Log(label + " refuse : la cible est un dossier (" + target + ")");
+            throw new InvalidOperationException(label + " refuse : la cible est un dossier.");
+        }
+        return target;
+    }
+
     private AppStateDto SaveGame(JsonElement a)
     {
         if (!a.TryGetProperty("game", out var f) || f.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("Données du jeu manquantes.");
@@ -2055,6 +2126,40 @@ public sealed partial class AppBridge
         var exe = ArgStr(f, "exe").Trim();
         bool mc = ArgStr(f, "kind") == "minecraft";
         if (exe.Length == 0 && !mc) throw new InvalidOperationException("Choisis l'exécutable du jeu.");
+        var newModdedArgs = ArgStr(f, "launchModdedArgs").Trim();
+        var newVanillaArgs = ArgStr(f, "launchVanillaArgs").Trim();
+        if (!mc && !string.IsNullOrWhiteSpace(exe))
+        {
+            var normalized = GameSources.NormalizeExe(exe);
+            bool unchanged = existing != null && normalized.Length > 0
+                             && normalized.Equals(GameSources.NormalizeExe(existing.Exe), StringComparison.OrdinalIgnoreCase);
+            bool detected = _pendingScan.ContainsKey(normalized)
+                            || (_settings.ScanCache ?? new List<DetectedGame>()).Any(d => GameSources.NormalizeExe(d.Exe).Equals(normalized, StringComparison.OrdinalIgnoreCase));
+            bool picked = _pickedExes.Contains(normalized);
+            bool alreadyConfigured = _settings.Games.Any(g => !g.IsMinecraft
+                && GameSources.NormalizeExe(g.Exe).Equals(normalized, StringComparison.OrdinalIgnoreCase));
+            if (!unchanged && !detected && !picked && !alreadyConfigured)
+            {
+                if (!_host.ConfirmExecutableChange(existing?.Exe, exe))
+                {
+                    AppPaths.Log("saveGame refuse : executable non autorise (" + exe + ")");
+                    throw new InvalidOperationException("Exécutable non autorisé : choisis-le via le dialogue natif ou confirme le changement.");
+                }
+            }
+        }
+        if (!BridgeSecurity.IsSafeLaunchArgs(newModdedArgs) || !BridgeSecurity.IsSafeLaunchArgs(newVanillaArgs))
+            throw new InvalidOperationException("Arguments de lancement refusés (caractères de contrôle ou longueur excessive).");
+        var oldModdedArgs = existing?.LaunchModdedArgs ?? "";
+        var oldVanillaArgs = existing?.LaunchVanillaArgs ?? "";
+        if (!string.Equals(oldModdedArgs, newModdedArgs, StringComparison.Ordinal)
+            || !string.Equals(oldVanillaArgs, newVanillaArgs, StringComparison.Ordinal))
+        {
+            if (!_host.ConfirmLaunchArgsChange(name, oldModdedArgs, newModdedArgs, oldVanillaArgs, newVanillaArgs))
+            {
+                AppPaths.Log("saveGame refuse : arguments de lancement non confirmes pour " + name);
+                throw new InvalidOperationException("Arguments de lancement non autorisés : confirme le changement dans la boîte de dialogue native.");
+            }
+        }
         var loaderId = mc ? Loaders.MinecraftMods.Id : ArgStr(f, "loaderId");
         if (!mc && Loaders.All.All(l => !l.Id.Equals(loaderId, StringComparison.OrdinalIgnoreCase) || l.IsMinecraft)) loaderId = Loaders.BepInExIL2CPP.Id;
         var layout = Loaders.Get(loaderId);
@@ -2094,8 +2199,8 @@ public sealed partial class AppBridge
         game.CurseForgeClassId = ArgNullableInt(f, "curseForgeClassId");
         game.SteamAppId = ArgNullableInt(f, "steamAppId");
         game.SteamMode = (SteamMode)Math.Clamp(ArgInt(f, "steamMode", 0), 0, 2);
-        game.LaunchModdedArgs = ArgStr(f, "launchModdedArgs").Trim();
-        game.LaunchVanillaArgs = ArgStr(f, "launchVanillaArgs").Trim();
+        game.LaunchModdedArgs = newModdedArgs;
+        game.LaunchVanillaArgs = newVanillaArgs;
         var root = ArgStr(f, "profileRoot").Trim();
         game.ProfileRoot = root.Length == 0 ? null : root;
         if (f.TryGetProperty("origin", out var o) && o.ValueKind == JsonValueKind.String) game.Origin = (o.GetString() ?? "").Trim();

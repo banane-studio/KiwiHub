@@ -28,6 +28,7 @@ public static class AppPaths
     public static string LogFile => Path.Combine(Root, "kiwihub.log");
     public static string ProfilesRoot(string gameKey) => Path.Combine(Root, "profiles", gameKey);
     public static string BackupsRoot => Path.Combine(Root, "backups");
+    public static string ExportsDir => Path.Combine(Root, "exports");
 
     public static void Ensure() => Directory.CreateDirectory(Root);
 
@@ -516,13 +517,17 @@ public static class Launcher
 
     public static Process? Launch(GameConfig game, string profileDir, bool vanilla)
     {
-        EnsureSteam(game);
+        if (!BridgeSecurity.IsSafeExecutablePath(game.Exe, out var exeFull))
+            throw new InvalidOperationException("Executable de jeu refuse (chemin absolu .exe existant requis) : " + game.Exe);
         var args = ResolveArgs(game, profileDir, vanilla);
-        var workDir = Path.GetDirectoryName(game.Exe) ?? Environment.CurrentDirectory;
-        AppPaths.Log($"Lancement : \"{game.Exe}\" {args}");
+        if (!BridgeSecurity.IsSafeLaunchArgs(args))
+            throw new InvalidOperationException("Arguments de lancement refuses (caracteres de controle ou longueur excessive).");
+        EnsureSteam(game);
+        var workDir = Path.GetDirectoryName(exeFull) ?? Environment.CurrentDirectory;
+        AppPaths.Log($"Lancement : \"{exeFull}\" {args}");
         return Process.Start(new ProcessStartInfo
         {
-            FileName = game.Exe,
+            FileName = exeFull,
             Arguments = args,
             WorkingDirectory = workDir,
             UseShellExecute = false
@@ -1607,6 +1612,10 @@ public static class SelfTest
         public string? PickOpenShare() => NextOpenShare;
         public void OpenFolder(string path) => LastOpenedFolder = path;
         public void OpenUrl(string url) => LastOpenedUrl = url;
+        public bool NextConfirmExe = false, NextConfirmArgs = false;
+        public int ConfirmExeCalls, ConfirmArgsCalls;
+        public bool ConfirmExecutableChange(string? previousExe, string newExe) { ConfirmExeCalls++; return NextConfirmExe; }
+        public bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs) { ConfirmArgsCalls++; return NextConfirmArgs; }
         public int WebView2Clears;
         public Task<bool> ClearWebView2CacheAsync() { WebView2Clears++; return Task.FromResult(true); }
     }
@@ -1767,10 +1776,96 @@ public static class SelfTest
                 steamAppId = (int?)null, steamMode = 2, launchModdedArgs = "", launchVanillaArgs = "--doorstop-enabled false", profileRoot = profilesRoot,
                 origin = "", engine = "", antiCheat = ""
             };
+            host.NextConfirmArgs = true;
             var stG = await Call("saveGame", new { originalKey = (string?)null, game = game2 });
+            host.NextConfirmArgs = false;
             Check(sb, ref errors, "ajout de jeu via pont (cle unique)", Len(stG, "games") == 2 && Str(stG, "activeGameKey") == "test-pont-2", Str(stG, "activeGameKey"));
             var stRm = await Call("removeGame", new { key = "test-pont-2" });
             Check(sb, ref errors, "retrait du jeu", Len(stRm, "games") == 1 && Str(stRm, "activeGameKey") == "bridge-test", Str(stRm, "activeGameKey"));
+
+            // ---- Tache 7a : saveGame refuse un executable non autorise, confirmation native, PickExe, arguments modifies ----
+            {
+                object MakeGame(string nm, string ex, string modded, string vanilla) => new
+                {
+                    name = nm, kind = "thunderstore", loaderId = Loaders.BepInExMono.Id, exe = ex, community = "raft",
+                    minecraftLoader = "Fabric", minecraftVersion = "", modrinthProjectType = "mod", curseForgeGameId = (int?)432, curseForgeClassId = (int?)6,
+                    steamAppId = (int?)null, steamMode = 2, launchModdedArgs = modded, launchVanillaArgs = vanilla, profileRoot = profilesRoot,
+                    origin = "", engine = "", antiCheat = ""
+                };
+                var evilDir = Path.Combine(testRoot, "evil");
+                Directory.CreateDirectory(evilDir);
+                var evilExe = Path.Combine(evilDir, "calc-copy.exe");
+                File.WriteAllText(evilExe, "dummy");
+                host.NextConfirmExe = false;
+                int callsBefore = host.ConfirmExeCalls;
+                var errEvilExe = await CallError("saveGame", new { originalKey = (string?)null, game = MakeGame("Jeu Pirate", evilExe, "", "") });
+                var stAfterEvil = await Call("init");
+                bool evilRefused = errEvilExe.Contains("non autoris") && Len(stAfterEvil, "games") == 1 && host.ConfirmExeCalls == callsBefore + 1
+                                   && copy.Games.Count == 1 && copy.Games.All(g => !g.Exe.Equals(evilExe, StringComparison.OrdinalIgnoreCase));
+                Check(sb, ref errors, "saveGame refuse un exe non autorise (absent du scan, non choisi via PickExe, confirmation native refusee)", evilRefused, errEvilExe);
+
+                // Modifier l'exe d'un jeu existant vers un chemin inconnu est aussi refuse tant que la confirmation native est refusee.
+                var errChangeExe = await CallError("saveGame", new { originalKey = "bridge-test", game = MakeGame("Raft (test pont)", evilExe, "", "--doorstop-enabled false") });
+                var stAfterChange = await Call("init");
+                bool changeRefused = errChangeExe.Contains("non autoris") && JsonDocument.Parse(stAfterChange.GetRawText()).RootElement.GetProperty("games")[0].GetProperty("exe").GetString() == fakeExe;
+                Check(sb, ref errors, "saveGame refuse de changer l'exe d'un jeu vers un exe non autorise (hote inchange)", changeRefused, errChangeExe);
+
+                // Arguments de lancement modifies sans confirmation native -> refuses.
+                int argsCallsBefore = host.ConfirmArgsCalls;
+                var errArgs = await CallError("saveGame", new { originalKey = "bridge-test", game = MakeGame("Raft (test pont)", fakeExe, "--inject=evil", "--doorstop-enabled false") });
+                var stAfterArgs = await Call("init");
+                bool argsRefused = errArgs.Contains("Arguments") && host.ConfirmArgsCalls == argsCallsBefore + 1
+                                   && JsonDocument.Parse(stAfterArgs.GetRawText()).RootElement.GetProperty("games")[0].GetProperty("launchModdedArgs").GetString() == "";
+                Check(sb, ref errors, "saveGame refuse des arguments de lancement modifies sans confirmation native", argsRefused, errArgs);
+
+                // Confirmation native acceptee -> exe autorise.
+                host.NextConfirmExe = true;
+                var stConfirmed = await Call("saveGame", new { originalKey = (string?)null, game = MakeGame("Jeu Confirme", evilExe, "", "") });
+                host.NextConfirmExe = false;
+                bool confirmedKey = Str(stConfirmed, "activeGameKey") == "jeu-confirme" && Len(stConfirmed, "games") == 2;
+                var stAfterConfirm = await Call("removeGame", new { key = "jeu-confirme" });
+                Check(sb, ref errors, "saveGame accepte un exe inconnu apres confirmation par la boite de dialogue native", confirmedKey && Len(stAfterConfirm, "games") == 1, Str(stConfirmed, "activeGameKey"));
+
+                // PickExe (dialogue natif) -> chemin retenu comme autorise sans nouvelle confirmation.
+                var pickedDir = Path.Combine(testRoot, "picked");
+                Directory.CreateDirectory(pickedDir);
+                var pickedExe = Path.Combine(pickedDir, "JeuChoisi.exe");
+                File.WriteAllText(pickedExe, "dummy");
+                host.NextExe = pickedExe;
+                var browse = await Call("browseExe", new { current = "" });
+                host.NextExe = null;
+                host.NextConfirmExe = false;
+                int callsPicked = host.ConfirmExeCalls;
+                var stPicked = await Call("saveGame", new { originalKey = (string?)null, game = MakeGame("Jeu Choisi", pickedExe, "", "") });
+                bool pickedOk = Bool(browse, "ok") && Str(browse, "message") == pickedExe && Str(stPicked, "activeGameKey") == "jeu-choisi" && host.ConfirmExeCalls == callsPicked && Len(stPicked, "games") == 2;
+                var stAfterPicked = await Call("removeGame", new { key = "jeu-choisi" });
+                Check(sb, ref errors, "saveGame accepte un exe choisi via PickExe (dialogue natif) sans confirmation supplementaire", pickedOk && Len(stAfterPicked, "games") == 1, Str(browse, "message"));
+
+                // Jeu detecte par le scan (ScanCache) -> exe autorise.
+                var detectedDir = Path.Combine(testRoot, "detected");
+                Directory.CreateDirectory(detectedDir);
+                var detectedExe = Path.Combine(detectedDir, "DetectedGame.exe");
+                File.WriteAllText(detectedExe, "dummy");
+                copy.ScanCache.Add(new DetectedGame { Name = "Detected Game", Exe = detectedExe, Source = "disk", Engine = "Unity", SuggestedLoader = Loaders.BepInExMono.Id, Community = "raft" });
+                int callsDetected = host.ConfirmExeCalls;
+                var stDetected = await Call("saveGame", new { originalKey = (string?)null, game = MakeGame("Jeu Detecte", detectedExe, "", "") });
+                bool detectedOk = Str(stDetected, "activeGameKey") == "jeu-detecte" && host.ConfirmExeCalls == callsDetected && Len(stDetected, "games") == 2;
+                var stAfterDetected = await Call("removeGame", new { key = "jeu-detecte" });
+                copy.ScanCache.RemoveAll(d => string.Equals(d.Exe, detectedExe, StringComparison.OrdinalIgnoreCase));
+                Check(sb, ref errors, "saveGame accepte un exe detecte par le scan (ScanCache) sans confirmation", detectedOk && Len(stAfterDetected, "games") == 1, Str(stDetected, "activeGameKey"));
+
+                // Arguments confirmes par la boite native -> acceptes.
+                host.NextConfirmArgs = true;
+                var stArgsOk = await Call("saveGame", new { originalKey = "bridge-test", game = MakeGame("Raft (test pont)", fakeExe, "", "--doorstop-enabled false --test-confirm") });
+                host.NextConfirmArgs = false;
+                string savedVanilla = "";
+                foreach (var gg in stArgsOk.GetProperty("games").EnumerateArray()) if (Str(gg, "key") == "bridge-test") savedVanilla = Str(gg, "launchVanillaArgs");
+                Check(sb, ref errors, "saveGame accepte des arguments modifies apres confirmation native", savedVanilla == "--doorstop-enabled false --test-confirm", savedVanilla);
+                // Restaure les arguments d'origine du jeu de test.
+                host.NextConfirmArgs = true;
+                await Call("saveGame", new { originalKey = "bridge-test", game = MakeGame("Raft (test pont)", fakeExe, "", "--doorstop-enabled false") });
+                host.NextConfirmArgs = false;
+            }
 
             // Minecraft : liste des versions, saveGame (version lancee / pseudo / memoire), describe et pre-verification (aucun jeu lance)
             var mcVers = await Call("minecraftVersions");
@@ -2073,8 +2168,8 @@ public static class SelfTest
                     Check(sb, ref errors, "import .mrpack : hash altere refuse (profil non cree, erreur claire)", errBad.Contains("empreinte") && !Directory.Exists(Path.Combine(profilesRoot, "Pack Test Kiwi test-1.0 (2)")), errBad);
                     var errTrav = await CallError("importMrpack", new { path = MakeMrpack(Path.Combine(testRoot, "pack-trav.mrpack"), mcSha1, mcSha512, "../evil.jar", false) });
                     Check(sb, ref errors, "import .mrpack : chemin interdit (../evil.jar) refuse", errTrav.Contains("chemin refusé") && !File.Exists(Path.Combine(profilesRoot, "evil.jar")) && !File.Exists(Path.Combine(testRoot, "evil.jar")), errTrav);
-                    var outMr = Path.Combine(testRoot, "export-test.mrpack");
-                    var expMr = await Call("exportMrpack", new { path = outMr });
+                    var outMr = Path.Combine(AppPaths.ExportsDir, "export-test.mrpack");
+                    var expMr = await Call("exportMrpack", new { path = "export-test.mrpack" });
                     bool expOk = File.Exists(outMr);
                     string expDetail = "";
                     if (expOk)
@@ -2114,8 +2209,8 @@ public static class SelfTest
                             var docEvil = await Call("doctor");
                             docEvilFlags = docEvil.GetProperty("checks").EnumerateArray().Any(x => Str(x, "id") == "files" && Str(x, "level") == "error" && Str(x, "fix") == "clean_missing");
 
-                            var outEvil = Path.Combine(testRoot, "export-evil.mrpack");
-                            var expEvil = await Call("exportMrpack", new { path = outEvil });
+                            var outEvil = Path.Combine(AppPaths.ExportsDir, "export-evil.mrpack");
+                            var expEvil = await Call("exportMrpack", new { path = "export-evil.mrpack" });
                             if (File.Exists(outEvil))
                             {
                                 using var ez = System.IO.Compression.ZipFile.OpenRead(outEvil);
@@ -2291,9 +2386,80 @@ public static class SelfTest
                     bool expShareOk = Bool(expShare, "ok") && Str(expShare, "code").StartsWith("KH1:") && Bool(expShare, "codeUsable")
                                       && Str(expShare, "json").Contains("kiwihub-profile") && Str(expShare, "json").Contains("config/pack-test.toml") && Int(expShare, "configs") >= 1 && Int(expShare, "mods") >= 1;
                     Check(sb, ref errors, "profileShareExport : code KH1 + JSON leger (mods, configs)", expShareOk, $"code={Int(expShare, "codeLength")} car. mods={Int(expShare, "mods")} configs={Int(expShare, "configs")} msg={Str(expShare, "message")}");
-                    var shareFile = Path.Combine(testRoot, "partage.kiwiprofile");
-                    var expFile = await Call("profileShareExport", new { includeConfigs = true, path = shareFile });
-                    Check(sb, ref errors, "profileShareExport (fichier .kiwiprofile) : fichier ecrit sans chemin absolu", Bool(expFile, "ok") && File.Exists(shareFile) && Str(expFile, "filePath") == shareFile && !File.ReadAllText(shareFile).Contains(testRoot) && !File.ReadAllText(shareFile).Contains(profilesRoot), Str(expFile, "message"));
+                    var shareFile = Path.Combine(AppPaths.ExportsDir, "partage.kiwiprofile");
+                    var expFile = await Call("profileShareExport", new { includeConfigs = true, path = "partage.kiwiprofile" });
+                    Check(sb, ref errors, "profileShareExport (fichier .kiwiprofile) : fichier ecrit dans exports sans chemin absolu", Bool(expFile, "ok") && File.Exists(shareFile) && Str(expFile, "filePath") == shareFile && !File.ReadAllText(shareFile).Contains(testRoot) && !File.ReadAllText(shareFile).Contains(profilesRoot), Str(expFile, "message"));
+
+                    // ---- Tache 7a : chemins libres refuses pour les 3 exports, fichier hors exports intact, remplacement via temporaire ----
+                    {
+                        var exportsDir = Path.GetFullPath(AppPaths.ExportsDir);
+                        var sentMr = Path.Combine(testRoot, "hors-exports.mrpack");
+                        var sentSrv = Path.Combine(testRoot, "hors-exports-serveur.mrpack");
+                        var sentShare = Path.Combine(testRoot, "hors-exports.kiwiprofile");
+                        File.WriteAllText(sentMr, "sentinel-mrpack", new UTF8Encoding(false));
+                        File.WriteAllText(sentSrv, "sentinel-serveur", new UTF8Encoding(false));
+                        File.WriteAllText(sentShare, "sentinel-partage", new UTF8Encoding(false));
+                        var evilMr = new[] { sentMr, "..\\x.mrpack", "sous\\x.mrpack", "C:\\Windows\\Temp\\evil.mrpack" };
+                        var evilSrv = new[] { sentSrv, "..\\x", "sous\\x.mrpack", "C:\\Windows\\Temp\\evil-serveur.mrpack" };
+                        var evilShare = new[] { sentShare, "..\\x", "sous\\x.kiwiprofile", "C:\\Windows\\Temp\\evil.kiwiprofile" };
+                        var acceptedMr = new List<string>();
+                        foreach (var ep in evilMr)
+                        {
+                            var err = await CallError("exportMrpack", new { path = ep });
+                            if (err.Length == 0 || !err.Contains("refuse")) acceptedMr.Add(ep + " => " + err);
+                        }
+                        var acceptedSrv = new List<string>();
+                        foreach (var ep in evilSrv)
+                        {
+                            var err = await CallError("exportServerPack", new { path = ep });
+                            if (err.Length == 0 || !err.Contains("refuse")) acceptedSrv.Add(ep + " => " + err);
+                        }
+                        var acceptedShare = new List<string>();
+                        foreach (var ep in evilShare)
+                        {
+                            var err = await CallError("profileShareExport", new { includeConfigs = false, path = ep });
+                            if (err.Length == 0 || !err.Contains("refuse")) acceptedShare.Add(ep + " => " + err);
+                        }
+                        bool sentinelsIntact = File.ReadAllText(sentMr) == "sentinel-mrpack" && File.ReadAllText(sentSrv) == "sentinel-serveur" && File.ReadAllText(sentShare) == "sentinel-partage";
+                        Check(sb, ref errors, "exportMrpack : chemin libre refuse (hors exports, traversee, sous-dossier, absolu), fichier hors exports intact", acceptedMr.Count == 0 && sentinelsIntact, string.Join(" | ", acceptedMr));
+                        Check(sb, ref errors, "exportServerPack : chemin libre refuse (hors exports, traversee, sous-dossier, absolu), fichier hors exports intact", acceptedSrv.Count == 0 && sentinelsIntact, string.Join(" | ", acceptedSrv));
+                        Check(sb, ref errors, "profileShareExport : chemin libre refuse (hors exports, traversee, sous-dossier, absolu), fichier hors exports intact", acceptedShare.Count == 0 && sentinelsIntact, string.Join(" | ", acceptedShare));
+
+                        // Remplacement d'un fichier existant dans exports via temporaire, sans .tmp residuel.
+                        var replaceMr = Path.Combine(exportsDir, "remplace.mrpack");
+                        Directory.CreateDirectory(exportsDir);
+                        File.WriteAllText(replaceMr, "ancien-mrpack", new UTF8Encoding(false));
+                        var repMr = await Call("exportMrpack", new { path = "remplace.mrpack" });
+                        bool repMrOk = Bool(repMr, "ok") && File.Exists(replaceMr) && new FileInfo(replaceMr).Length > 100;
+                        if (repMrOk) { try { using var z = System.IO.Compression.ZipFile.OpenRead(replaceMr); repMrOk = z.GetEntry("modrinth.index.json") != null; } catch { repMrOk = false; } }
+                        var replaceShare = Path.Combine(exportsDir, "remplace.kiwiprofile");
+                        File.WriteAllText(replaceShare, "ancien-partage", new UTF8Encoding(false));
+                        var repShare = await Call("profileShareExport", new { includeConfigs = false, path = "remplace.kiwiprofile" });
+                        bool repShareOk = Bool(repShare, "ok") && File.Exists(replaceShare) && File.ReadAllText(replaceShare).TrimStart().StartsWith("{");
+                        bool noTmp = Directory.Exists(exportsDir) && Directory.GetFiles(exportsDir, "*.tmp", SearchOption.TopDirectoryOnly).Length == 0;
+                        Check(sb, ref errors, "exports : fichier existant dans exports remplace via temporaire (zip/json valides, aucun .tmp)", repMrOk && repShareOk && noTmp, $"mr={repMrOk} share={repShareOk} tmp={!noTmp}");
+
+                        // Dialogue natif : chemin choisi par l'utilisateur accepte (hors exports) et remplacement atomique.
+                        var dialogMr = Path.Combine(testRoot, "dialogue-export.mrpack");
+                        File.WriteAllText(dialogMr, "ancien-dialogue", new UTF8Encoding(false));
+                        host.NextSaveZip = dialogMr;
+                        var dlgMr = await Call("exportMrpack");
+                        host.NextSaveZip = null;
+                        var dialogSrv = Path.Combine(testRoot, "dialogue-serveur.mrpack");
+                        host.NextSaveZip = dialogSrv;
+                        var dlgSrv = await Call("exportServerPack");
+                        host.NextSaveZip = null;
+                        var dialogShare = Path.Combine(testRoot, "dialogue-partage.kiwiprofile");
+                        File.WriteAllText(dialogShare, "ancien-dialogue-share", new UTF8Encoding(false));
+                        host.NextSaveShare = dialogShare;
+                        var dlgShare = await Call("profileShareExport", new { includeConfigs = false, saveFile = true });
+                        host.NextSaveShare = null;
+                        bool dialogOk = Bool(dlgMr, "ok") && File.Exists(dialogMr) && new FileInfo(dialogMr).Length > 100
+                                        && Bool(dlgSrv, "ok") && File.Exists(dialogSrv) && new FileInfo(dialogSrv).Length > 100
+                                        && Bool(dlgShare, "ok") && Str(dlgShare, "filePath") == dialogShare && File.ReadAllText(dialogShare).TrimStart().StartsWith("{");
+                        Check(sb, ref errors, "exports : chemin du dialogue natif accepte (mrpack, pack serveur, partage), fichier existant remplace", dialogOk, $"mr={Bool(dlgMr, "ok")} srv={Bool(dlgSrv, "ok")} share={Bool(dlgShare, "ok")}");
+                        Check(sb, ref errors, "exports : fichiers hors exports toujours intacts apres tests", File.ReadAllText(sentMr) == "sentinel-mrpack" && File.ReadAllText(sentSrv) == "sentinel-serveur" && File.ReadAllText(sentShare) == "sentinel-partage");
+                    }
 
                     var prevShare = await Call("profileSharePreview", new { code = Str(expShare, "code") });
                     bool prevOk = Bool(prevShare, "compatible") && Str(prevShare, "game") == "minecraft" && Str(prevShare, "mcVersion") == "1.19.2" && Int(prevShare, "resolvable") >= 1 && Int(prevShare, "unresolved") == 0
@@ -2684,8 +2850,30 @@ public static class SelfTest
             var errCmd = await CallError("commande-inconnue");
             Check(sb, ref errors, "commande inconnue -> erreur propre", errCmd.Length > 0, errCmd);
 
-            await Call("openUrl", new { url = "https://thunderstore.io/" });
-            Check(sb, ref errors, "openUrl transmis a l'hote", host.LastOpenedUrl == "https://thunderstore.io/", host.LastOpenedUrl ?? "");
+            // ---- Tache 7a : OpenUrl http/https uniquement, OpenFolder dossiers existants uniquement ----
+            {
+                host.LastOpenedUrl = null;
+                var badUrls = new[] { @"C:\Windows\System32\calc.exe", "file:///", @"\\serveur\partage\calc.exe", "file://serveur/partage/calc.exe" };
+                var badUrlAccepted = new List<string>();
+                foreach (var bu in badUrls)
+                {
+                    var errUrl = await CallError("openUrl", new { url = bu });
+                    if (errUrl.Length == 0 || !errUrl.Contains("refus") || host.LastOpenedUrl != null) badUrlAccepted.Add(bu + " => " + errUrl);
+                }
+                Check(sb, ref errors, "openUrl refuse chemin local, file:///, chemin UNC et file:// serveur (aucun appel a l'hote)", badUrlAccepted.Count == 0, string.Join(" | ", badUrlAccepted));
+                await Call("openUrl", new { url = "https://thunderstore.io/" });
+                Check(sb, ref errors, "openUrl accepte https et transmet a l'hote", host.LastOpenedUrl == "https://thunderstore.io/", host.LastOpenedUrl ?? "");
+
+                bool exeRefusedAsFolder = !BridgeSecurity.IsSafeFolderPath(fakeExe) && !BridgeSecurity.IsSafeFolderPath(@"C:\Windows\System32\calc.exe");
+                bool dirAcceptedAsFolder = BridgeSecurity.IsSafeFolderPath(fakeGame);
+                host.LastOpenedFolder = null;
+                await Call("openGameFolder", new { key = "bridge-test" });
+                bool bridgeFolderOk = host.LastOpenedFolder == fakeGame && !BridgeSecurity.IsSafeFolderPath(fakeExe);
+                await Call("openDataFolder");
+                bool dataFolderOk = host.LastOpenedFolder == AppPaths.Root;
+                Check(sb, ref errors, "openFolder refuse un .exe (fichier) et n'accepte que des dossiers existants", exeRefusedAsFolder && dirAcceptedAsFolder && bridgeFolderOk && dataFolderOk,
+                    $"refusExe={exeRefusedAsFolder} dossier={dirAcceptedAsFolder} jeu={host.LastOpenedFolder} data={dataFolderOk}");
+            }
 
             // Refus : chemins hors profil (installed.json, corbeille)
             {
