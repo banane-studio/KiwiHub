@@ -63,6 +63,35 @@ public static class WorldBackups
 
     private static string Safe(string s) => HttpDownloader.SafeFileName(s);
 
+    private static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    /// <summary>Retourne null si le nom de monde est un seul segment de dossier sur, sinon un message d'erreur.</summary>
+    public static string? ValidateWorldName(string? world)
+    {
+        if (string.IsNullOrWhiteSpace(world)) return "Nom de monde vide.";
+        if (world != world.Trim()) return "Nom de monde invalide (ne doit pas commencer ou finir par un espace).";
+        if (world == "." || world == "..") return "Nom de monde invalide.";
+        if (world.Length > 128) return "Nom de monde trop long (128 caracteres max).";
+        if (world.Contains('/') || world.Contains('\\')) return "Nom de monde invalide (pas de separateur de chemin).";
+        if (world.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return "Nom de monde invalide (caracteres interdits).";
+        if (world.EndsWith('.')) return "Nom de monde invalide (ne doit pas finir par un point).";
+        if (ReservedNames.Contains(world.Split('.')[0])) return "Nom de monde reserve par Windows.";
+        return null;
+    }
+
+    private static string EnsureWorldName(string world)
+    {
+        var error = ValidateWorldName(world);
+        if (error == null) return world;
+        AppPaths.Log($"Monde refuse : '{world}' ({error})");
+        throw new InvalidOperationException(error);
+    }
+
     public static string WorldsRoot(string gameKey) => Path.Combine(AppPaths.Root, "backups", "worlds", Safe(gameKey));
 
     public static string WorldBackupsDir(string gameKey, string profile, string world) =>
@@ -173,11 +202,12 @@ public static class WorldBackups
     {
         int created = 0, skipped = 0;
         var errors = new List<string>();
+        if (!string.IsNullOrWhiteSpace(onlyWorld)) EnsureWorldName(onlyWorld);
         var saves = Path.Combine(profileDir, "saves");
         if (!Directory.Exists(saves)) return (0, 0, errors);
         foreach (var worldDir in new DirectoryInfo(saves).GetDirectories().OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase))
         {
-            if (!string.IsNullOrWhiteSpace(onlyWorld) && !worldDir.Name.Equals(onlyWorld.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrWhiteSpace(onlyWorld) && !worldDir.Name.Equals(onlyWorld, StringComparison.OrdinalIgnoreCase)) continue;
             var wbDir = WorldBackupsDir(gameKey, profile, worldDir.Name);
             try
             {
@@ -206,6 +236,7 @@ public static class WorldBackups
     private static FileInfo RequireBackup(string gameKey, string profile, string world, string name)
     {
         if (string.IsNullOrWhiteSpace(world) || string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("Sauvegarde introuvable.");
+        EnsureWorldName(world);
         var clean = Path.GetFileName(name);
         if (!clean.Equals(name, StringComparison.OrdinalIgnoreCase) || !clean.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Nom de sauvegarde invalide.");
@@ -219,10 +250,16 @@ public static class WorldBackups
     /// <summary>Restaure une sauvegarde : le monde courant est d'abord sauvegardé, puis le zip est extrait dans saves\&lt;monde&gt;.</summary>
     public static string Restore(string gameKey, string profile, string profileDir, string world, string backupName, int keep, Action<string>? step = null)
     {
+        EnsureWorldName(world);
+        var saves = Path.GetFullPath(Path.Combine(profileDir, "saves"));
+        var worldDir = Path.Combine(saves, world);
+        if (!ModManager.Inside(saves, worldDir))
+        {
+            AppPaths.Log($"Monde refuse : dossier hors saves '{world}'");
+            throw new InvalidOperationException("Nom de monde invalide (hors du dossier saves).");
+        }
         var backup = RequireBackup(gameKey, profile, world, backupName);
-        var saves = Path.Combine(profileDir, "saves");
         Directory.CreateDirectory(saves);
-        var worldDir = Path.Combine(saves, Path.GetFileName(world));
         var wbDir = WorldBackupsDir(gameKey, profile, world);
         if (Directory.Exists(worldDir))
         {

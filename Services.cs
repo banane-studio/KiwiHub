@@ -2139,6 +2139,56 @@ public static class SelfTest
                     var wbd = await Call("worldBackupDelete", new { world = "Mon Monde", name = newestName });
                     Check(sb, ref errors, "worldBackupDelete : sauvegarde supprimee", Int(wbd.GetProperty("data").GetProperty("worlds")[0], "backupCount") == 1, newestName);
 
+                    // Refus : noms de monde dangereux (traversee, separateurs, absolu, reserves Windows, point/espace final)
+                    {
+                        var profRefus = Path.Combine(profilesRoot, "ASupprimer");
+                        var savesRefus = Path.Combine(profRefus, "saves");
+                        var sentinelleSaves = Path.Combine(savesRefus, "sentinelle-saves.txt");
+                        var sentinelleProfil = Path.Combine(profRefus, "sentinelle-hors-saves.txt");
+                        File.WriteAllText(sentinelleSaves, "saves-intact", new UTF8Encoding(false));
+                        File.WriteAllText(sentinelleProfil, "profil-intact", new UTF8Encoding(false));
+                        var mondeAbsolu = Path.Combine(testRoot, "monde-absolu");
+                        Directory.CreateDirectory(mondeAbsolu);
+                        var temoinAbsolu = Path.Combine(mondeAbsolu, "temoin.txt");
+                        File.WriteAllText(temoinAbsolu, "absolu-intact", new UTF8Encoding(false));
+                        var wbDirRefus = Path.Combine(AppPaths.Root, "backups", "worlds", mcKey, "ASupprimer", "Mon Monde");
+                        var validBackup = Directory.Exists(wbDirRefus) ? (Directory.GetFiles(wbDirRefus, "*.zip").Select(Path.GetFileName).FirstOrDefault() ?? "") : "";
+                        int zipsAvant = Directory.Exists(wbDirRefus) ? Directory.GetFiles(wbDirRefus, "*.zip").Length : 0;
+                        var badWorlds = new[]
+                        {
+                            ".", "..", "..\\x", "x/y", "C:\\Windows", mondeAbsolu, "CON", "nul.txt", "Monde.", "Monde "
+                        };
+                        var nonRefuses = new List<string>();
+                        foreach (var bw in badWorlds)
+                        {
+                            var eNow = await CallError("worldBackupNow", new { world = bw });
+                            var eRest = await CallError("worldBackupRestore", new { world = bw, name = validBackup });
+                            var eDel = await CallError("worldBackupDelete", new { world = bw, name = validBackup });
+                            if (!eNow.Contains("monde", StringComparison.OrdinalIgnoreCase)) nonRefuses.Add($"now '{bw}'='{eNow}'");
+                            if (!eRest.Contains("monde", StringComparison.OrdinalIgnoreCase)) nonRefuses.Add($"restore '{bw}'='{eRest}'");
+                            if (!eDel.Contains("monde", StringComparison.OrdinalIgnoreCase)) nonRefuses.Add($"delete '{bw}'='{eDel}'");
+                        }
+                        var directErrors = new[] { ".", "..", "..\\x", Path.Combine(testRoot, "monde-absolu"), "CON", "nul.txt", "Monde.", "Monde ", "x/y" }
+                            .Where(w => WorldBackups.ValidateWorldName(w) == null).ToList();
+                        bool refusOk = nonRefuses.Count == 0 && directErrors.Count == 0 && validBackup.Length > 0;
+                        Check(sb, ref errors, "worldBackups : noms de monde dangereux refuses par Now/Restore/Delete et ValidateWorldName", refusOk,
+                            $"backup={validBackup} nonRefuses=[{string.Join(" | ", nonRefuses.Take(6))}] directsAcceptes=[{string.Join(" | ", directErrors)}]");
+
+                        int zipsApres = Directory.Exists(wbDirRefus) ? Directory.GetFiles(wbDirRefus, "*.zip").Length : 0;
+                        var backupsRefusDirs = Path.Combine(AppPaths.Root, "backups", "worlds", mcKey, "ASupprimer");
+                        var dirsBackups = Directory.Exists(backupsRefusDirs) ? Directory.GetDirectories(backupsRefusDirs).Select(Path.GetFileName).OrderBy(x => x).ToList() : new List<string?>();
+                        bool mondeIntact = File.Exists(Path.Combine(savesRefus, "Mon Monde", "level.dat")) && File.Exists(Path.Combine(savesRefus, "Mon Monde", "region", "r.0.0.mca"));
+                        bool rienExtrait = Directory.GetDirectories(savesRefus, ".kiwihub-restore-*").Length == 0
+                            && Directory.GetFiles(mondeAbsolu).Length == 1
+                            && File.ReadAllText(temoinAbsolu) == "absolu-intact";
+                        bool rienSupprime = File.Exists(sentinelleSaves) && File.ReadAllText(sentinelleSaves) == "saves-intact"
+                            && File.Exists(sentinelleProfil) && File.ReadAllText(sentinelleProfil) == "profil-intact"
+                            && mondeIntact && rienExtrait && zipsAvant == zipsApres && dirsBackups.Count == 1 && dirsBackups[0] == "Mon Monde";
+                        bool refusLog = File.Exists(AppPaths.LogFile) && File.ReadAllText(AppPaths.LogFile).Contains("Monde refuse :");
+                        Check(sb, ref errors, "worldBackups : refus sans suppression ni extraction hors saves, journalise", rienSupprime && refusLog,
+                            $"zips={zipsAvant}->{zipsApres} sentinelles={File.Exists(sentinelleSaves) && File.Exists(sentinelleProfil)} monde={mondeIntact} extrait={rienExtrait} dirs=[{string.Join(",", dirsBackups)}] log={refusLog}");
+                    }
+
                     // ---- Outils 0.13 : partage leger de profil (code KH1 + fichier) ----
                     var expLocal = await Call("profileShareExport", new { includeConfigs = false });
                     bool expLocalOk = Bool(expLocal, "ok") && Int(expLocal, "excludedLocal") >= 1 && !Str(expLocal, "json").Contains("\"source\": \"local\"");
