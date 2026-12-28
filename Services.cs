@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -2298,6 +2299,119 @@ public static class SelfTest
                             dlEmptyRefused && dlUnknownRefused && dlHostRefused && LogHas("Telechargement refuse pour never-empty.jar")
                             && LogHas("Telechargement refuse pour never-unknown.jar") && LogHas("evil.example.com"),
                             $"empty={dlEmptyRefused} unknown={dlUnknownRefused} host={dlHostRefused} detail={staleHash}");
+
+                        // ---- Tache 5b : releases GitHub (release-assets / objects) dans l'allowlist Modrinth (simule, sans reseau) ----
+                        var expectedGhHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                        { "cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com" };
+                        var ghHostsOk = ModrinthSource.DownloadHosts.Count == expectedGhHosts.Count && expectedGhHosts.All(ModrinthSource.DownloadHosts.Contains);
+
+                        var relBytes = Encoding.UTF8.GetBytes("github-release-content-v1");
+                        var relSha1 = Convert.ToHexString(SHA1.HashData(relBytes)).ToLowerInvariant();
+                        var ghReleaseUrl = "https://github.com/KiwiHub/test/releases/download/v1/test-mod.jar";
+                        var ghAssetUrl = "https://release-assets.githubusercontent.com/github-production-release-asset/1/test-mod.jar?X-Amz=1";
+                        var ghHits = new List<string>();
+                        Task<HttpResponseMessage> FakeGh(HttpRequestMessage req, CancellationToken _)
+                        {
+                            ghHits.Add(req.RequestUri!.AbsoluteUri);
+                            if (req.RequestUri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+                                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri(ghAssetUrl) } });
+                            if (req.RequestUri.Host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+                                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(relBytes) });
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+                        }
+                        var ghDl = await HttpDownloader.DownloadWithSenderAsync(ghReleaseUrl, "gh-release-ok.jar", 0,
+                            new Dictionary<string, string> { ["sha1"] = relSha1 }, ModrinthSource.DownloadHosts, FakeGh);
+                        var ghDlOk = File.Exists(ghDl) && File.ReadAllBytes(ghDl).SequenceEqual(relBytes)
+                            && ghHits.Count == 2 && ghHits[1].StartsWith("https://release-assets.githubusercontent.com/", StringComparison.Ordinal);
+
+                        var ghBadHash = false;
+                        try
+                        {
+                            await HttpDownloader.DownloadWithSenderAsync(ghReleaseUrl, "gh-release-badhash.jar", 0,
+                                new Dictionary<string, string> { ["sha1"] = badSha1 }, ModrinthSource.DownloadHosts, FakeGh);
+                        }
+                        catch (InvalidOperationException ex) { ghBadHash = ex.Message.Contains("empreinte"); }
+
+                        int ghNoHashCalls = 0;
+                        Task<HttpResponseMessage> CountingGh(HttpRequestMessage req, CancellationToken _)
+                        {
+                            ghNoHashCalls++;
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(relBytes) });
+                        }
+                        var ghNoHash = false;
+                        try
+                        {
+                            await HttpDownloader.DownloadWithSenderAsync("https://release-assets.githubusercontent.com/never-nohash.jar", "gh-release-nohash.jar", 0,
+                                new Dictionary<string, string>(), ModrinthSource.DownloadHosts, CountingGh);
+                        }
+                        catch (InvalidOperationException ex) { ghNoHash = ex.Message.Contains("Empreinte"); }
+                        ghNoHash = ghNoHash && ghNoHashCalls == 0;
+
+                        var objBytes = Encoding.UTF8.GetBytes("github-objects-content-v1");
+                        var objSha512 = Convert.ToHexString(SHA512.HashData(objBytes)).ToLowerInvariant();
+                        var ghObjUrl = "https://github.com/KiwiHub/test/releases/download/v1/obj.jar";
+                        var ghObjAsset = "https://objects.githubusercontent.com/github-production-release-asset/2/obj.jar";
+                        Task<HttpResponseMessage> FakeObjects(HttpRequestMessage req, CancellationToken _)
+                        {
+                            if (req.RequestUri!.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+                                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri(ghObjAsset) } });
+                            if (req.RequestUri.Host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+                                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(objBytes) });
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+                        }
+                        var objDl = await HttpDownloader.DownloadWithSenderAsync(ghObjUrl, "gh-objects-ok.jar", 0,
+                            new Dictionary<string, string> { ["sha512"] = objSha512 }, ModrinthSource.DownloadHosts, FakeObjects);
+                        var objDlOk = File.Exists(objDl) && File.ReadAllBytes(objDl).SequenceEqual(objBytes);
+
+                        int evilHops = 0;
+                        Task<HttpResponseMessage> RedirectEvil(HttpRequestMessage req, CancellationToken _)
+                        {
+                            evilHops++;
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri("https://evil.example.com/release.jar") } });
+                        }
+                        var ghEvilMsg = "";
+                        try
+                        {
+                            await HttpDownloader.DownloadWithSenderAsync(ghReleaseUrl, "gh-redirect-evil.jar", 0,
+                                new Dictionary<string, string> { ["sha1"] = relSha1 }, ModrinthSource.DownloadHosts, RedirectEvil);
+                        }
+                        catch (InvalidOperationException ex) { ghEvilMsg = ex.Message; }
+                        var ghEvilRefused = ghEvilMsg.Contains("hôte non autorisé") && ghEvilMsg.Contains("evil.example.com") && evilHops == 1;
+
+                        int httpHops = 0;
+                        Task<HttpResponseMessage> RedirectHttp(HttpRequestMessage req, CancellationToken _)
+                        {
+                            httpHops++;
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri("http://release-assets.githubusercontent.com/insecure.jar") } });
+                        }
+                        var ghHttpMsg = "";
+                        try
+                        {
+                            await HttpDownloader.DownloadWithSenderAsync(ghReleaseUrl, "gh-redirect-http.jar", 0,
+                                new Dictionary<string, string> { ["sha1"] = relSha1 }, ModrinthSource.DownloadHosts, RedirectHttp);
+                        }
+                        catch (InvalidOperationException ex) { ghHttpMsg = ex.Message; }
+                        var ghHttpRefused = ghHttpMsg.Contains("non HTTPS") && httpHops == 1;
+
+                        int loopHops = 0;
+                        Task<HttpResponseMessage> RedirectLoop(HttpRequestMessage req, CancellationToken _)
+                        {
+                            loopHops++;
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri(ghReleaseUrl + "?hop=" + loopHops) } });
+                        }
+                        var ghLoopMsg = "";
+                        try
+                        {
+                            await HttpDownloader.DownloadWithSenderAsync(ghReleaseUrl, "gh-redirect-loop.jar", 0,
+                                new Dictionary<string, string> { ["sha1"] = relSha1 }, ModrinthSource.DownloadHosts, RedirectLoop);
+                        }
+                        catch (InvalidOperationException ex) { ghLoopMsg = ex.Message; }
+                        var ghLoopRefused = ghLoopMsg.Contains("Trop de redirections") && loopHops == 6;
+
+                        Check(sb, ref errors, "allowlist Modrinth + releases GitHub : release-assets et objects acceptes en HTTPS avec hash sha1/sha512, redirection vers hote non liste ou http refusee, max 5 sauts",
+                            ghHostsOk && ghDlOk && ghBadHash && ghNoHash && objDlOk && ghEvilRefused && ghHttpRefused && ghLoopRefused
+                            && LogHas("evil.example.com") && LogHas("non HTTPS") && LogHas("trop de redirections (max 5)"),
+                            $"hosts={ghHostsOk} release={ghDlOk} badHash={ghBadHash} noHash={ghNoHash} objects={objDlOk} evil={ghEvilRefused} http={ghHttpRefused} loop={ghLoopRefused} hops={evilHops}/{httpHops}/{loopHops}");
 
                         void MakePackZip(string file, string indexJson)
                         {

@@ -1,0 +1,1 @@
+- Thunderstore ne fournit que du MD5, téléchargement sans vérification de hash (HTTPS + hôte + plafond seulement) ; à revoir.

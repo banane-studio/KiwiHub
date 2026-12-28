@@ -11,7 +11,8 @@ public sealed class ModrinthSource : IModSource
     public override string ToString() => DisplayName;
     public static readonly IReadOnlySet<string> DownloadHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com"
+        "cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com",
+        "release-assets.githubusercontent.com", "objects.githubusercontent.com"
     };
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(15);
     private const int PageSize = 100;

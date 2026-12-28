@@ -217,8 +217,10 @@ public static class HttpDownloader
         code is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
             or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
 
-    private static async Task<HttpResponseMessage> SendNoRedirectAsync(Uri uri, IReadOnlySet<string>? allowedHosts, CancellationToken ct)
+    internal static async Task<HttpResponseMessage> SendNoRedirectAsync(Uri uri, IReadOnlySet<string>? allowedHosts, CancellationToken ct,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null)
     {
+        sender ??= (req, token) => HttpNoRedirect.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token);
         var current = uri;
         for (var redirects = 0; ; redirects++)
         {
@@ -228,14 +230,15 @@ public static class HttpDownloader
                 throw new InvalidOperationException("URL de telechargement refusee : " + why + ".");
             }
             using var req = new HttpRequestMessage(HttpMethod.Get, current);
-            var resp = await HttpNoRedirect.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            var resp = await sender(req, ct);
             if (!IsRedirect(resp.StatusCode)) return resp;
             var loc = resp.Headers.Location;
             if (loc == null) return resp;
             if (redirects >= MaxRedirects)
             {
                 resp.Dispose();
-                throw new InvalidOperationException("Trop de redirections pour le telechargement.");
+                AppPaths.Log($"Telechargement refuse ({current.Host}) : trop de redirections (max {MaxRedirects}).");
+                throw new InvalidOperationException($"Trop de redirections pour le telechargement (max {MaxRedirects}).");
             }
             var next = loc.IsAbsoluteUri ? loc : new Uri(current, loc);
             resp.Dispose();
@@ -255,9 +258,15 @@ public static class HttpDownloader
     internal static bool HashesMatch(string path, IReadOnlyDictionary<string, string>? hashes, string context = "telechargement")
         => HashVerifier.HashesMatch(path, hashes, context);
 
+    internal static Task<string> DownloadWithSenderAsync(string url, string fileName, long expectedSize,
+        IReadOnlyDictionary<string, string>? hashes, IReadOnlySet<string>? allowedHosts,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> sender, CancellationToken ct = default)
+        => DownloadCoreAsync(url, fileName, expectedSize, hashes, null, ct, allowMissingHash: false, allowedHosts, 0, sender);
+
     private static async Task<string> DownloadCoreAsync(string url, string fileName, long expectedSize,
         IReadOnlyDictionary<string, string>? hashes, IProgress<double>? progress, CancellationToken ct,
-        bool allowMissingHash, IReadOnlySet<string>? allowedHosts, long maxBytes)
+        bool allowMissingHash, IReadOnlySet<string>? allowedHosts, long maxBytes,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             throw new InvalidOperationException("URL de telechargement refusee (URL invalide).");
@@ -300,7 +309,7 @@ public static class HttpDownloader
         var tmp = path + ".part";
         try
         {
-            using var resp = await SendNoRedirectAsync(uri, allowedHosts, ct);
+            using var resp = await SendNoRedirectAsync(uri, allowedHosts, ct, sender);
             if (!resp.IsSuccessStatusCode)
                 throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour le telechargement de {safe}.");
             var total = resp.Content.Headers.ContentLength ?? (expectedSize > 0 ? expectedSize : -1);
