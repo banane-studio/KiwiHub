@@ -103,20 +103,100 @@ public sealed partial class AppBridge
         };
     }
 
-    private static bool HashesMatchFile(string path, Dictionary<string, string> hashes)
+    internal const int MaxPackJsonBytes = 4 * 1024 * 1024;
+    internal const int MaxMrpackManifestFiles = 1000;
+    internal const int MaxCurseForgeManifestFiles = 500;
+    internal const long MaxPackFileBytes = ModManager.MaxZipEntryBytes;
+    internal const long MaxPackImportTotalBytes = ModManager.MaxZipTotalBytes;
+
+    internal static bool HashesMatchFile(string path, IReadOnlyDictionary<string, string>? hashes, string context = "import")
+        => HashVerifier.HashesMatch(path, hashes, context);
+
+    internal static async Task<JsonDocument> ReadPackJsonLimitedAsync(ZipArchiveEntry entry, int maxBytes, string label, CancellationToken ct)
     {
-        try
+        if (entry.Length > maxBytes)
         {
-            if (hashes == null || hashes.Count == 0) return true;
-            foreach (var (algo, expected) in hashes)
-            {
-                if (string.IsNullOrWhiteSpace(expected)) continue;
-                if (algo != "sha1" && algo != "sha512") continue;
-                if (!HashOf(path, algo).Equals(expected.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
-            }
-            return true;
+            var msg = $"{label} trop volumineux ({entry.Length} octets, limite {maxBytes}).";
+            AppPaths.Log("Import refuse : " + msg);
+            throw new InvalidOperationException(msg);
         }
-        catch { return false; }
+        using var ms = new MemoryStream();
+        using (var s = entry.Open())
+        {
+            var buffer = new byte[81920];
+            int n;
+            while ((n = await s.ReadAsync(buffer, ct)) > 0)
+            {
+                if (ms.Length + n > maxBytes)
+                {
+                    var msg = $"{label} trop volumineux (limite {maxBytes} octets).";
+                    AppPaths.Log("Import refuse : " + msg);
+                    throw new InvalidOperationException(msg);
+                }
+                await ms.WriteAsync(buffer.AsMemory(0, n), ct);
+            }
+        }
+        ms.Position = 0;
+        try { return await JsonDocument.ParseAsync(ms, cancellationToken: ct); }
+        catch (JsonException ex)
+        {
+            var msg = $"{label} illisible : {ex.Message}";
+            AppPaths.Log("Import refuse : " + msg);
+            throw new InvalidOperationException(msg);
+        }
+    }
+
+    internal static int ExtractPackOverrides(ZipArchive zip, string dir, IReadOnlyList<string> prefixes,
+        ref long usedBytes, List<string> errors, CancellationToken ct, string logPrefix)
+    {
+        try { ModManager.CheckArchiveLimits(zip, usedBytes); }
+        catch (Exception ex)
+        {
+            errors.Add("overrides ignorés : " + ex.Message);
+            AppPaths.Log(logPrefix + " overrides ignores : " + ex.Message);
+            return 0;
+        }
+        int ovCount = 0;
+        foreach (var prefix in prefixes)
+        {
+            foreach (var e in zip.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                var fn = e.FullName.Replace('\\', '/');
+                if (!fn.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || fn.EndsWith("/") || fn.EndsWith("\\")) continue;
+                var rel = fn[prefix.Length..];
+                if (rel.Length == 0) continue;
+                var target = JavaRuntimes.SafeTarget(dir, rel);
+                if (target == null || IsReservedProfileRel(rel))
+                {
+                    errors.Add("override ignoré (chemin refusé) : " + rel);
+                    AppPaths.Log(logPrefix + " override ignore (chemin refuse) : " + rel);
+                    continue;
+                }
+                try
+                {
+                    var remaining = MaxPackImportTotalBytes - usedBytes;
+                    if (remaining <= 0) throw new InvalidOperationException($"limite totale de {MaxPackImportTotalBytes} octets atteinte");
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    var tmp = target + ".part";
+                    try
+                    {
+                        long written = ModManager.CopyEntryLimited(e, tmp, remaining);
+                        File.Move(tmp, target, true);
+                        usedBytes += written;
+                        ovCount++;
+                    }
+                    finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    errors.Add(Path.GetFileName(rel) + " : " + ex.Message);
+                    AppPaths.Log(logPrefix + " override ignore " + Path.GetFileName(rel) + " : " + ex.Message);
+                }
+            }
+        }
+        return ovCount;
     }
 
     private static string SanitizeProfileName(string? raw)
@@ -248,8 +328,7 @@ public sealed partial class AppBridge
             {
                 var idxEntry = zip.Entries.FirstOrDefault(e => e.FullName.Replace('\\', '/').Equals("modrinth.index.json", StringComparison.OrdinalIgnoreCase))
                     ?? throw new InvalidOperationException("Ce fichier n'est pas un modpack Modrinth (.mrpack) : modrinth.index.json introuvable.");
-                JsonDocument doc;
-                using (var s = idxEntry.Open()) doc = await JsonDocument.ParseAsync(s, cancellationToken: ct);
+                var doc = await ReadPackJsonLimitedAsync(idxEntry, MaxPackJsonBytes, "modrinth.index.json", ct);
                 using (doc)
                 {
                     var root = doc.RootElement;
@@ -270,6 +349,21 @@ public sealed partial class AppBridge
                     var versions = MinecraftLauncher.GetVersions();
                     var match = versions.FirstOrDefault(v => v.McVersion.Equals(mcVersion, StringComparison.OrdinalIgnoreCase) && LoaderMatchesPack(v.Loader, loader) && (loader != "Vanilla" || v.Loader == "Vanilla"));
 
+                    var files = new List<JsonElement>();
+                    if (root.TryGetProperty("files", out var fl) && fl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var fe in fl.EnumerateArray())
+                        {
+                            files.Add(fe);
+                            if (files.Count > MaxMrpackManifestFiles)
+                            {
+                                var limitMsg = $"Le manifeste contient trop de fichiers (plus de {MaxMrpackManifestFiles}).";
+                                AppPaths.Log("Import mrpack refuse : " + limitMsg);
+                                throw new InvalidOperationException(limitMsg);
+                            }
+                        }
+                    }
+
                     var baseName = SanitizeProfileName(packName + (packVersion.Length > 0 && !packName.Contains(packVersion, StringComparison.OrdinalIgnoreCase) ? " " + packVersion : ""));
                     var name = AllocProfileName(g, baseName);
                     var dir = ProfileManager.Dir(g, name);
@@ -277,9 +371,8 @@ public sealed partial class AppBridge
                     Directory.CreateDirectory(Path.Combine(dir, "mods"));
                     Directory.CreateDirectory(Path.Combine(dir, "config"));
 
-                    var files = new List<JsonElement>();
-                    if (root.TryGetProperty("files", out var fl) && fl.ValueKind == JsonValueKind.Array) foreach (var fe in fl.EnumerateArray()) files.Add(fe);
                     int total = files.Count, done = 0, okCount = 0;
+                    long importedBytes = 0;
                     foreach (var fEl in files)
                     {
                         ct.ThrowIfCancellationRequested();
@@ -288,35 +381,47 @@ public sealed partial class AppBridge
                         try
                         {
                             if (fEl.TryGetProperty("env", out var env) && env.ValueKind == JsonValueKind.Object && JStr(env, "client").Equals("unsupported", StringComparison.OrdinalIgnoreCase)) { done++; continue; }
+                            if (string.IsNullOrWhiteSpace(rel) || fileName.Length == 0) throw new InvalidOperationException("chemin refusé");
                             var target = JavaRuntimes.SafeTarget(dir, rel);
                             if (target == null || IsReservedProfileRel(rel)) throw new InvalidOperationException("chemin refusé");
                             var url = "";
                             if (fEl.TryGetProperty("downloads", out var dls) && dls.ValueKind == JsonValueKind.Array)
                                 foreach (var u in dls.EnumerateArray()) if (u.ValueKind == JsonValueKind.String) { url = u.GetString() ?? ""; break; }
                             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps) throw new InvalidOperationException("URL de téléchargement absente ou non HTTPS");
+                            if (!HttpDownloader.IsAllowedHttpsUri(uri, ModrinthSource.DownloadHosts, out var hostWhy)) throw new InvalidOperationException("URL refusée : " + hostWhy);
                             long size = fEl.TryGetProperty("fileSize", out var fsEl) && fsEl.ValueKind == JsonValueKind.Number && fsEl.TryGetInt64(out var fsz) ? fsz : 0;
+                            if (size < 0) size = 0;
+                            if (size > MaxPackFileBytes) throw new InvalidOperationException($"fichier trop volumineux ({size} octets, limite {MaxPackFileBytes})");
                             var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                             if (fEl.TryGetProperty("hashes", out var hs) && hs.ValueKind == JsonValueKind.Object)
                                 foreach (var hp in hs.EnumerateObject()) if (hp.Value.ValueKind == JsonValueKind.String) hashes[hp.Name.ToLowerInvariant()] = hp.Value.GetString() ?? "";
-                            if (hashes.Count == 0) throw new InvalidOperationException("aucune empreinte fournie");
-                            if (File.Exists(target) && (size <= 0 || new FileInfo(target).Length == size) && HashesMatchFile(target, hashes)) { okCount++; done++; continue; }
+                            if (!HashVerifier.HasVerifiableHash(hashes)) throw new InvalidOperationException("aucune empreinte SHA1/SHA512 vérifiable fournie");
+                            var remaining = MaxPackImportTotalBytes - importedBytes;
+                            if (remaining <= 0) throw new InvalidOperationException("limite totale de l'import atteinte");
+                            if (size > remaining) throw new InvalidOperationException($"fichier trop volumineux pour le budget restant ({size} > {remaining} octets)");
+                            if (File.Exists(target))
+                            {
+                                var cachedLen = new FileInfo(target).Length;
+                                if (cachedLen > 0 && cachedLen <= MaxPackFileBytes && cachedLen <= remaining
+                                    && (size <= 0 || cachedLen == size)
+                                    && HashesMatchFile(target, hashes, "import " + fileName))
+                                {
+                                    importedBytes += cachedLen;
+                                    okCount++;
+                                    done++;
+                                    continue;
+                                }
+                            }
                             Event("installProgress", new InstallProgressDto { Active = true, Title = "Import du modpack", Mod = packName, Step = $"Téléchargement {done + 1}/{total} : {fileName}", Percent = total > 0 ? done * 100.0 / total : 0 });
                             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                            var tmp = target + ".part";
-                            try
-                            {
-                                using (var resp = await HttpDownloader.Http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct))
-                                {
-                                    if (!resp.IsSuccessStatusCode) throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
-                                    await using var input = await resp.Content.ReadAsStreamAsync(ct);
-                                    await using var output = File.Create(tmp);
-                                    await input.CopyToAsync(output, ct);
-                                }
-                                if (size > 0 && new FileInfo(tmp).Length != size) throw new InvalidOperationException($"taille inattendue ({new FileInfo(tmp).Length} au lieu de {size})");
-                                if (!HashesMatchFile(tmp, hashes)) throw new InvalidOperationException("empreinte SHA-1/SHA-512 invalide");
-                                File.Move(tmp, target, true);
-                            }
-                            finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+                            var maxFileBytes = Math.Min(MaxPackFileBytes, remaining);
+                            if (size > 0) maxFileBytes = Math.Min(maxFileBytes, size);
+                            var downloaded = await HttpDownloader.DownloadAsync(url, fileName, size, hashes, null, ct, ModrinthSource.DownloadHosts, maxFileBytes);
+                            var got = new FileInfo(downloaded).Length;
+                            if (size > 0 && got != size) throw new InvalidOperationException($"taille inattendue ({got} au lieu de {size})");
+                            if (got > MaxPackFileBytes || got > remaining) throw new InvalidOperationException("fichier trop volumineux pour l'import");
+                            File.Copy(downloaded, target, true);
+                            importedBytes += got;
                             okCount++;
                         }
                         catch (OperationCanceledException) { throw; }
@@ -331,21 +436,7 @@ public sealed partial class AppBridge
                     }
 
                     // overrides (surchargent les fichiers du pack)
-                    int ovCount = 0;
-                    foreach (var prefix in new[] { "overrides/", "client-overrides/" })
-                    {
-                        foreach (var e in zip.Entries)
-                        {
-                            ct.ThrowIfCancellationRequested();
-                            var fn = e.FullName.Replace('\\', '/');
-                            if (!fn.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || fn.EndsWith("/") || fn.EndsWith("\\")) continue;
-                            var rel = fn[prefix.Length..];
-                            var target = JavaRuntimes.SafeTarget(dir, rel);
-                            if (target == null || IsReservedProfileRel(rel)) { errors.Add("override ignoré (chemin refusé) : " + rel); continue; }
-                            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                            try { e.ExtractToFile(target, true); ovCount++; } catch (Exception ex) { errors.Add(Path.GetFileName(rel) + " : " + ex.Message); }
-                        }
-                    }
+                    int ovCount = ExtractPackOverrides(zip, dir, new[] { "overrides/", "client-overrides/" }, ref importedBytes, errors, ct, "mrpack");
 
                     var modsCount = await RegisterPackModsAsync(dir, ct);
                     var meta = new ProfileMeta { LaunchVersion = match?.Id ?? "", McVersion = mcVersion, Loader = loader, PackName = packName, PackVersion = packVersion, Source = "mrpack", ImportedAtUtc = DateTime.UtcNow };

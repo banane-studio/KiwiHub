@@ -34,8 +34,7 @@ public sealed partial class AppBridge
             {
                 var manEntry = zip.Entries.FirstOrDefault(e => e.FullName.Replace('\\', '/').Equals("manifest.json", StringComparison.OrdinalIgnoreCase))
                     ?? throw new InvalidOperationException("Ce fichier n'est pas un modpack CurseForge : manifest.json introuvable.");
-                JsonDocument doc;
-                using (var s = manEntry.Open()) doc = await JsonDocument.ParseAsync(s, cancellationToken: ct);
+                var doc = await ReadPackJsonLimitedAsync(manEntry, MaxPackJsonBytes, "manifest.json", ct);
                 using (doc)
                 {
                     var root = doc.RootElement;
@@ -81,12 +80,19 @@ public sealed partial class AppBridge
                     var fileList = new List<(string ProjectId, string FileId)>();
                     if (root.TryGetProperty("files", out var flEl) && flEl.ValueKind == JsonValueKind.Array)
                     {
+                        int manifestFileEntries = 0;
                         foreach (var fe in flEl.EnumerateArray())
                         {
+                            manifestFileEntries++;
+                            if (manifestFileEntries > MaxCurseForgeManifestFiles)
+                            {
+                                var limitMsg = $"Le manifeste CurseForge contient trop de fichiers (plus de {MaxCurseForgeManifestFiles}).";
+                                AppPaths.Log("Import curseforge refuse : " + limitMsg);
+                                throw new InvalidOperationException(limitMsg);
+                            }
                             var pid = JsonIdOf(fe, "projectID"); if (pid.Length == 0) pid = JsonIdOf(fe, "projectId");
                             var fid = JsonIdOf(fe, "fileID"); if (fid.Length == 0) fid = JsonIdOf(fe, "fileId");
                             if (pid.Length == 0 || fid.Length == 0) continue;
-                            if (fileList.Count >= 500) { errors.Add("Plus de 500 fichiers dans le manifeste : le reste est ignoré."); break; }
                             fileList.Add((pid, fid));
                         }
                     }
@@ -102,6 +108,7 @@ public sealed partial class AppBridge
 
                     var cf = ModSources.Get("curseforge") as CurseForgeSource;
                     int total = fileList.Count, done = 0, okCount = 0;
+                    long importedBytes = 0;
                     foreach (var (projectId, fileId) in fileList)
                     {
                         ct.ThrowIfCancellationRequested();
@@ -113,16 +120,32 @@ public sealed partial class AppBridge
                             var fileName = HttpDownloader.SafeFileName(ver.FileName);
                             var rel = Path.Combine("mods", fileName);
                             var target = JavaRuntimes.SafeTarget(dir, rel) ?? throw new InvalidOperationException("nom de fichier refusé");
+                            if (ver.FileSize > MaxPackFileBytes) throw new InvalidOperationException($"fichier trop volumineux ({ver.FileSize} octets, limite {MaxPackFileBytes})");
+                            if (!HashVerifier.HasVerifiableHash(ver.Hashes)) throw new InvalidOperationException("aucune empreinte SHA1/SHA512 vérifiable fournie");
+                            var remaining = MaxPackImportTotalBytes - importedBytes;
+                            if (remaining <= 0) throw new InvalidOperationException("limite totale de l'import atteinte");
+                            if (ver.FileSize > remaining) throw new InvalidOperationException($"fichier trop volumineux pour le budget restant ({ver.FileSize} > {remaining} octets)");
                             Event("installProgress", new InstallProgressDto { Active = true, Title = "Import du modpack", Mod = packName, Step = $"Téléchargement {done}/{total} : {fileName}", Percent = total > 0 ? (done - 1) * 100.0 / total : 0 });
-                            if (File.Exists(target) && (ver.FileSize <= 0 || new FileInfo(target).Length == ver.FileSize) && HashesMatchFile(target, ver.Hashes))
+                            if (File.Exists(target))
                             {
-                                okCount++;
-                                continue;
+                                var cachedLen = new FileInfo(target).Length;
+                                if (cachedLen > 0 && cachedLen <= MaxPackFileBytes && cachedLen <= remaining
+                                    && (ver.FileSize <= 0 || cachedLen == ver.FileSize)
+                                    && HashesMatchFile(target, ver.Hashes, "import curseforge " + fileName))
+                                {
+                                    importedBytes += cachedLen;
+                                    okCount++;
+                                    continue;
+                                }
                             }
                             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                            var cached = await cf.DownloadAsync(ver, fileName, ver.FileSize, null, ct);
-                            if (ver.Hashes != null && ver.Hashes.Count > 0 && !HashesMatchFile(cached, ver.Hashes)) throw new InvalidOperationException("empreinte SHA-1 invalide");
+                            var cached = await cf.DownloadLimitedAsync(ver, fileName, ver.FileSize, Math.Min(MaxPackFileBytes, remaining), null, ct);
+                            var got = new FileInfo(cached).Length;
+                            if (ver.FileSize > 0 && got != ver.FileSize) throw new InvalidOperationException($"taille inattendue ({got} au lieu de {ver.FileSize})");
+                            if (got > MaxPackFileBytes || got > remaining) throw new InvalidOperationException("fichier trop volumineux pour l'import");
+                            if (!HashesMatchFile(cached, ver.Hashes, "import curseforge " + fileName)) throw new InvalidOperationException("empreinte SHA-1/SHA-512 invalide ou absente");
                             File.Copy(cached, target, true);
+                            importedBytes += got;
                             okCount++;
                         }
                         catch (OperationCanceledException) { throw; }
@@ -138,18 +161,7 @@ public sealed partial class AppBridge
                         throw new InvalidOperationException("Aucun fichier du modpack n'a pu être téléchargé : " + string.Join(" | ", errors.Take(3)));
                     }
 
-                    int ovCount = 0;
-                    foreach (var e in zip.Entries)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var fn = e.FullName.Replace('\\', '/');
-                        if (!fn.StartsWith(overridesPrefix, StringComparison.OrdinalIgnoreCase) || fn.EndsWith("/") || fn.EndsWith("\\")) continue;
-                        var rel = fn[overridesPrefix.Length..];
-                        var target = JavaRuntimes.SafeTarget(dir, rel);
-                        if (target == null || IsReservedProfileRel(rel)) { errors.Add("override ignoré (chemin refusé) : " + rel); continue; }
-                        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                        try { e.ExtractToFile(target, true); ovCount++; } catch (Exception ex) { errors.Add(Path.GetFileName(rel) + " : " + ex.Message); }
-                    }
+                    int ovCount = ExtractPackOverrides(zip, dir, new[] { overridesPrefix }, ref importedBytes, errors, ct, "curseforge zip");
 
                     var modsCount = await RegisterPackModsAsync(dir, ct);
                     var meta = new ProfileMeta { LaunchVersion = match?.Id ?? "", McVersion = mcVersion, Loader = loader, PackName = packName, PackVersion = packVersion, Source = "curseforgezip", ImportedAtUtc = DateTime.UtcNow };

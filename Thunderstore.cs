@@ -41,6 +41,10 @@ public sealed class ThunderstoreSource : IModSource
     public string Id => "thunderstore";
     public string DisplayName => "Thunderstore";
     public override string ToString() => DisplayName;
+    public static readonly IReadOnlySet<string> DownloadHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "thunderstore.io", "ccdn.thunderstore.io"
+    };
     public static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan CommunitiesTtl = TimeSpan.FromDays(7);
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
@@ -212,7 +216,7 @@ public sealed class ThunderstoreSource : IModSource
     }
 
     public Task<string> DownloadAsync(CatalogVersion version, string fileName, long expectedSize, IProgress<double>? progress = null, CancellationToken ct = default)
-        => HttpDownloader.DownloadAsync(version.DownloadUrl, fileName, expectedSize, version.Hashes, progress, ct);
+        => HttpDownloader.DownloadPublishedWithoutHashesAsync(version.DownloadUrl, fileName, expectedSize, DownloadHosts, progress, ct);
 
     public string? CompatibilityError(GameConfig game, CatalogMod mod, CatalogVersion? version)
         => Loaders.CompatibilityError(game, mod, version);

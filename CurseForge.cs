@@ -9,6 +9,10 @@ public sealed class CurseForgeSource : IModSource
     public string Id => "curseforge";
     public string DisplayName => "CurseForge";
     public override string ToString() => DisplayName;
+    public static readonly IReadOnlySet<string> DownloadHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "edge.forgecdn.net", "mediafilez.forgecdn.net", "media.forgecdn.net"
+    };
     private const string Base = "https://api.curseforge.com/v1";
     private const int PageSize = 50;
     private const int MaxPages = 5;
@@ -409,7 +413,13 @@ public sealed class CurseForgeSource : IModSource
         return details;
     }
 
-    public async Task<string> DownloadAsync(CatalogVersion version, string fileName, long expectedSize, IProgress<double>? progress = null, CancellationToken ct = default)
+    public Task<string> DownloadAsync(CatalogVersion version, string fileName, long expectedSize, IProgress<double>? progress = null, CancellationToken ct = default)
+        => DownloadCoreAsync(version, fileName, expectedSize, progress, ct, 0);
+
+    internal Task<string> DownloadLimitedAsync(CatalogVersion version, string fileName, long expectedSize, long maxBytes, IProgress<double>? progress = null, CancellationToken ct = default)
+        => DownloadCoreAsync(version, fileName, expectedSize, progress, ct, maxBytes);
+
+    private async Task<string> DownloadCoreAsync(CatalogVersion version, string fileName, long expectedSize, IProgress<double>? progress, CancellationToken ct, long maxBytes)
     {
         try
         {
@@ -423,7 +433,17 @@ public sealed class CurseForgeSource : IModSource
             }
             if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("URL de telechargement CurseForge refusee ou absente.");
-            return await HttpDownloader.DownloadAsync(url, fileName, expectedSize, version.Hashes, progress, ct);
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            {
+                AppPaths.Log("CurseForge telechargement refuse pour " + fileName + " : URL invalide.");
+                throw new InvalidOperationException("URL de telechargement CurseForge refusee (URL invalide).");
+            }
+            if (!HttpDownloader.IsAllowedHttpsUri(uri, DownloadHosts, out var why))
+            {
+                AppPaths.Log("CurseForge telechargement refuse pour " + fileName + " : " + why + ".");
+                throw new InvalidOperationException("URL de telechargement CurseForge refusee (" + why + ").");
+            }
+            return await HttpDownloader.DownloadAsync(url, fileName, expectedSize, version.Hashes, progress, ct, DownloadHosts, maxBytes);
         }
         catch (Exception ex)
         {

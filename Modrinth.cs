@@ -9,6 +9,10 @@ public sealed class ModrinthSource : IModSource
     public string Id => "modrinth";
     public string DisplayName => "Modrinth";
     public override string ToString() => DisplayName;
+    public static readonly IReadOnlySet<string> DownloadHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com"
+    };
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(15);
     private const int PageSize = 100;
     private const int MaxPages = 5; // 500 mods les plus telecharges pour le loader/version choisis
@@ -354,7 +358,7 @@ public sealed class ModrinthSource : IModSource
     }
 
     public Task<string> DownloadAsync(CatalogVersion version, string fileName, long expectedSize, IProgress<double>? progress = null, CancellationToken ct = default)
-        => HttpDownloader.DownloadAsync(version.DownloadUrl, fileName, expectedSize, version.Hashes, progress, ct);
+        => HttpDownloader.DownloadAsync(version.DownloadUrl, fileName, expectedSize, version.Hashes, progress, ct, DownloadHosts);
 
     public string? CompatibilityError(GameConfig game, CatalogMod mod, CatalogVersion? version)
     {

@@ -163,7 +163,13 @@ public sealed partial class AppBridge
             var fileName = loader == "Forge" ? $"forge-{mcVersion}-{loaderVersion}-installer.jar" : $"neoforge-{loaderVersion}-installer.jar";
             Event("installProgress", new InstallProgressDto { Active = true, Title = "Installation du loader", Mod = loader + " " + loaderVersion, Step = "Téléchargement de l'installeur officiel…", Percent = 0 });
             var pct = new ProgressProxy<double>(p => Event("installProgress", new InstallProgressDto { Active = true, Title = "Installation du loader", Mod = loader + " " + loaderVersion, Step = "Téléchargement de l'installeur officiel…", Percent = p * 100 }));
-            var jar = await HttpDownloader.DownloadAsync(url, fileName, 0, null, pct, ct);
+            string sha1;
+            try { sha1 = (await HttpDownloader.GetStringAsync(url + ".sha1", ct)).Trim(); }
+            catch (Exception ex) { throw new InvalidOperationException($"Empreinte SHA1 officielle introuvable pour {fileName} ({ex.Message})."); }
+            var token = sha1.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+            if (token.Length != 40 || !token.All(Uri.IsHexDigit))
+                throw new InvalidOperationException("Empreinte SHA1 officielle invalide pour " + fileName + ".");
+            var jar = await HttpDownloader.DownloadAsync(url, fileName, 0, new Dictionary<string, string> { ["sha1"] = token }, pct, ct);
             var java = PickInstallerJava(InstallerJavaMajor(mcVersion));
             var javaExe = Path.Combine(Path.GetDirectoryName(java.Path)!, "java.exe");
             if (!File.Exists(javaExe)) throw new InvalidOperationException("java.exe introuvable à côté de " + java.Path);
@@ -905,27 +911,16 @@ public sealed partial class AppBridge
             {
                 var compat = source.CompatibilityError(g, mod, ver);
                 if (compat != null) { dto.Errors.Add($"{mod.Name} : {compat}"); continue; }
-                if (!source.Id.Equals("curseforge", StringComparison.OrdinalIgnoreCase) && ver.DownloadUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                var fileName = string.IsNullOrWhiteSpace(ver.FileName) ? $"{mod.Id}-{ver.Version}.bin" : ver.FileName;
+                if (ver.DownloadUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || source.Id.Equals("curseforge", StringComparison.OrdinalIgnoreCase))
                 {
-                    var fileName = string.IsNullOrWhiteSpace(ver.FileName) ? $"{mod.Id}-{ver.Version}.bin" : ver.FileName;
+                    // toutes les sources passent par leur DownloadAsync (allowlists, hash strict, exception Thunderstore)
                     Event("installProgress", new InstallProgressDto { Active = true, Title = "Téléchargement hors-ligne", Mod = mod.Name, Step = $"{idx}/{plan.Count} : {fileName}", Percent = plan.Count > 0 ? idx * 100.0 / plan.Count : 0 });
-                    var pth = await HttpDownloader.DownloadAsync(ver.DownloadUrl, fileName, ver.FileSize, ver.Hashes);
+                    var pth = await source.DownloadAsync(ver, fileName, ver.FileSize);
                     dto.Bytes += new FileInfo(pth).Length;
                     dto.Files++;
                 }
-                else
-                {
-                    // sources sans URL directe (CurseForge) : passage par DownloadAsync de la source (cle API) puis copie dans le cache
-                    var fileName = string.IsNullOrWhiteSpace(ver.FileName) ? $"{mod.Id}-{ver.Version}.bin" : ver.FileName;
-                    if (ver.DownloadUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || source.Id.Equals("curseforge", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Event("installProgress", new InstallProgressDto { Active = true, Title = "Téléchargement hors-ligne", Mod = mod.Name, Step = $"{idx}/{plan.Count} : {fileName}", Percent = plan.Count > 0 ? idx * 100.0 / plan.Count : 0 });
-                        var pth = await source.DownloadAsync(ver, fileName, ver.FileSize);
-                        dto.Bytes += new FileInfo(pth).Length;
-                        dto.Files++;
-                    }
-                    else dto.Errors.Add($"{mod.Name} : pas de téléchargement direct (repli manuel)");
-                }
+                else dto.Errors.Add($"{mod.Name} : pas de téléchargement direct (repli manuel)");
             }
             catch (Exception ex) { dto.Errors.Add($"{mod.Name} : {ex.Message}"); }
         }

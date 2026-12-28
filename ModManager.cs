@@ -37,11 +37,11 @@ public static class ModManager
             || rel.StartsWith("LICENSE", StringComparison.OrdinalIgnoreCase)
             || rel.EndsWith(".md", StringComparison.OrdinalIgnoreCase));
 
-    private static void CheckArchiveLimits(ZipArchive zip)
+    internal static void CheckArchiveLimits(ZipArchive zip, long alreadyUsed = 0)
     {
         if (zip.Entries.Count > MaxZipEntries)
             throw new InvalidOperationException($"Archive trop volumineuse (plus de {MaxZipEntries} entrees).");
-        long declared = 0;
+        long declared = alreadyUsed;
         foreach (var e in zip.Entries)
         {
             if (string.IsNullOrEmpty(e.Name)) continue;
@@ -55,7 +55,7 @@ public static class ModManager
         }
     }
 
-    private static long CopyEntryLimited(ZipArchiveEntry entry, string dest, long remainingTotal)
+    internal static long CopyEntryLimited(ZipArchiveEntry entry, string dest, long remainingTotal)
     {
         long written = 0;
         using var input = entry.Open();

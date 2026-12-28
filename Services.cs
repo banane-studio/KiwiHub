@@ -2260,6 +2260,152 @@ public static class SelfTest
                         errCfType.Contains("manifestType") && errCfNoMan.Contains("manifest.json") && errCfFile.Contains("Aucun fichier du modpack") && !Directory.Exists(Path.Combine(profilesRoot, "Pack CF Bad 1.0")),
                         $"{errCfType} | {errCfNoMan} | {errCfFile}");
 
+                    // ---- Durcissement 0.15 : hashes stricts, plafonds et allowlists (sans reseau reel) ----
+                    {
+                        bool LogHas(string s) => File.Exists(AppPaths.LogFile) && File.ReadAllText(AppPaths.LogFile).Contains(s);
+                        var hashFile = Path.Combine(testRoot, "hash-test.bin");
+                        var hashContent = Encoding.UTF8.GetBytes("kiwihub-hash-test");
+                        File.WriteAllBytes(hashFile, hashContent);
+                        var goodSha1 = Convert.ToHexString(SHA1.HashData(hashContent)).ToLowerInvariant();
+                        var goodSha512 = Convert.ToHexString(SHA512.HashData(hashContent)).ToLowerInvariant();
+                        var badSha1 = new string('0', 40);
+                        bool emptyNo = !HashVerifier.HashesMatch(hashFile, new Dictionary<string, string>(), "test hash");
+                        bool blankNo = !HashVerifier.HashesMatch(hashFile, new Dictionary<string, string> { ["sha1"] = " ", ["sha512"] = "" }, "test hash");
+                        bool unknownNo = !HashVerifier.HashesMatch(hashFile, new Dictionary<string, string> { ["blake2b"] = goodSha1 }, "test hash");
+                        bool sha1Yes = HashVerifier.HashesMatch(hashFile, new Dictionary<string, string> { ["sha1"] = goodSha1 }, "test hash");
+                        bool sha1CaseYes = HashVerifier.HashesMatch(hashFile, new Dictionary<string, string> { ["SHA1"] = goodSha1.ToUpperInvariant() }, "test hash");
+                        bool sha1No = !HashVerifier.HashesMatch(hashFile, new Dictionary<string, string> { ["sha1"] = badSha1 }, "test hash");
+                        bool sha512OnlyYes = HashVerifier.HashesMatch(hashFile, new Dictionary<string, string> { ["sha512"] = goodSha512 }, "test hash");
+                        bool sha1BadSha512GoodNo = !HashVerifier.HashesMatch(hashFile, new Dictionary<string, string> { ["sha1"] = badSha1, ["sha512"] = goodSha512 }, "test hash");
+                        bool unknownWithSha512Yes = HashVerifier.HashesMatch(hashFile, new Dictionary<string, string> { ["blake2b"] = "zzz", ["sha512"] = goodSha512 }, "test hash");
+                        bool wrappersNo = !AppBridge.HashesMatchFile(hashFile, new Dictionary<string, string> { ["blake2b"] = goodSha1 }, "test hash")
+                            && !HttpDownloader.HashesMatch(hashFile, new Dictionary<string, string>(), "test hash");
+                        bool wrappersYes = AppBridge.HashesMatchFile(hashFile, new Dictionary<string, string> { ["sha1"] = goodSha1 }, "test hash")
+                            && HttpDownloader.HashesMatch(hashFile, new Dictionary<string, string> { ["sha512"] = goodSha512 }, "test hash");
+                        Check(sb, ref errors, "hashes stricts : vide/valeurs vides/algo inconnu refuses, sha1 correct accepte, sha1 faux refuse, sha512 seul accepte, casse ignoree",
+                            emptyNo && blankNo && unknownNo && sha1Yes && sha1CaseYes && sha1No && sha512OnlyYes && sha1BadSha512GoodNo && unknownWithSha512Yes && wrappersNo && wrappersYes && LogHas("aucun hash verifiable sha1/sha512"),
+                            $"empty={emptyNo} blank={blankNo} unknown={unknownNo} sha1={sha1Yes} case={sha1CaseYes} bad={sha1No} sha512={sha512OnlyYes} mixBad={sha1BadSha512GoodNo} unknown+512={unknownWithSha512Yes} wrappersNo={wrappersNo} wrappersYes={wrappersYes}");
+
+                        string staleHash = "";
+                        bool dlEmptyRefused = false, dlUnknownRefused = false, dlHostRefused = false;
+                        try { await HttpDownloader.DownloadAsync("https://cdn.modrinth.com/test/never.jar", "never-empty.jar", 0, new Dictionary<string, string>(), null, default, ModrinthSource.DownloadHosts); }
+                        catch (InvalidOperationException ex) { staleHash = ex.Message; dlEmptyRefused = ex.Message.Contains("Empreinte"); }
+                        try { await HttpDownloader.DownloadAsync("https://cdn.modrinth.com/test/never.jar", "never-unknown.jar", 0, new Dictionary<string, string> { ["blake2b"] = "abc" }, null, default, ModrinthSource.DownloadHosts); }
+                        catch (InvalidOperationException ex) { dlUnknownRefused = ex.Message.Contains("Empreinte"); }
+                        try { await HttpDownloader.DownloadAsync("https://evil.example.com/x.jar", "never-host.jar", 0, new Dictionary<string, string> { ["sha1"] = goodSha1 }, null, default, ModrinthSource.DownloadHosts); }
+                        catch (InvalidOperationException ex) { dlHostRefused = ex.Message.Contains("hôte non autorisé"); }
+                        Check(sb, ref errors, "telechargeur partage : hash vide/inconnu et hote non autorise refuses avant tout reseau + journal",
+                            dlEmptyRefused && dlUnknownRefused && dlHostRefused && LogHas("Telechargement refuse pour never-empty.jar")
+                            && LogHas("Telechargement refuse pour never-unknown.jar") && LogHas("evil.example.com"),
+                            $"empty={dlEmptyRefused} unknown={dlUnknownRefused} host={dlHostRefused} detail={staleHash}");
+
+                        void MakePackZip(string file, string indexJson)
+                        {
+                            using var z = System.IO.Compression.ZipFile.Open(file, System.IO.Compression.ZipArchiveMode.Create);
+                            var e = z.CreateEntry("modrinth.index.json");
+                            using var w = new StreamWriter(e.Open(), new UTF8Encoding(false));
+                            w.Write(indexJson);
+                        }
+                        string PackEntry(string rel, string hashesJson, long fileSize, string url) =>
+                            "{\"path\":\"" + rel + "\",\"hashes\":" + hashesJson + ",\"env\":{\"client\":\"required\",\"server\":\"required\"},\"downloads\":[\"" + url + "\"],\"fileSize\":" + fileSize + "}";
+                        string PackIndex(string name, string versionId, string filesJson) =>
+                            "{\"formatVersion\":1,\"game\":\"minecraft\",\"versionId\":\"" + versionId + "\",\"name\":\"" + name + "\",\"files\":" + filesJson + ",\"dependencies\":{\"minecraft\":\"1.19.2\",\"forge\":\"43.2.8\"}}";
+
+                        var emptyHashZip = Path.Combine(testRoot, "pack-hash-empty.mrpack");
+                        MakePackZip(emptyHashZip, PackIndex("Pack Hash Empty", "t1", "[" + PackEntry("mods/hash-empty.dat", "{}", 5, "https://cdn.modrinth.com/test/hash-empty.dat") + "]"));
+                        var errHashEmpty = await CallError("importMrpack", new { path = emptyHashZip });
+                        Check(sb, ref errors, "import .mrpack : hashes vides refuses, fichier ignore + journal, sans profil",
+                            errHashEmpty.Contains("Aucun fichier du modpack") && errHashEmpty.Contains("empreinte") && LogHas("hash-empty.dat") && LogHas("aucune empreinte") && !Directory.Exists(Path.Combine(profilesRoot, "Pack Hash Empty t1")), errHashEmpty);
+
+                        var blankHashZip = Path.Combine(testRoot, "pack-hash-blank.mrpack");
+                        MakePackZip(blankHashZip, PackIndex("Pack Hash Blank", "t1", "[" + PackEntry("mods/hash-blank.dat", "{\"sha1\":\" \",\"sha512\":\"\"}", 5, "https://cdn.modrinth.com/test/hash-blank.dat") + "]"));
+                        var errHashBlank = await CallError("importMrpack", new { path = blankHashZip });
+                        Check(sb, ref errors, "import .mrpack : valeurs de hash vides refusees + journal",
+                            errHashBlank.Contains("Aucun fichier du modpack") && errHashBlank.Contains("empreinte") && LogHas("hash-blank.dat"), errHashBlank);
+
+                        var unknownHashZip = Path.Combine(testRoot, "pack-hash-unknown.mrpack");
+                        MakePackZip(unknownHashZip, PackIndex("Pack Hash Unknown", "t1", "[" + PackEntry("mods/hash-unknown.dat", "{\"blake2b\":\"" + goodSha1 + "\"}", 5, "https://cdn.modrinth.com/test/hash-unknown.dat") + "]"));
+                        var errHashUnknown = await CallError("importMrpack", new { path = unknownHashZip });
+                        Check(sb, ref errors, "import .mrpack : algorithme inconnu seul refuse + journal",
+                            errHashUnknown.Contains("Aucun fichier du modpack") && errHashUnknown.Contains("empreinte") && LogHas("hash-unknown.dat"), errHashUnknown);
+
+                        var cacheDir = HttpDownloader.DownloadsDir;
+                        Directory.CreateDirectory(cacheDir);
+                        var contentSha1 = Encoding.UTF8.GetBytes("sha1-seul-contenu");
+                        var sha1Only = Convert.ToHexString(SHA1.HashData(contentSha1)).ToLowerInvariant();
+                        File.WriteAllBytes(Path.Combine(cacheDir, "cache-sha1-ok.dat"), contentSha1);
+                        var sha1Zip = Path.Combine(testRoot, "pack-sha1-ok.mrpack");
+                        MakePackZip(sha1Zip, PackIndex("Pack Hash Sha1", "t1", "[" + PackEntry("mods/cache-sha1-ok.dat", "{\"sha1\":\"" + sha1Only + "\"}", contentSha1.Length, "https://cdn.modrinth.com/test/cache-sha1-ok.dat") + "]"));
+                        var impSha1 = await Call("importMrpack", new { path = sha1Zip });
+                        var sha1Profile = Str(impSha1, "profile");
+                        Check(sb, ref errors, "import .mrpack : sha1 seul correct accepte via cache (sans reseau) et override/import ok",
+                            Bool(impSha1, "ok") && sha1Profile.Length > 0 && File.Exists(Path.Combine(profilesRoot, sha1Profile, "mods", "cache-sha1-ok.dat")),
+                            Str(impSha1, "message") + " profil=" + sha1Profile);
+
+                        var contentSha512 = Encoding.UTF8.GetBytes("sha512-seul-contenu");
+                        var sha512Only = Convert.ToHexString(SHA512.HashData(contentSha512)).ToLowerInvariant();
+                        File.WriteAllBytes(Path.Combine(cacheDir, "cache-sha512-ok.dat"), contentSha512);
+                        var sha512Zip = Path.Combine(testRoot, "pack-sha512-ok.mrpack");
+                        MakePackZip(sha512Zip, PackIndex("Pack Hash Sha512", "t1", "[" + PackEntry("mods/cache-sha512-ok.dat", "{\"sha512\":\"" + sha512Only + "\"}", contentSha512.Length, "https://cdn.modrinth.com/test/cache-sha512-ok.dat") + "]"));
+                        var impSha512 = await Call("importMrpack", new { path = sha512Zip });
+                        var sha512Profile = Str(impSha512, "profile");
+                        Check(sb, ref errors, "import .mrpack : sha512 seul correct accepte via cache (sans reseau)",
+                            Bool(impSha512, "ok") && sha512Profile.Length > 0 && File.Exists(Path.Combine(profilesRoot, sha512Profile, "mods", "cache-sha512-ok.dat")),
+                            Str(impSha512, "message") + " profil=" + sha512Profile);
+
+                        var many = new StringBuilder();
+                        many.Append('[');
+                        for (int i = 0; i < AppBridge.MaxMrpackManifestFiles + 1; i++)
+                        {
+                            if (i > 0) many.Append(',');
+                            many.Append(PackEntry("mods/many-" + i + ".dat", "{\"sha1\":\"" + goodSha1 + "\"}", 5, "https://cdn.modrinth.com/test/many.dat"));
+                        }
+                        many.Append(']');
+                        var manyZip = Path.Combine(testRoot, "pack-too-many.mrpack");
+                        MakePackZip(manyZip, PackIndex("Pack Too Many", "t1", many.ToString()));
+                        var errMany = await CallError("importMrpack", new { path = manyZip });
+                        Check(sb, ref errors, "import .mrpack : manifeste avec trop de fichiers refuse + journal, sans profil",
+                            errMany.Contains("trop de fichiers") && LogHas("Import mrpack refuse") && LogHas("plus de " + AppBridge.MaxMrpackManifestFiles) && !Directory.Exists(Path.Combine(profilesRoot, "Pack Too Many t1")), errMany);
+
+                        var hugeZip = Path.Combine(testRoot, "pack-json-huge.mrpack");
+                        MakePackZip(hugeZip, PackIndex("Pack Json Huge", "t1", "[]") + new string(' ', AppBridge.MaxPackJsonBytes + 128));
+                        var errHuge = await CallError("importMrpack", new { path = hugeZip });
+                        Check(sb, ref errors, "import .mrpack : modrinth.index.json trop grand refuse + journal, sans profil",
+                            errHuge.Contains("trop volumineux") && LogHas("modrinth.index.json trop volumineux") && !Directory.Exists(Path.Combine(profilesRoot, "Pack Json Huge t1")), errHuge);
+
+                        var httpUrlZip = Path.Combine(testRoot, "pack-http-url.mrpack");
+                        MakePackZip(httpUrlZip, PackIndex("Pack Http Url", "t1", "[" + PackEntry("mods/http-url.dat", "{\"sha1\":\"" + goodSha1 + "\"}", 5, "http://cdn.modrinth.com/test/http-url.dat") + "]"));
+                        var errHttp = await CallError("importMrpack", new { path = httpUrlZip });
+                        Check(sb, ref errors, "import .mrpack : URL http:// refusee + journal, sans profil",
+                            errHttp.Contains("non HTTPS") && LogHas("http-url.dat") && LogHas("non HTTPS") && !Directory.Exists(Path.Combine(profilesRoot, "Pack Http Url t1")), errHttp);
+
+                        var evilHostZip = Path.Combine(testRoot, "pack-evil-host.mrpack");
+                        MakePackZip(evilHostZip, PackIndex("Pack Evil Host", "t1", "[" + PackEntry("mods/evil-host.dat", "{\"sha1\":\"" + goodSha1 + "\"}", 5, "https://evil.example.com/test/evil-host.dat") + "]"));
+                        var errHost = await CallError("importMrpack", new { path = evilHostZip });
+                        Check(sb, ref errors, "import .mrpack : hote non autorise refuse + journal, sans profil",
+                            errHost.Contains("hôte non autorisé") && errHost.Contains("evil.example.com") && LogHas("evil-host.dat") && LogHas("hôte non autorisé") && !Directory.Exists(Path.Combine(profilesRoot, "Pack Evil Host t1")), errHost);
+
+                        var cfManyManifest = "{\"manifestType\":\"minecraftModpack\",\"manifestVersion\":1,\"name\":\"Pack CF Many\",\"version\":\"1.0\",\"minecraft\":{\"version\":\"1.19.2\",\"modLoaders\":[{\"id\":\"forge-43.2.8\",\"primary\":true}]},\"files\":[";
+                        var cfManyFiles = new StringBuilder(cfManyManifest);
+                        for (int i = 1; i <= AppBridge.MaxCurseForgeManifestFiles + 1; i++)
+                        {
+                            if (i > 1) cfManyFiles.Append(',');
+                            cfManyFiles.Append("{\"projectID\":").Append(i).Append(",\"fileID\":").Append(i).Append(",\"required\":true}");
+                        }
+                        cfManyFiles.Append("],\"overrides\":\"overrides\"}");
+                        var cfManyZip = Path.Combine(testRoot, "cf-too-many.zip");
+                        MakeCfZip(cfManyZip, cfManyFiles.ToString(), false);
+                        var errCfMany = await CallError("importCurseForgeZip", new { path = cfManyZip });
+                        Check(sb, ref errors, "importCurseForgeZip : manifeste avec trop de fichiers refuse + journal, sans profil",
+                            errCfMany.Contains("trop de fichiers") && LogHas("Import curseforge refuse") && LogHas("plus de " + AppBridge.MaxCurseForgeManifestFiles) && !Directory.Exists(Path.Combine(profilesRoot, "Pack CF Many 1.0")), errCfMany);
+
+                        var cfHugeZip = Path.Combine(testRoot, "cf-json-huge.zip");
+                        MakeCfZip(cfHugeZip, "{\"manifestType\":\"minecraftModpack\",\"name\":\"Pack CF Huge\",\"version\":\"1.0\",\"files\":[]}" + new string(' ', AppBridge.MaxPackJsonBytes + 128), false);
+                        var errCfHuge = await CallError("importCurseForgeZip", new { path = cfHugeZip });
+                        Check(sb, ref errors, "importCurseForgeZip : manifest.json trop grand refuse + journal, sans profil",
+                            errCfHuge.Contains("trop volumineux") && LogHas("manifest.json trop volumineux") && !Directory.Exists(Path.Combine(profilesRoot, "Pack CF Huge 1.0")), errCfHuge);
+                    }
+
                     var stMcRm = await Call("removeGame", new { key = mcKey });
                     Check(sb, ref errors, "retrait du jeu Minecraft", Len(stMcRm, "games") == 1 && Str(stMcRm, "activeGameKey") == "bridge-test", Str(stMcRm, "activeGameKey"));
                 }

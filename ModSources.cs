@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -87,14 +88,72 @@ public static class ModSources
     }
 }
 
+/// <summary>Verification des empreintes : seuls SHA-1 et SHA-512 sont acceptes.</summary>
+public static class HashVerifier
+{
+    public static bool IsSupportedAlgorithm(string? algo)
+    {
+        if (string.IsNullOrWhiteSpace(algo)) return false;
+        var a = algo.Trim();
+        return a.Equals("sha1", StringComparison.OrdinalIgnoreCase) || a.Equals("sha512", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool HasVerifiableHash(IReadOnlyDictionary<string, string>? hashes)
+    {
+        if (hashes == null || hashes.Count == 0) return false;
+        foreach (var (algo, expected) in hashes)
+            if (IsSupportedAlgorithm(algo) && !string.IsNullOrWhiteSpace(expected)) return true;
+        return false;
+    }
+
+    public static bool HashesMatch(string path, IReadOnlyDictionary<string, string>? hashes, string context = "verification")
+    {
+        var fileName = Path.GetFileName(path);
+        try
+        {
+            if (!HasVerifiableHash(hashes))
+            {
+                AppPaths.Log($"Empreinte refusee ({context}) pour {fileName} : aucun hash verifiable sha1/sha512.");
+                return false;
+            }
+            using var fs = File.OpenRead(path);
+            foreach (var (algo, expected) in hashes!)
+            {
+                if (!IsSupportedAlgorithm(algo) || string.IsNullOrWhiteSpace(expected)) continue;
+                fs.Position = 0;
+                var algoName = algo.Trim().ToLowerInvariant();
+                string actual = algoName == "sha1"
+                    ? Convert.ToHexString(SHA1.HashData(fs)).ToLowerInvariant()
+                    : Convert.ToHexString(SHA512.HashData(fs)).ToLowerInvariant();
+                if (!actual.Equals(expected.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    AppPaths.Log($"Empreinte {algoName.ToUpperInvariant()} invalide ({context}) pour {fileName}.");
+                    return false;
+                }
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppPaths.Log($"Empreinte illisible ({context}) pour {fileName} : {ex.Message}");
+            return false;
+        }
+    }
+}
+
 /// <summary>Telechargements HTTPS avec progression, taille max et verification de hash.</summary>
 public static class HttpDownloader
 {
-    public static readonly HttpClient Http = CreateClient();
+    public const long HardMaxDownloadBytes = 2L * 1024 * 1024 * 1024;
+    private const int MaxRedirects = 5;
 
-    private static HttpClient CreateClient()
+    public static readonly HttpClient Http = CreateClient(true);
+    internal static readonly HttpClient HttpNoRedirect = CreateClient(false);
+
+    private static HttpClient CreateClient(bool allowAutoRedirect)
     {
-        var c = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+        var handler = new HttpClientHandler { AllowAutoRedirect = allowAutoRedirect };
+        var c = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) };
         c.DefaultRequestHeaders.UserAgent.ParseAdd("KiwiHub/0.15");
         return c;
     }
@@ -133,29 +192,120 @@ public static class HttpDownloader
 
     public static string DownloadsDir => Path.Combine(AppPaths.Root, "cache", "downloads");
 
-    public static async Task<string> DownloadAsync(string url, string fileName, long expectedSize,
-        IReadOnlyDictionary<string, string>? hashes = null, IProgress<double>? progress = null, CancellationToken ct = default)
+    internal static bool IsAllowedHttpsUri(Uri? uri, IReadOnlySet<string>? allowedHosts, out string reason)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
-            throw new InvalidOperationException("URL de telechargement refusee (HTTPS uniquement).");
+        if (uri == null || !uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps)
+        {
+            reason = "URL non HTTPS";
+            return false;
+        }
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            reason = "URL avec identifiants refusee";
+            return false;
+        }
+        if (allowedHosts != null && !allowedHosts.Contains(uri.Host))
+        {
+            reason = "hôte non autorisé (" + uri.Host + ")";
+            return false;
+        }
+        reason = "";
+        return true;
+    }
+
+    private static bool IsRedirect(HttpStatusCode code) =>
+        code is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
+
+    private static async Task<HttpResponseMessage> SendNoRedirectAsync(Uri uri, IReadOnlySet<string>? allowedHosts, CancellationToken ct)
+    {
+        var current = uri;
+        for (var redirects = 0; ; redirects++)
+        {
+            if (!IsAllowedHttpsUri(current, allowedHosts, out var why))
+            {
+                AppPaths.Log($"Telechargement refuse ({current.Host}) : {why}.");
+                throw new InvalidOperationException("URL de telechargement refusee : " + why + ".");
+            }
+            using var req = new HttpRequestMessage(HttpMethod.Get, current);
+            var resp = await HttpNoRedirect.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!IsRedirect(resp.StatusCode)) return resp;
+            var loc = resp.Headers.Location;
+            if (loc == null) return resp;
+            if (redirects >= MaxRedirects)
+            {
+                resp.Dispose();
+                throw new InvalidOperationException("Trop de redirections pour le telechargement.");
+            }
+            var next = loc.IsAbsoluteUri ? loc : new Uri(current, loc);
+            resp.Dispose();
+            current = next;
+        }
+    }
+
+    public static Task<string> DownloadAsync(string url, string fileName, long expectedSize,
+        IReadOnlyDictionary<string, string>? hashes = null, IProgress<double>? progress = null, CancellationToken ct = default,
+        IReadOnlySet<string>? allowedHosts = null, long maxBytes = 0)
+        => DownloadCoreAsync(url, fileName, expectedSize, hashes, progress, ct, allowMissingHash: false, allowedHosts, maxBytes);
+
+    internal static Task<string> DownloadPublishedWithoutHashesAsync(string url, string fileName, long expectedSize,
+        IReadOnlySet<string>? allowedHosts, IProgress<double>? progress = null, CancellationToken ct = default)
+        => DownloadCoreAsync(url, fileName, expectedSize, null, progress, ct, allowMissingHash: true, allowedHosts, 0);
+
+    internal static bool HashesMatch(string path, IReadOnlyDictionary<string, string>? hashes, string context = "telechargement")
+        => HashVerifier.HashesMatch(path, hashes, context);
+
+    private static async Task<string> DownloadCoreAsync(string url, string fileName, long expectedSize,
+        IReadOnlyDictionary<string, string>? hashes, IProgress<double>? progress, CancellationToken ct,
+        bool allowMissingHash, IReadOnlySet<string>? allowedHosts, long maxBytes)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            throw new InvalidOperationException("URL de telechargement refusee (URL invalide).");
+        if (!IsAllowedHttpsUri(uri, allowedHosts, out var why))
+        {
+            AppPaths.Log($"Telechargement refuse ({uri.Host}) : {why}.");
+            throw new InvalidOperationException("URL de telechargement refusee : " + why + ".");
+        }
+
+        var safe = SafeFileName(fileName);
+        var hasVerifiable = HashVerifier.HasVerifiableHash(hashes);
+        if (!allowMissingHash && !hasVerifiable)
+        {
+            AppPaths.Log($"Telechargement refuse pour {safe} : aucun hash verifiable sha1/sha512.");
+            throw new InvalidOperationException($"Empreinte SHA1/SHA512 absente ou non supportee pour {safe}.");
+        }
+        var mustVerify = !allowMissingHash || hasVerifiable;
+        if (allowMissingHash && !hasVerifiable)
+            AppPaths.Log($"Telechargement sans empreinte publique pour {safe} (source sans hash sha1/sha512).");
+
+        var hardMax = maxBytes > 0 ? Math.Min(maxBytes, HardMaxDownloadBytes) : HardMaxDownloadBytes;
+        if (expectedSize > 0 && expectedSize > hardMax)
+            throw new InvalidOperationException($"Fichier trop volumineux ({expectedSize} octets, limite {hardMax}).");
 
         Directory.CreateDirectory(DownloadsDir);
-        var safe = SafeFileName(fileName);
         var path = Path.Combine(DownloadsDir, safe);
 
-        if (File.Exists(path) && new FileInfo(path).Length > 0 && (expectedSize <= 0 || new FileInfo(path).Length == expectedSize) && HashesMatch(path, hashes))
+        if (File.Exists(path))
         {
-            progress?.Report(1.0);
-            return path;
+            var existingLen = new FileInfo(path).Length;
+            if (existingLen > 0 && existingLen <= hardMax
+                && (expectedSize <= 0 || existingLen == expectedSize)
+                && (!mustVerify || HashVerifier.HashesMatch(path, hashes, "cache telechargement")))
+            {
+                progress?.Report(1.0);
+                return path;
+            }
         }
 
         var tmp = path + ".part";
         try
         {
-            using var resp = await Http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await SendNoRedirectAsync(uri, allowedHosts, ct);
             if (!resp.IsSuccessStatusCode)
                 throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour le telechargement de {safe}.");
             var total = resp.Content.Headers.ContentLength ?? (expectedSize > 0 ? expectedSize : -1);
+            if (total > hardMax)
+                throw new InvalidOperationException($"Fichier trop volumineux (limite {hardMax} octets).");
             await using (var input = await resp.Content.ReadAsStreamAsync(ct))
             await using (var output = File.Create(tmp))
             {
@@ -166,8 +316,8 @@ public static class HttpDownloader
                 while ((n = await input.ReadAsync(buffer, ct)) > 0)
                 {
                     readTotal += n;
-                    if (readTotal > 2L * 1024 * 1024 * 1024)
-                        throw new InvalidOperationException("Fichier trop volumineux (limite 2 Go).");
+                    if (readTotal > hardMax)
+                        throw new InvalidOperationException($"Fichier trop volumineux (limite {hardMax} octets).");
                     await output.WriteAsync(buffer.AsMemory(0, n), ct);
                     if (total > 0 && readTotal > total + 1024 * 1024)
                         throw new InvalidOperationException($"Taille depassee pour {safe}.");
@@ -182,8 +332,8 @@ public static class HttpDownloader
             var len = new FileInfo(tmp).Length;
             if (expectedSize > 0 && len != expectedSize)
                 throw new InvalidOperationException($"Taille inattendue ({len} au lieu de {expectedSize}) pour {safe}.");
-            if (!HashesMatch(tmp, hashes))
-                throw new InvalidOperationException($"Empreinte SHA1/MD5 invalide pour {safe}.");
+            if (mustVerify && !HashVerifier.HashesMatch(tmp, hashes, "telechargement"))
+                throw new InvalidOperationException($"empreinte SHA-1/SHA-512 invalide ou absente pour {safe}.");
 
             File.Move(tmp, path, true);
             progress?.Report(1.0);
@@ -193,31 +343,6 @@ public static class HttpDownloader
         {
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
         }
-    }
-
-    private static bool HashesMatch(string path, IReadOnlyDictionary<string, string>? hashes)
-    {
-        if (hashes == null || hashes.Count == 0) return true;
-        using var fs = File.OpenRead(path);
-        foreach (var (algo, expected) in hashes)
-        {
-            if (string.IsNullOrWhiteSpace(expected)) continue;
-            HashAlgorithm? h = algo.ToLowerInvariant() switch
-            {
-                "sha1" => SHA1.Create(),
-                "md5" => MD5.Create(),
-                "sha512" => SHA512.Create(),
-                _ => null
-            };
-            if (h == null) continue;
-            using (h)
-            {
-                var actual = Convert.ToHexString(h.ComputeHash(fs)).ToLowerInvariant();
-                if (!actual.Equals(expected.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
-            }
-            fs.Position = 0;
-        }
-        return true;
     }
 }
 
