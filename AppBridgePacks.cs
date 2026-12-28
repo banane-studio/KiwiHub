@@ -401,8 +401,12 @@ public sealed partial class AppBridge
         {
             if (m.Source.Equals("modrinth", StringComparison.OrdinalIgnoreCase) && m.DownloadUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && m.Files.Count == 1)
             {
-                var rel = m.Files[0].Replace('\\', '/');
-                var abs = Path.Combine(dir, m.Files[0]);
+                var raw = m.Files[0];
+                var safe = ModManager.SafeRelative(raw);
+                if (safe == null) { AppPaths.Log("Export mrpack : chemin refuse " + raw); continue; }
+                var abs = Path.Combine(dir, safe);
+                if (!ModManager.Inside(dir, abs)) { AppPaths.Log("Export mrpack : chemin hors profil " + raw); continue; }
+                var rel = safe.Replace('\\', '/');
                 if (rel.StartsWith("mods/", StringComparison.OrdinalIgnoreCase) && File.Exists(abs))
                 {
                     files.Add(new Dictionary<string, object?>
@@ -416,10 +420,13 @@ public sealed partial class AppBridge
                     continue;
                 }
             }
-            foreach (var rel in m.Files)
+            foreach (var raw in m.Files)
             {
-                var abs = Path.Combine(dir, rel);
-                if (File.Exists(abs)) overrideFiles.Add((abs, rel.Replace('\\', '/')));
+                var safe = ModManager.SafeRelative(raw);
+                if (safe == null) { AppPaths.Log("Export mrpack : chemin refuse " + raw); continue; }
+                var abs = Path.Combine(dir, safe);
+                if (!ModManager.Inside(dir, abs)) { AppPaths.Log("Export mrpack : chemin hors profil " + raw); continue; }
+                if (File.Exists(abs)) overrideFiles.Add((abs, safe.Replace('\\', '/')));
             }
         }
         long extraBytes = 0;
@@ -453,9 +460,13 @@ public sealed partial class AppBridge
             var ie = zip.CreateEntry("modrinth.index.json", CompressionLevel.Optimal);
             using (var w = new StreamWriter(ie.Open(), new UTF8Encoding(false))) w.Write(JsonSerializer.Serialize(idx, new JsonSerializerOptions { WriteIndented = true }));
             var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (abs, rel) in overrideFiles)
+            foreach (var (_, rel) in overrideFiles)
             {
-                var entryName = "overrides/" + rel;
+                var safe = ModManager.SafeRelative(rel);
+                if (safe == null) { AppPaths.Log("Export mrpack : chemin refuse " + rel); continue; }
+                var abs = Path.Combine(dir, safe);
+                if (!ModManager.Inside(dir, abs)) { AppPaths.Log("Export mrpack : chemin hors profil " + rel); continue; }
+                var entryName = "overrides/" + safe.Replace('\\', '/');
                 if (!added.Add(entryName) || !File.Exists(abs)) continue;
                 try { zip.CreateEntryFromFile(abs, entryName, CompressionLevel.Optimal); ovAdded++; } catch (Exception ex) { AppPaths.Log("Export mrpack " + rel + " : " + ex.Message); }
             }

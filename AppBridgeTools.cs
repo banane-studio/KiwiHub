@@ -501,6 +501,16 @@ public sealed partial class AppBridge
 {
     private static string NormRel(string rel) => rel.Replace('/', '\\').TrimStart('\\').ToLowerInvariant();
 
+    private static bool ModFileMissing(string dir, string raw)
+    {
+        var rel = ModManager.SafeRelative(raw);
+        if (rel == null) { AppPaths.Log("Docteur : chemin refuse " + raw); return true; }
+        var active = Path.Combine(dir, rel);
+        var parked = Path.Combine(dir, ModManager.DisabledDir, rel);
+        if (!ModManager.Inside(dir, active) || !ModManager.Inside(dir, parked)) { AppPaths.Log("Docteur : chemin hors profil " + raw); return true; }
+        return !File.Exists(active) && !File.Exists(parked);
+    }
+
     /// <summary>Quand un profil porte des metadonnees (modpack / instance), le jeu suit sa version Minecraft et son loader
     /// (catalogue, Reglages, Diagnostic) ; le lancement utilise aussi ProfileMeta directement.</summary>
     private static void SyncGameFromProfileMeta(GameConfig g, string profileDir)
@@ -688,7 +698,7 @@ public sealed partial class AppBridge
             else if (active.Count == 0) Add("mods", "warn", "Aucun mod actif", "Tous les mods du profil sont désactivés : le jeu se lancera sans mods.");
             else Add("mods", "ok", "Mods actifs", $"{active.Count} mod(s) actif(s) sur {mods.Count}.");
 
-            bool FileMissing(string rel) => !File.Exists(Path.Combine(dir, rel)) && !File.Exists(Path.Combine(dir, ModManager.DisabledDir, rel));
+            bool FileMissing(string rel) => ModFileMissing(dir, rel);
             var missingAll = active.Where(m => m.Files.Count > 0 && m.Files.All(FileMissing)).ToList();
             var partial = active.Where(m => m.Files.Count > 0 && m.Files.Any(FileMissing) && !missingAll.Contains(m)).ToList();
             if (missingAll.Count > 0) Add("files", "error", $"{missingAll.Count} mod(s) sans fichiers", "Fichiers introuvables dans le profil (installation incomplète ou fichiers supprimés) : nettoie ces entrées ou réinstalle les mods.", "clean_missing", missingAll.Select(m => m.Name).ToList());
@@ -780,7 +790,7 @@ public sealed partial class AppBridge
                 if (act == "clean_missing")
                 {
                     var mods = InstalledStore.Load(dir);
-                    bool FileMissing(string rel) => !File.Exists(Path.Combine(dir, rel)) && !File.Exists(Path.Combine(dir, ModManager.DisabledDir, rel));
+                    bool FileMissing(string rel) => ModFileMissing(dir, rel);
                     var bad = mods.Where(m => m.Enabled && m.Files.Count > 0 && m.Files.All(FileMissing)).ToList();
                     foreach (var b in bad) { TrashStore.AddMod(g, pname, dir, b); ModManager.Uninstall(dir, b); mods.Remove(b); }
                     messages.Add(bad.Count == 0 ? "Aucune entrée sans fichiers à nettoyer." : $"{bad.Count} entrée(s) sans fichiers retirée(s) de la liste (fichier .jar absent du disque).");

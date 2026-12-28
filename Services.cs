@@ -1999,6 +1999,60 @@ public static class SelfTest
                     }
                     Check(sb, ref errors, "export .mrpack : index (fichier Modrinth + hash + dependances Forge) + overrides config", expOk, expDetail + " | " + Str(expMr, "message").Replace("\n", " "));
 
+                    // Refus : chemins pieges dans installed.json (traversee, absolu, Modrinth mods/../..)
+                    {
+                        var outsideRel = Path.Combine(testRoot, "x.txt");
+                        var outsideAbs = Path.Combine(testRoot, "abs-secret.txt");
+                        File.WriteAllText(outsideRel, "secret-rel", new UTF8Encoding(false));
+                        File.WriteAllText(outsideAbs, "secret-abs", new UTF8Encoding(false));
+                        var savedPackMods = InstalledStore.Load(packDir);
+                        bool docEvilFlags = false;
+                        bool evilOk = false;
+                        bool logged = false;
+                        string evilDetail = "";
+                        try
+                        {
+                            var evilMods = InstalledStore.Load(packDir);
+                            evilMods.Add(new InstalledMod { Source = "local", Name = "Traversee", FullName = "evil-traversee", ProjectId = "evil-traversee", VersionNumber = "1", Files = new List<string> { "..\\..\\x.txt" } });
+                            evilMods.Add(new InstalledMod { Source = "local", Name = "Absolu", FullName = "evil-absolu", ProjectId = "evil-absolu", VersionNumber = "1", Files = new List<string> { outsideAbs } });
+                            evilMods.Add(new InstalledMod { Source = "modrinth", Name = "Modrinth Traversee", FullName = "evil-modrinth", ProjectId = "evil-modrinth", VersionNumber = "1", DownloadUrl = "https://example.invalid/evil.jar", Files = new List<string> { "mods\\..\\..\\..\\x.txt" } });
+                            InstalledStore.Save(packDir, evilMods);
+
+                            var docEvil = await Call("doctor");
+                            docEvilFlags = docEvil.GetProperty("checks").EnumerateArray().Any(x => Str(x, "id") == "files" && Str(x, "level") == "error" && Str(x, "fix") == "clean_missing");
+
+                            var outEvil = Path.Combine(testRoot, "export-evil.mrpack");
+                            var expEvil = await Call("exportMrpack", new { path = outEvil });
+                            if (File.Exists(outEvil))
+                            {
+                                using var ez = System.IO.Compression.ZipFile.OpenRead(outEvil);
+                                var ie = ez.GetEntry("modrinth.index.json");
+                                string idxTxt = "";
+                                if (ie != null) { using var sr = new StreamReader(ie.Open()); idxTxt = sr.ReadToEnd(); }
+                                bool cleanEntries = ez.Entries.All(e => !e.FullName.Contains("x.txt", StringComparison.OrdinalIgnoreCase) && !e.FullName.Contains("abs-secret", StringComparison.OrdinalIgnoreCase) && !e.FullName.Contains("..", StringComparison.Ordinal));
+                                bool cleanIndex = idxTxt.Length > 0 && !idxTxt.Contains("x.txt", StringComparison.OrdinalIgnoreCase) && !idxTxt.Contains("abs-secret", StringComparison.OrdinalIgnoreCase) && !idxTxt.Contains("evil-", StringComparison.OrdinalIgnoreCase) && idxTxt.Contains("ferritecore-5.0.3-forge.jar");
+                                bool cleanOverride = ez.GetEntry("overrides/config/pack-test.toml") != null;
+                                bool noSecret = true;
+                                foreach (var en in ez.Entries)
+                                {
+                                    if (en.Length <= 0 || en.Length > 100000) continue;
+                                    using var s = en.Open();
+                                    using var r = new StreamReader(s);
+                                    var content = r.ReadToEnd();
+                                    if (content.Contains("secret-rel") || content.Contains("secret-abs")) noSecret = false;
+                                }
+                                evilOk = cleanEntries && cleanIndex && cleanOverride && noSecret;
+                                evilDetail = $"entrees={string.Join(",", ez.Entries.Select(e => e.FullName))} | indexClean={cleanIndex} override={cleanOverride} sansSecret={noSecret} | {Str(expEvil, "message").Replace("\n", " ")}";
+                            }
+                            else evilDetail = "archive absente";
+                            logged = File.Exists(AppPaths.LogFile) && File.ReadAllText(AppPaths.LogFile).Contains("Export mrpack : chemin refuse ");
+                        }
+                        catch (Exception ex) { evilDetail = ex.Message; }
+                        finally { InstalledStore.Save(packDir, savedPackMods); }
+                        Check(sb, ref errors, "export .mrpack ignore chemins pieges (../.., absolu, Modrinth mods/../..) et journalise", evilOk && logged, evilDetail);
+                        Check(sb, ref errors, "doctor : chemins pieges traites comme fichiers manquants", docEvilFlags);
+                    }
+
                     var pre = await Call("predownload", new { sourceId = "modrinth", modIds = new[] { "uXXizFIs" } });
                     Check(sb, ref errors, "predownload : fichier mis en cache hors-ligne", Int(pre, "files") >= 1 && Int(pre, "bytes") > 0, Str(pre, "message"));
 
