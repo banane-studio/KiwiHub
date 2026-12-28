@@ -50,6 +50,15 @@ public static class MinecraftLauncher
 {
     private static readonly JsonDocumentOptions Lenient = new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
 
+    public const long MaxMcDownloadBytes = ModManager.MaxZipEntryBytes;
+    public const long MaxAssetIndexBytes = 16L * 1024 * 1024;
+    /// <summary>Hotes Mojang utilises par les JSON de version et les telechargements du lanceur.</summary>
+    public static readonly IReadOnlySet<string> DownloadHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "piston-meta.mojang.com", "piston-data.mojang.com", "launchermeta.mojang.com", "launcher.mojang.com",
+        "libraries.minecraft.net", "resources.download.minecraft.net"
+    };
+
     /// <summary>Dossier .minecraft (surchargeable pour les tests : DirOverride ou variable KIWIHUB_MC_DIR).</summary>
     public static string? DirOverride { get; set; }
 
@@ -455,7 +464,12 @@ public static class MinecraftLauncher
                 if (string.IsNullOrWhiteSpace(path)) continue;
                 // Natives modernes : le jar natif n'est jamais sur le classpath
                 if (isNative && path!.Contains("-natives-", StringComparison.OrdinalIgnoreCase) && !path.Contains("natives-windows", StringComparison.OrdinalIgnoreCase)) continue;
-                var dest = Path.Combine(librariesDir, path!.Replace('/', Path.DirectorySeparatorChar));
+                var dest = ResolveLibraryPath(librariesDir, path!);
+                if (dest == null)
+                {
+                    notes.Add("Bibliothèque ignorée (chemin refusé) : " + name);
+                    continue;
+                }
                 if (!File.Exists(dest) || (!string.IsNullOrEmpty(sha1) && !Sha1Match(dest, sha1)))
                 {
                     if (string.IsNullOrWhiteSpace(url)) { notes.Add("Bibliothèque introuvable (pas d'URL) : " + name); continue; }
@@ -480,13 +494,18 @@ public static class MinecraftLauncher
         }
 
         // Client jar
-        var clientJar = Path.Combine(mcDir, "versions", target.Id, target.Id + ".jar");
+        var versionsDir = Path.Combine(mcDir, "versions");
+        var clientJar = ResolveVersionJarPath(mcDir, target.Id);
+        if (clientJar == null)
+            throw new InvalidOperationException("Chemin de version refuse : " + target.Id);
         if (!File.Exists(clientJar))
         {
             // eventuel jar de la version parente (heritage)
             var parentId = ReadInheritsFrom(mcDir, target.Id);
-            var parentJar = parentId.Length > 0 ? Path.Combine(mcDir, "versions", parentId, parentId + ".jar") : "";
-            if (parentJar.Length > 0 && File.Exists(parentJar))
+            var parentJar = parentId.Length > 0 ? ResolveVersionJarPath(mcDir, parentId) : null;
+            if (parentJar == null && parentId.Length > 0)
+                AppPaths.Log("MC version parente ignoree (chemin refuse) : " + parentId);
+            if (!string.IsNullOrEmpty(parentId) && parentJar != null && File.Exists(parentJar))
             {
                 // Forge/NeoForge/Fabric modernes : le jar du jeu doit s'appeler <version_name>.jar dans le dossier de la version
                 // (ignoreList -DignoreList=...,${version_name}.jar et module "minecraft") : on copie le jar vanilla parent sous ce nom.
@@ -516,13 +535,22 @@ public static class MinecraftLauncher
         // Index d'assets + objets manquants
         var assetsDir = Path.Combine(mcDir, "assets");
         var assetIndexId = merged.AssetIndex is { } ai && ai.ValueKind == JsonValueKind.Object ? Str(ai, "id") : merged.Assets;
+        string? indexFile = null;
         if (!string.IsNullOrWhiteSpace(assetIndexId))
         {
-            var indexFile = Path.Combine(assetsDir, "indexes", assetIndexId + ".json");
+            indexFile = ResolveAssetIndexPath(assetsDir, assetIndexId);
+            if (indexFile == null)
+            {
+                notes.Add("Index assets ignoré (chemin refusé) : " + assetIndexId);
+                assetIndexId = "";
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(assetIndexId) && indexFile != null)
+        {
             if (!File.Exists(indexFile) && merged.AssetIndex is { } aidx && aidx.ValueKind == JsonValueKind.Object && Str(aidx, "url").Length > 0)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(indexFile)!);
-                Download(Str(aidx, "url"), indexFile, Str(aidx, "sha1"), "index assets " + assetIndexId);
+                Download(Str(aidx, "url"), indexFile, Str(aidx, "sha1"), "index assets " + assetIndexId, MaxAssetIndexBytes);
                 downloaded++;
             }
             if (File.Exists(indexFile))
@@ -535,9 +563,9 @@ public static class MinecraftLauncher
                         foreach (var p in objs.EnumerateObject())
                         {
                             var hash = p.Value.TryGetProperty("hash", out var h) ? h.GetString() ?? "" : "";
-                            if (hash.Length < 4) continue;
+                            var objPath = ResolveAssetObjectPath(assetsDir, hash);
+                            if (objPath == null) continue;
                             var sub = hash[..2];
-                            var objPath = Path.Combine(assetsDir, "objects", sub, hash);
                             if (File.Exists(objPath)) continue;
                             if (downloaded % 10 == 0) step?.Invoke("Assets : " + p.Name + "…");
                             Directory.CreateDirectory(Path.GetDirectoryName(objPath)!);
@@ -691,7 +719,8 @@ public static class MinecraftLauncher
 
     private static MergedVersion LoadMerged(string mcDir, string id)
     {
-        var json = Path.Combine(mcDir, "versions", id, id + ".json");
+        var json = ResolveVersionJsonPath(mcDir, id);
+        if (json == null) throw new InvalidOperationException("Chemin de version refuse : " + id);
         if (!File.Exists(json)) throw new InvalidOperationException("Version JSON introuvable : " + json);
         using var doc = JsonDocument.Parse(File.ReadAllText(json), Lenient);
         var root = doc.RootElement;
@@ -740,10 +769,79 @@ public static class MinecraftLauncher
     {
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(mcDir, "versions", id, id + ".json")), Lenient);
+            var json = ResolveVersionJsonPath(mcDir, id);
+            if (json == null) return "";
+            using var doc = JsonDocument.Parse(File.ReadAllText(json), Lenient);
             return Str(doc.RootElement, "inheritsFrom");
         }
         catch { return ""; }
+    }
+
+    /// <summary>Chemin relatif confine sous root ; null si absolu, lecteur, traversee ou hors dossier.</summary>
+    internal static string? SafeChildPath(string root, string? rel)
+    {
+        if (string.IsNullOrWhiteSpace(rel) || rel.IndexOf('\0') >= 0) return null;
+        try
+        {
+            var fullRoot = Path.GetFullPath(root);
+            var full = Path.GetFullPath(Path.Combine(fullRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
+            return ModManager.Inside(fullRoot, full) ? full : null;
+        }
+        catch { return null; }
+    }
+
+    internal static string? ResolveLibraryPath(string librariesDir, string? path)
+    {
+        var dest = SafeChildPath(librariesDir, path);
+        if (dest == null) AppPaths.Log("MC lib : chemin refuse (" + path + ")");
+        return dest;
+    }
+
+    internal static string? ResolveAssetIndexPath(string assetsDir, string? assetIndexId)
+    {
+        if (string.IsNullOrWhiteSpace(assetIndexId)) return null;
+        var dest = SafeChildPath(Path.Combine(assetsDir, "indexes"), assetIndexId + ".json");
+        if (dest == null) AppPaths.Log("MC assets : chemin d'index refuse (" + assetIndexId + ")");
+        return dest;
+    }
+
+    internal static string? ResolveAssetObjectPath(string assetsDir, string? hash)
+    {
+        if (string.IsNullOrWhiteSpace(hash) || hash.Length != 40 || !hash.All(Uri.IsHexDigit))
+        {
+            AppPaths.Log("MC assets : hash refuse (" + hash + ")");
+            return null;
+        }
+        var dest = SafeChildPath(Path.Combine(assetsDir, "objects"), hash[..2] + "/" + hash);
+        if (dest == null) AppPaths.Log("MC assets : chemin d'objet refuse (" + hash + ")");
+        return dest;
+    }
+
+    internal static string? ResolveVersionJsonPath(string mcDir, string? id)
+    {
+        if (!IsSafeSegment(id))
+        {
+            AppPaths.Log("MC versions : nom refuse (" + id + ")");
+            return null;
+        }
+        return SafeChildPath(Path.Combine(mcDir, "versions"), id + "/" + id + ".json");
+    }
+
+    internal static string? ResolveVersionJarPath(string mcDir, string? id)
+    {
+        if (!IsSafeSegment(id))
+        {
+            AppPaths.Log("MC versions : nom refuse (" + id + ")");
+            return null;
+        }
+        return SafeChildPath(Path.Combine(mcDir, "versions"), id + "/" + id + ".jar");
+    }
+
+    private static bool IsSafeSegment(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s) || s == "." || s == "..") return false;
+        if (s.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return false;
+        return s.IndexOfAny(new[] { '/', '\\', ':' }) < 0;
     }
 
     private static bool EvalRules(JsonElement rules)
@@ -843,6 +941,11 @@ public static class MinecraftLauncher
             if (name.Length == 0) continue;
             if (!(name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".so", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".dylib", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".jnilib", StringComparison.OrdinalIgnoreCase))) continue;
             var dest = Path.Combine(nativesDir, name);
+            if (!ModManager.Inside(nativesDir, dest))
+            {
+                AppPaths.Log("Extraction native refusee (chemin hors dossier) : " + name);
+                continue;
+            }
             try
             {
                 if (File.Exists(dest) && new FileInfo(dest).Length == entry.Length) continue;
@@ -852,25 +955,10 @@ public static class MinecraftLauncher
         }
     }
 
-    private static void Download(string url, string dest, string? sha1, string label)
+    private static void Download(string url, string dest, string? sha1, string label, long maxBytes = MaxMcDownloadBytes)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
-            throw new InvalidOperationException("URL refusée pour " + label);
-        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-        var tmp = dest + ".part";
-        using (var resp = HttpDownloader.Http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
-        {
-            if (!resp.IsSuccessStatusCode) throw new InvalidOperationException($"HTTP {(int)resp.StatusCode} pour {label}");
-            using var input = resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
-            using var output = File.Create(tmp);
-            input.CopyTo(output);
-        }
-        if (!string.IsNullOrWhiteSpace(sha1) && !Sha1Match(tmp, sha1!))
-        {
-            try { File.Delete(tmp); } catch { }
-            throw new InvalidOperationException("Empreinte SHA1 invalide pour " + label);
-        }
-        File.Move(tmp, dest, true);
+        var hashes = string.IsNullOrWhiteSpace(sha1) ? null : new Dictionary<string, string> { ["sha1"] = sha1!.Trim() };
+        HttpDownloader.DownloadToPathAsync(url, dest, maxBytes, hashes, DownloadHosts, null, default, label).GetAwaiter().GetResult();
         AppPaths.Log("MC telecharge : " + label + " (" + new FileInfo(dest).Length + " octets)");
     }
 

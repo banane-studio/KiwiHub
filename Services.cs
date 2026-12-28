@@ -929,6 +929,7 @@ public static class SelfTest
         var errors = 0;
         var profile = Path.Combine(AppPaths.Root, "selftest-mc-profile");
         var imported = Path.Combine(AppPaths.Root, "selftest-mc-imported");
+        var hardenedTmp = Path.Combine(Path.GetTempPath(), "kiwihub-mc-hard-" + Guid.NewGuid().ToString("N"));
         var game = new GameConfig
         {
             Key = "selftest-minecraft",
@@ -960,6 +961,79 @@ public static class SelfTest
 
             var layout = Loaders.For(game);
             Check(sb, ref errors, "layout Minecraft mods/ + config/", layout.IsMinecraft && layout.PluginDir == "mods" && layout.ConfigDir == "config");
+
+            // ---- Tache 6 : telechargements Minecraft et chemins de version durcis (sans reseau reel) ----
+            {
+                bool LogHas(string s) => File.Exists(AppPaths.LogFile) && File.ReadAllText(AppPaths.LogFile).Contains(s);
+                Directory.CreateDirectory(hardenedTmp);
+                var expectedHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                { "piston-meta.mojang.com", "piston-data.mojang.com", "launchermeta.mojang.com", "launcher.mojang.com", "libraries.minecraft.net", "resources.download.minecraft.net" };
+                bool hostsOk = MinecraftLauncher.DownloadHosts.Count == expectedHosts.Count && expectedHosts.All(MinecraftLauncher.DownloadHosts.Contains);
+
+                int mcCalls = 0;
+                Task<HttpResponseMessage> NeverMc(HttpRequestMessage req, CancellationToken _)
+                {
+                    mcCalls++;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Array.Empty<byte>()) });
+                }
+                var dlDir = Path.Combine(hardenedTmp, "downloads");
+                string errHttp = "", errHost = "";
+                try { await HttpDownloader.DownloadToPathAsync("http://libraries.minecraft.net/x.jar", Path.Combine(dlDir, "http.jar"), 1024, null, MinecraftLauncher.DownloadHosts, NeverMc, default, "http.jar"); } catch (Exception ex) { errHttp = ex.Message; }
+                try { await HttpDownloader.DownloadToPathAsync("https://evil.example.com/x.jar", Path.Combine(dlDir, "host.jar"), 1024, null, MinecraftLauncher.DownloadHosts, NeverMc, default, "host.jar"); } catch (Exception ex) { errHost = ex.Message; }
+                Check(sb, ref errors, "telechargements Minecraft : http et hote inconnu refuses sans appel reseau + journal",
+                    hostsOk && errHttp.Contains("non HTTPS") && errHost.Contains("hôte non autorisé") && mcCalls == 0 && !Directory.Exists(dlDir)
+                    && LogHas("Telechargement refuse pour host.jar (evil.example.com)"), $"hosts={hostsOk} http={errHttp} host={errHost} calls={mcCalls}");
+
+                var libBody = Encoding.UTF8.GetBytes("minecraft-library-content");
+                var libSha1 = Convert.ToHexString(SHA1.HashData(libBody)).ToLowerInvariant();
+                Task<HttpResponseMessage> LibOk(HttpRequestMessage req, CancellationToken _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(libBody) });
+                var okFile = Path.Combine(dlDir, "lib-ok.jar");
+                await HttpDownloader.DownloadToPathAsync("https://libraries.minecraft.net/com/example/lib.jar", okFile, 1024, new Dictionary<string, string> { ["sha1"] = libSha1 }, MinecraftLauncher.DownloadHosts, LibOk, default, "lib-ok.jar");
+                bool okDownload = File.Exists(okFile) && File.ReadAllBytes(okFile).SequenceEqual(libBody);
+                var badHashFile = Path.Combine(dlDir, "lib-badhash.jar");
+                string errBadHash = "";
+                try { await HttpDownloader.DownloadToPathAsync("https://libraries.minecraft.net/com/example/bad.jar", badHashFile, 1024, new Dictionary<string, string> { ["sha1"] = new string('0', 40) }, MinecraftLauncher.DownloadHosts, LibOk, default, "lib-badhash.jar"); } catch (Exception ex) { errBadHash = ex.Message; }
+                var bigFile = Path.Combine(dlDir, "lib-big.jar");
+                string errBig = "";
+                try { await HttpDownloader.DownloadToPathAsync("https://libraries.minecraft.net/com/example/big.jar", bigFile, 8, null, MinecraftLauncher.DownloadHosts, LibOk, default, "lib-big.jar"); } catch (Exception ex) { errBig = ex.Message; }
+                Check(sb, ref errors, "telechargements Minecraft : hash faux refuse, fichier trop gros refuse, cas normal accepte + journal",
+                    okDownload && errBadHash.Contains("Empreinte") && errBig.Contains("trop volumineux") && !File.Exists(badHashFile) && !File.Exists(badHashFile + ".part") && !File.Exists(bigFile)
+                    && LogHas("Empreinte SHA1/SHA512 invalide pour lib-badhash.jar") && LogHas("Telechargement refuse pour lib-big.jar : fichier trop volumineux"),
+                    $"ok={okDownload} badHash={errBadHash} big={errBig}");
+
+                var libRoot = Path.Combine(hardenedTmp, "libraries");
+                Directory.CreateDirectory(libRoot);
+                var escapeLib = Path.Combine(hardenedTmp, "escape-lib.txt");
+                var badLib1 = MinecraftLauncher.ResolveLibraryPath(libRoot, "..\\escape-lib.txt");
+                var badLib2 = MinecraftLauncher.ResolveLibraryPath(libRoot, "../../x");
+                var badLibAbs = MinecraftLauncher.ResolveLibraryPath(libRoot, escapeLib);
+                var goodLib = MinecraftLauncher.ResolveLibraryPath(libRoot, "com/example/lib/1.0/lib-1.0.jar");
+                Check(sb, ref errors, "chemins de bibliotheques : traversee ..\\..\\x et chemin absolu refuses, rien ecrit hors librariesDir + journal",
+                    badLib1 == null && badLib2 == null && badLibAbs == null && goodLib != null && ModManager.Inside(libRoot, goodLib!) && !File.Exists(escapeLib)
+                    && LogHas("MC lib : chemin refuse"), $"bad1={badLib1 ?? "null"} bad2={badLib2 ?? "null"} abs={badLibAbs ?? "null"} good={goodLib}");
+
+                var assetsRoot = Path.Combine(hardenedTmp, "assets");
+                var badIdx = MinecraftLauncher.ResolveAssetIndexPath(assetsRoot, "..\\..\\x");
+                var badIdx2 = MinecraftLauncher.ResolveAssetIndexPath(assetsRoot, "../../x");
+                var goodIdx = MinecraftLauncher.ResolveAssetIndexPath(assetsRoot, "1.19");
+                var goodHash = new string('a', 40);
+                var goodObj = MinecraftLauncher.ResolveAssetObjectPath(assetsRoot, goodHash);
+                var badObj = MinecraftLauncher.ResolveAssetObjectPath(assetsRoot, "..\\..\\x");
+                var badObj2 = MinecraftLauncher.ResolveAssetObjectPath(assetsRoot, "../../x");
+                Check(sb, ref errors, "chemins assets : index et hash avec traversee refuses, chemins valides acceptes + journal",
+                    badIdx == null && badIdx2 == null && goodIdx != null && goodIdx!.EndsWith(Path.Combine("indexes", "1.19.json"), StringComparison.OrdinalIgnoreCase)
+                    && goodObj != null && ModManager.Inside(Path.Combine(assetsRoot, "objects"), goodObj!) && badObj == null && badObj2 == null
+                    && LogHas("MC assets : chemin d'index refuse") && LogHas("MC assets : hash refuse"), $"idx={goodIdx} obj={goodObj ?? "null"}");
+
+                var mockMc = Path.Combine(hardenedTmp, "mc");
+                var badVerPath = MinecraftLauncher.ResolveVersionJsonPath(mockMc, "..\\..\\x");
+                var badVerPath2 = MinecraftLauncher.ResolveVersionJsonPath(mockMc, "..\\1.19.2");
+                var badVerJar = MinecraftLauncher.ResolveVersionJarPath(mockMc, "..\\..\\x");
+                var goodVerPath = MinecraftLauncher.ResolveVersionJsonPath(mockMc, "1.19.2");
+                Check(sb, ref errors, "chemins versions : id avec traversee refuse, id valide accepte + journal",
+                    badVerPath == null && badVerPath2 == null && badVerJar == null && goodVerPath != null && ModManager.Inside(Path.Combine(mockMc, "versions"), goodVerPath!)
+                    && LogHas("MC versions : nom refuse"), $"bad={badVerPath ?? "null"} good={goodVerPath}");
+            }
 
             // --- Modrinth ---
             var result = await ModSources.Modrinth.GetCatalogAsync(game, true);
@@ -1060,6 +1134,7 @@ public static class SelfTest
             CurseForgeSource.SetApiKey(settings.CurseForgeApiKey);
             try { if (Directory.Exists(profile)) Directory.Delete(profile, true); } catch { }
             try { if (Directory.Exists(imported)) Directory.Delete(imported, true); } catch { }
+            try { if (Directory.Exists(hardenedTmp)) Directory.Delete(hardenedTmp, true); } catch { }
         }
 
         return Finish(sb, errors, "selftest-mc.txt");
@@ -2287,6 +2362,24 @@ public static class SelfTest
                             emptyNo && blankNo && unknownNo && sha1Yes && sha1CaseYes && sha1No && sha512OnlyYes && sha1BadSha512GoodNo && unknownWithSha512Yes && wrappersNo && wrappersYes && LogHas("aucun hash verifiable sha1/sha512"),
                             $"empty={emptyNo} blank={blankNo} unknown={unknownNo} sha1={sha1Yes} case={sha1CaseYes} bad={sha1No} sha512={sha512OnlyYes} mixBad={sha1BadSha512GoodNo} unknown+512={unknownWithSha512Yes} wrappersNo={wrappersNo} wrappersYes={wrappersYes}");
 
+                        // ---- Tache 6 : plafond des reponses texte/JSON d'API (simule, sans reseau) ----
+                        {
+                            var apiOkBody = "{\"ok\":true}";
+                            Task<HttpResponseMessage> ApiSmall(HttpRequestMessage req, CancellationToken _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(apiOkBody, Encoding.UTF8, "application/json") });
+                            var apiOk = await HttpDownloader.GetStringWithSenderAsync("https://api.modrinth.com/v2/test", ApiSmall);
+                            Task<HttpResponseMessage> ApiBig(HttpRequestMessage req, CancellationToken _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[200]) });
+                            string apiBigMsg = "";
+                            try { await HttpDownloader.GetStringWithSenderAsync("https://api.modrinth.com/v2/test", ApiBig, 64); } catch (InvalidOperationException ex) { apiBigMsg = ex.Message; }
+                            var overDefault = new byte[(int)HttpDownloader.MaxTextResponseBytes + 1];
+                            Task<HttpResponseMessage> ApiHuge(HttpRequestMessage req, CancellationToken _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new MemoryStream(overDefault)) });
+                            string apiHugeMsg = "";
+                            try { await HttpDownloader.GetStringWithSenderAsync("https://api.modrinth.com/v2/test", ApiHuge); } catch (InvalidOperationException ex) { apiHugeMsg = ex.Message; }
+                            Check(sb, ref errors, "lectures JSON/texte d'API : plafond 16 Mo, corps trop gros refuse + journal, cas normal accepte",
+                                HttpDownloader.MaxTextResponseBytes == 16L * 1024 * 1024 && apiOk == apiOkBody && apiBigMsg.Contains("trop volumineuse")
+                                && apiHugeMsg.Contains("trop volumineuse") && LogHas("Reponse trop volumineuse (api.modrinth.com"),
+                                $"max={HttpDownloader.MaxTextResponseBytes} big={apiBigMsg} huge={apiHugeMsg}");
+                        }
+
                         string staleHash = "";
                         bool dlEmptyRefused = false, dlUnknownRefused = false, dlHostRefused = false;
                         try { await HttpDownloader.DownloadAsync("https://cdn.modrinth.com/test/never.jar", "never-empty.jar", 0, new Dictionary<string, string>(), null, default, ModrinthSource.DownloadHosts); }
@@ -2776,6 +2869,56 @@ public static class SelfTest
             Check(sb, ref errors, "SHA-1 : empreinte valide acceptee, empreinte alteree refusee",
                 JavaRuntimes.Sha1Match(abc, "a9993e364706816aba3e25717850c26c9cd0d89d") && !JavaRuntimes.Sha1Match(abc, "0000000000000000000000000000000000000000") && !JavaRuntimes.Sha1Match(abc, ""),
                 "abc -> a9993e36…");
+
+            // 3b) Telechargements Java durcis (sans reseau reel)
+            {
+                bool LogHas(string s) => File.Exists(AppPaths.LogFile) && File.ReadAllText(AppPaths.LogFile).Contains(s);
+                var expectedJavaHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "launchermeta.mojang.com", "piston-meta.mojang.com", "piston-data.mojang.com" };
+                bool javaHostsOk = JavaRuntimes.DownloadHosts.Count == expectedJavaHosts.Count && expectedJavaHosts.All(JavaRuntimes.DownloadHosts.Contains)
+                    && JavaRuntimes.MaxManifestBytes == 4L * 1024 * 1024 && JavaRuntimes.MaxRuntimeFileBytes == ModManager.MaxZipEntryBytes;
+                int javaCalls = 0;
+                Task<HttpResponseMessage> NeverJava(HttpRequestMessage req, CancellationToken _)
+                {
+                    javaCalls++;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Array.Empty<byte>()) });
+                }
+                var jDestBase = Path.Combine(tmp, "dl-java");
+                string jHttp = "", jHost = "", jManHttp = "", jManHost = "";
+                try { await HttpDownloader.DownloadToPathAsync("http://piston-data.mojang.com/v1/x.jar", Path.Combine(jDestBase, "http.jar"), 1024, null, JavaRuntimes.DownloadHosts, NeverJava, default, "http.jar"); } catch (Exception ex) { jHttp = ex.Message; }
+                try { await HttpDownloader.DownloadToPathAsync("https://evil.example.com/x.jar", Path.Combine(jDestBase, "host.jar"), 1024, null, JavaRuntimes.DownloadHosts, NeverJava, default, "host.jar"); } catch (Exception ex) { jHost = ex.Message; }
+                try { await HttpDownloader.GetTextControlledAsync("http://piston-meta.mojang.com/manifest.json", JavaRuntimes.DownloadHosts, 1024, default, NeverJava); } catch (Exception ex) { jManHttp = ex.Message; }
+                try { await HttpDownloader.GetTextControlledAsync("https://evil.example.com/manifest.json", JavaRuntimes.DownloadHosts, 1024, default, NeverJava); } catch (Exception ex) { jManHost = ex.Message; }
+                Check(sb, ref errors, "telechargements Java : http et hote inconnu refuses sans appel reseau + journal",
+                    javaHostsOk && jHttp.Contains("non HTTPS") && jHost.Contains("hôte non autorisé") && jManHttp.Contains("non HTTPS") && jManHost.Contains("hôte non autorisé")
+                    && javaCalls == 0 && !Directory.Exists(jDestBase) && LogHas("evil.example.com") && LogHas("non HTTPS"),
+                    $"hosts={javaHostsOk} http={jHttp} host={jHost} manHttp={jManHttp} manHost={jManHost} calls={javaCalls}");
+
+                var manifestOkBody = Encoding.UTF8.GetBytes("{\"files\":{}}");
+                var manifestBigBody = Encoding.UTF8.GetBytes(new string('x', 200));
+                Task<HttpResponseMessage> ManifestOk(HttpRequestMessage req, CancellationToken _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifestOkBody) });
+                Task<HttpResponseMessage> ManifestBig(HttpRequestMessage req, CancellationToken _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifestBigBody) });
+                var manOk = await HttpDownloader.GetTextControlledAsync("https://piston-meta.mojang.com/manifest.json", JavaRuntimes.DownloadHosts, 1024, default, ManifestOk);
+                string manBig = "";
+                try { await HttpDownloader.GetTextControlledAsync("https://piston-meta.mojang.com/manifest.json", JavaRuntimes.DownloadHosts, 64, default, ManifestBig); } catch (Exception ex) { manBig = ex.Message; }
+                bool manifestOkCase = manOk == "{\"files\":{}}" && manBig.Contains("trop volumineuse") && LogHas("Reponse trop volumineuse (piston-meta.mojang.com");
+
+                var javaBody = Encoding.UTF8.GetBytes("java-runtime-file-content");
+                var javaSha1 = Convert.ToHexString(SHA1.HashData(javaBody)).ToLowerInvariant();
+                Task<HttpResponseMessage> JavaBody(HttpRequestMessage req, CancellationToken _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(javaBody) });
+                var jOkPath = Path.Combine(jDestBase, "ok.bin");
+                await HttpDownloader.DownloadToPathAsync("https://piston-data.mojang.com/v1/objects/ok", jOkPath, 1024, new Dictionary<string, string> { ["sha1"] = javaSha1 }, JavaRuntimes.DownloadHosts, JavaBody, default, "ok.bin");
+                bool jOk = File.Exists(jOkPath) && File.ReadAllBytes(jOkPath).SequenceEqual(javaBody);
+                var jBadPath = Path.Combine(jDestBase, "badhash.bin");
+                string jBadHash = "";
+                try { await HttpDownloader.DownloadToPathAsync("https://piston-data.mojang.com/v1/objects/bad", jBadPath, 1024, new Dictionary<string, string> { ["sha1"] = new string('0', 40) }, JavaRuntimes.DownloadHosts, JavaBody, default, "badhash.bin"); } catch (Exception ex) { jBadHash = ex.Message; }
+                var jBigPath = Path.Combine(jDestBase, "toobig.bin");
+                string jBig = "";
+                try { await HttpDownloader.DownloadToPathAsync("https://piston-data.mojang.com/v1/objects/big", jBigPath, 8, null, JavaRuntimes.DownloadHosts, JavaBody, default, "toobig.bin"); } catch (Exception ex) { jBig = ex.Message; }
+                Check(sb, ref errors, "telechargements Java : manifeste trop gros refuse, hash faux refuse, fichier trop gros refuse, cas normal accepte + journal",
+                    manifestOkCase && jOk && jBadHash.Contains("Empreinte") && jBig.Contains("trop volumineux") && !File.Exists(jBadPath) && !File.Exists(jBadPath + ".part") && !File.Exists(jBigPath)
+                    && LogHas("Empreinte SHA1/SHA512 invalide pour badhash.bin") && LogHas("Telechargement refuse pour toobig.bin : fichier trop volumineux"),
+                    $"manifest={manifestOkCase} ok={jOk} badHash={jBadHash} big={jBig}");
+            }
 
             // 4) Manifeste officiel Mojang (all.json)
             Dictionary<string, MojangRuntimeInfo> all = new();

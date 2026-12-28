@@ -145,6 +145,11 @@ public static class HashVerifier
 public static class HttpDownloader
 {
     public const long HardMaxDownloadBytes = 2L * 1024 * 1024 * 1024;
+    /// <summary>Plafond par defaut de toute reponse texte/JSON d'API (16 Mo).</summary>
+    public const long MaxTextResponseBytes = 16L * 1024 * 1024;
+    /// <summary>Plafond du catalogue Thunderstore par communaute (valheim : ~181 Mo de JSON public, mesure).</summary>
+    public const long MaxThunderstorePackageBytes = 256L * 1024 * 1024;
+    private const long HardMaxTextResponseBytes = 512L * 1024 * 1024;
     private const int MaxRedirects = 5;
 
     public static readonly HttpClient Http = CreateClient(true);
@@ -160,25 +165,82 @@ public static class HttpDownloader
 
     public static async Task<JsonDocument> GetJsonAsync(string url, CancellationToken ct = default, Action<HttpRequestMessage>? configure = null)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        configure?.Invoke(req);
-        using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        var text = await resp.Content.ReadAsStringAsync(ct);
-        if (!resp.IsSuccessStatusCode)
-            throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour {new Uri(url).Host} ({Short(text)})");
+        var text = await GetApiTextAsync(url, ct, configure);
         return JsonDocument.Parse(text);
     }
 
-    public static async Task<string> GetStringAsync(string url, CancellationToken ct = default, Action<HttpRequestMessage>? configure = null)
+    public static Task<string> GetStringAsync(string url, CancellationToken ct = default, Action<HttpRequestMessage>? configure = null, long maxBytes = MaxTextResponseBytes)
+        => GetApiTextAsync(url, ct, configure, maxBytes);
+
+    private static Task<string> GetApiTextAsync(string url, CancellationToken ct, Action<HttpRequestMessage>? configure, long maxBytes = MaxTextResponseBytes)
+        => GetApiTextAsync(url, ct, configure, maxBytes, Http);
+
+    private static async Task<string> GetApiTextAsync(string url, CancellationToken ct, Action<HttpRequestMessage>? configure, long maxBytes, HttpClient client)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            throw new InvalidOperationException("URL d'API invalide.");
+        using var req = new HttpRequestMessage(HttpMethod.Get, uri);
         configure?.Invoke(req);
-        using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        var text = await resp.Content.ReadAsStringAsync(ct);
+        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        return await ReadTextBoundedAsync(resp, maxBytes, uri, ct);
+    }
+
+    /// <summary>Lecture texte/JSON plafonnee (Content-Length et flux), refus journalise au-dela de maxBytes.</summary>
+    private static async Task<string> ReadTextBoundedAsync(HttpResponseMessage resp, long maxBytes, Uri uri, CancellationToken ct)
+    {
+        var limit = maxBytes > 0 ? Math.Min(maxBytes, HardMaxTextResponseBytes) : MaxTextResponseBytes;
+        var declared = resp.Content.Headers.ContentLength;
+        if (declared is long d && d > limit)
+        {
+            AppPaths.Log($"Reponse trop volumineuse ({uri.Host}, {d} octets, limite {limit}).");
+            throw new InvalidOperationException($"Reponse trop volumineuse ({uri.Host}, {d} octets, limite {limit}).");
+        }
+        await using var input = await resp.Content.ReadAsStreamAsync(ct);
+        using var ms = new MemoryStream((int)Math.Min(limit, 65536));
+        var buffer = new byte[81920];
+        long total = 0;
+        int n;
+        while ((n = await input.ReadAsync(buffer, ct)) > 0)
+        {
+            total += n;
+            if (total > limit)
+            {
+                AppPaths.Log($"Reponse trop volumineuse ({uri.Host}, plus de {limit} octets).");
+                throw new InvalidOperationException($"Reponse trop volumineuse ({uri.Host}, plus de {limit} octets).");
+            }
+            ms.Write(buffer, 0, n);
+        }
+        var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
         if (!resp.IsSuccessStatusCode)
-            throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour {new Uri(url).Host} ({Short(text)})");
+            throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour {uri.Host} ({Short(text)})");
         return text;
     }
+
+    /// <summary>Lecture texte d'API avec plafond explicite et emetteur simule (tests sans reseau).</summary>
+    internal static async Task<string> GetStringWithSenderAsync(string url, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> sender,
+        long maxBytes = MaxTextResponseBytes, CancellationToken ct = default)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            throw new InvalidOperationException("URL d'API invalide.");
+        using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+        using var resp = await sender(req, ct);
+        return await ReadTextBoundedAsync(resp, maxBytes, uri, ct);
+    }
+
+    /// <summary>Lecture texte/JSON HTTPS controlee (allowlist + redirections max 5 + plafond).</summary>
+    internal static async Task<string> GetTextControlledAsync(string url, IReadOnlySet<string>? allowedHosts, long maxBytes, CancellationToken ct = default,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            throw new InvalidOperationException("URL de telechargement refusee (URL invalide).");
+        using var resp = await SendNoRedirectAsync(uri, allowedHosts, ct, sender);
+        return await ReadTextBoundedAsync(resp, maxBytes, uri, ct);
+    }
+
+    internal static async Task<JsonDocument> GetJsonControlledAsync(string url, IReadOnlySet<string>? allowedHosts, long maxBytes, CancellationToken ct = default,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null)
+        => JsonDocument.Parse(await GetTextControlledAsync(url, allowedHosts, maxBytes, ct, sender));
 
     private static string Short(string s) => s.Length <= 160 ? s.Replace("\r", " ").Replace("\n", " ") : s[..160].Replace("\r", " ").Replace("\n", " ");
 
@@ -262,6 +324,75 @@ public static class HttpDownloader
         IReadOnlyDictionary<string, string>? hashes, IReadOnlySet<string>? allowedHosts,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> sender, CancellationToken ct = default)
         => DownloadCoreAsync(url, fileName, expectedSize, hashes, null, ct, allowMissingHash: false, allowedHosts, 0, sender);
+
+    /// <summary>Telechargement direct vers un chemin cible : HTTPS + allowlist + redirections controlees,
+    /// plafond de taille, verification sha1/sha512 si fourni (hash absent = autorise pour Java/Minecraft).</summary>
+    internal static async Task DownloadToPathAsync(string url, string destPath, long maxBytes,
+        IReadOnlyDictionary<string, string>? hashes, IReadOnlySet<string>? allowedHosts,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null,
+        CancellationToken ct = default, string? label = null)
+    {
+        var name = string.IsNullOrWhiteSpace(label) ? Path.GetFileName(destPath) : label!;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            AppPaths.Log($"Telechargement refuse pour {name} : URL invalide.");
+            throw new InvalidOperationException("URL de telechargement refusee (URL invalide) pour " + name + ".");
+        }
+        if (!IsAllowedHttpsUri(uri, allowedHosts, out var why))
+        {
+            AppPaths.Log($"Telechargement refuse pour {name} ({uri.Host}) : {why}.");
+            throw new InvalidOperationException("URL de telechargement refusee (" + why + ") pour " + name + ".");
+        }
+        var verify = hashes != null && hashes.Count > 0;
+        if (verify && !HashVerifier.HasVerifiableHash(hashes))
+        {
+            AppPaths.Log($"Telechargement refuse pour {name} : aucun hash verifiable sha1/sha512.");
+            throw new InvalidOperationException("Empreinte SHA1/SHA512 absente ou non supportee pour " + name + ".");
+        }
+        var limit = maxBytes > 0 ? Math.Min(maxBytes, HardMaxDownloadBytes) : HardMaxDownloadBytes;
+        var tmp = destPath + ".part";
+        try
+        {
+            using var resp = await SendNoRedirectAsync(uri, allowedHosts, ct, sender);
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour {name}");
+            var declared = resp.Content.Headers.ContentLength;
+            if (declared is long d && d > limit)
+            {
+                AppPaths.Log($"Telechargement refuse pour {name} : fichier trop volumineux ({d} octets, limite {limit}).");
+                throw new InvalidOperationException($"Fichier trop volumineux pour {name} ({d} octets, limite {limit}).");
+            }
+            var dir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            await using (var input = await resp.Content.ReadAsStreamAsync(ct))
+            await using (var output = File.Create(tmp))
+            {
+                var buffer = new byte[81920];
+                long total = 0;
+                int n;
+                while ((n = await input.ReadAsync(buffer, ct)) > 0)
+                {
+                    total += n;
+                    if (total > limit)
+                    {
+                        AppPaths.Log($"Telechargement refuse pour {name} : fichier trop volumineux (limite {limit} octets).");
+                        throw new InvalidOperationException($"Fichier trop volumineux pour {name} (limite {limit} octets).");
+                    }
+                    await output.WriteAsync(buffer.AsMemory(0, n), ct);
+                }
+            }
+            if (verify && !HashVerifier.HashesMatch(tmp, hashes, "telechargement " + name))
+            {
+                AppPaths.Log($"Empreinte SHA1/SHA512 invalide pour {name}.");
+                throw new InvalidOperationException("Empreinte SHA1/SHA512 invalide pour " + name + ".");
+            }
+            File.Move(tmp, destPath, true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
 
     private static async Task<string> DownloadCoreAsync(string url, string fileName, long expectedSize,
         IReadOnlyDictionary<string, string>? hashes, IProgress<double>? progress, CancellationToken ct,

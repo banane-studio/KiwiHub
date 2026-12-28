@@ -105,7 +105,7 @@ public sealed class ThunderstoreSource : IModSource
         var url = $"https://thunderstore.io/c/{Uri.EscapeDataString(community)}/api/v1/package/";
         try
         {
-            var json = await HttpDownloader.GetStringAsync(url, ct);
+            var json = await HttpDownloader.GetStringAsync(url, ct, null, HttpDownloader.MaxThunderstorePackageBytes);
             var list = ParseCatalog(json);
             Directory.CreateDirectory(Path.GetDirectoryName(CatalogCacheFile(community))!);
             await File.WriteAllTextAsync(CatalogCacheFile(community), json, ct);
@@ -281,7 +281,7 @@ public sealed class ThunderstoreSource : IModSource
         try
         {
             var url = $"https://thunderstore.io/c/{Uri.EscapeDataString(slug)}/api/v1/package/";
-            var json = await HttpDownloader.GetStringAsync(url, ct);
+            var json = await HttpDownloader.GetStringAsync(url, ct, null, HttpDownloader.MaxThunderstorePackageBytes);
             var list = ParseCatalog(json);
             return (true, list.Count, $"Communaute valide : {list.Count} paquets.", SuggestLoader(list));
         }
@@ -341,7 +341,7 @@ public sealed class ThunderstoreSource : IModSource
             try
             {
                 var url = $"https://thunderstore.io/c/{Uri.EscapeDataString(slug)}/api/v1/package/";
-                var json = await HttpDownloader.GetStringAsync(url, ct);
+                var json = await HttpDownloader.GetStringAsync(url, ct, null, HttpDownloader.MaxThunderstorePackageBytes);
                 realMods = ParseCatalog(json).Count(m => !IsToolPackage(m));
             }
             catch { realMods = 0; }

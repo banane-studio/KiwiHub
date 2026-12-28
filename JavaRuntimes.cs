@@ -40,6 +40,13 @@ public static class JavaRuntimes
     public const string AllManifestUrl = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
     public const string Platform = "windows-x64";
     public static readonly int[] SupportedMajors = { 8, 16, 17, 21, 25 };
+    public const long MaxManifestBytes = 4L * 1024 * 1024;
+    public const long MaxRuntimeFileBytes = ModManager.MaxZipEntryBytes;
+    /// <summary>Hotes utilises par les manifestes et fichiers officiels des runtimes Java Mojang.</summary>
+    public static readonly IReadOnlySet<string> DownloadHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "launchermeta.mojang.com", "piston-meta.mojang.com", "piston-data.mojang.com"
+    };
 
     /// <summary>Surcharges pour les tests (dossier runtime / cache / manifeste).</summary>
     public static string? RuntimeDirOverride { get; set; }
@@ -125,7 +132,8 @@ public static class JavaRuntimes
     public static async Task<Dictionary<string, MojangRuntimeInfo>> GetAllAsync(bool force, CancellationToken ct = default)
     {
         string? cachedText = null;
-        if (!force && File.Exists(AllCacheFile) && DateTime.UtcNow - File.GetLastWriteTimeUtc(AllCacheFile) < CacheTtl)
+        if (!force && File.Exists(AllCacheFile) && new FileInfo(AllCacheFile).Length <= MaxManifestBytes
+            && DateTime.UtcNow - File.GetLastWriteTimeUtc(AllCacheFile) < CacheTtl)
         {
             try { cachedText = await File.ReadAllTextAsync(AllCacheFile, ct); } catch { cachedText = null; }
         }
@@ -136,7 +144,7 @@ public static class JavaRuntimes
         }
         try
         {
-            var text = await HttpDownloader.GetStringAsync(AllUrl, ct);
+            var text = await HttpDownloader.GetTextControlledAsync(AllUrl, DownloadHosts, MaxManifestBytes, ct);
             var parsed = ParseAll(text);
             if (parsed.Count == 0) throw new InvalidOperationException("Manifeste des runtimes Mojang vide ou inattendu.");
             try
@@ -147,7 +155,7 @@ public static class JavaRuntimes
             catch { }
             return parsed;
         }
-        catch when (File.Exists(AllCacheFile))
+        catch when (File.Exists(AllCacheFile) && new FileInfo(AllCacheFile).Length <= MaxManifestBytes)
         {
             var text = await File.ReadAllTextAsync(AllCacheFile, ct);
             return ParseAll(text);
@@ -228,7 +236,7 @@ public static class JavaRuntimes
         var all = await GetAllAsync(false, ct);
         if (!all.TryGetValue(component, out var info))
             throw new InvalidOperationException($"Runtime Mojang introuvable dans le manifeste officiel : {component}.");
-        using var mdoc = await HttpDownloader.GetJsonAsync(info.ManifestUrl, ct);
+        using var mdoc = await HttpDownloader.GetJsonControlledAsync(info.ManifestUrl, DownloadHosts, MaxManifestBytes, ct);
         var files = new List<(string Rel, string Url, string Sha1, long Size)>();
         if (mdoc.RootElement.TryGetProperty("files", out var fobj) && fobj.ValueKind == JsonValueKind.Object)
         {
@@ -258,26 +266,12 @@ public static class JavaRuntimes
         {
             ct.ThrowIfCancellationRequested();
             var dest = SafeTarget(baseDir, f.Rel) ?? throw new InvalidOperationException("Chemin de fichier refusé dans le manifeste : " + f.Rel);
-            bool ok = File.Exists(dest) && new FileInfo(dest).Length == f.Size && Sha1Match(dest, f.Sha1);
+            bool ok = File.Exists(dest) && new FileInfo(dest).Length == f.Size && (f.Sha1.Length == 0 || Sha1Match(dest, f.Sha1));
             if (!ok)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                var tmp = dest + ".part";
-                try
-                {
-                    using (var resp = await HttpDownloader.Http.GetAsync(new Uri(f.Url), HttpCompletionOption.ResponseHeadersRead, ct))
-                    {
-                        if (!resp.IsSuccessStatusCode) throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour {f.Rel}");
-                        await using var input = await resp.Content.ReadAsStreamAsync(ct);
-                        await using var output = File.Create(tmp);
-                        await input.CopyToAsync(output, ct);
-                    }
-                    if (!Sha1Match(tmp, f.Sha1))
-                        throw new InvalidOperationException("Empreinte SHA-1 invalide pour " + f.Rel + " (téléchargement altéré ou incomplet).");
-                    File.Move(tmp, dest, true);
-                    downloaded++;
-                }
-                finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+                var hashes = f.Sha1.Length > 0 ? new Dictionary<string, string> { ["sha1"] = f.Sha1 } : null;
+                await HttpDownloader.DownloadToPathAsync(f.Url, dest, MaxRuntimeFileBytes, hashes, DownloadHosts, null, ct, f.Rel);
+                downloaded++;
             }
             done += Math.Max(0, f.Size);
             progress?.Report(new JavaInstallProgress { Major = major, Component = component, Step = $"Téléchargement : {f.Rel}", Percent = total > 0 ? Math.Min(99, done * 100.0 / total) : 50 });
