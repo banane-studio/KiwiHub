@@ -354,7 +354,7 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
         </div>
       </div>
 
-      {(q || multiCats.length > 0 || loader || contentType || minDownloads || freshness !== "0" || category !== "all" || version !== "all" || author !== "all" || status !== "all" || !hideDeprecated || !hideNsfw || !hideIncompat || onlyServer || !sortDesc) && (
+      {(q || sort !== "downloads" || multiCats.length > 0 || loader || contentType || minDownloads || freshness !== "0" || category !== "all" || version !== "all" || author !== "all" || status !== "all" || !hideDeprecated || !hideNsfw || !hideIncompat || onlyServer || !sortDesc) && (
         <div className="flex items-center gap-1.5 flex-wrap">
           {q && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setQ("")} title="Retirer ce filtre">Recherche : {q} ×</button>}
           {multiCats.map((id) => <button key={id} className="chip chip-on h-7 text-[11.5px]" onClick={() => setMultiCats((prev) => prev.filter((x) => x !== id))} title="Retirer ce filtre">{excludeCats ? "Sans " : ""}{catOptions.find((o) => o.id === id)?.name ?? id} ×</button>)}
