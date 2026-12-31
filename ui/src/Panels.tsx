@@ -22,6 +22,7 @@ import {
   Layers,
   Lock,
   LockOpen,
+  History,
   Package,
   Pencil,
   Plus,
@@ -44,7 +45,7 @@ import {
 import { call, on } from "./bridge";
 import { ConfirmModal } from "./Dialogs";
 import { ConfigEditorModal, CrashModal, ExternalProfilesModal, LoaderModal, MigrationModal, ProfileCompareModal, ShareProfileModal } from "./ToolModals";
-import type { AdoptResult, AppState, CollectionInfo, DoctorFixResult, DoctorPayload, GameCatalogDto, GameCatalogItem, GameFields, GameInfo, InstallResult, InstalledItem, InstalledPayload, JavaListDto, JavaMajorInfo, JavaProgress, LooseModsPayload, MinecraftVersionsDto, NexusStatus, PackImportResult, PacksList, SettingsInfo, StatsInfo, TrashList, TrashRestoreResult, UnityLoaderAction, UnityLoaderStatus, UnityLoaderVersions, UpdatesPayload } from "./types";
+import type { AdoptResult, AppState, CollectionInfo, DoctorFixResult, DoctorPayload, GameCatalogDto, GameCatalogItem, GameFields, GameInfo, InstallResult, InstalledItem, InstalledPayload, JavaListDto, JavaMajorInfo, JavaProgress, LooseModsPayload, MinecraftVersionsDto, NexusStatus, PackImportResult, PacksList, SettingsInfo, StatsInfo, TrashList, TrashModHistoryItem, TrashRestoreResult, UnityLoaderAction, UnityLoaderStatus, UnityLoaderVersions, UpdatesPayload } from "./types";
 import { EmptyState, Modal, ModIcon, SourceBadge, Spinner, Toggle, cn, Fold, fmtDate, fmtSize, modKey } from "./lib";
 
 const JVM_PRESETS: { id: string; label: string; args: string; minJava?: number }[] = [
@@ -356,6 +357,40 @@ export function InstalledPage(props: {
   const [confirmLoader, setConfirmLoader] = useState<{ action: "repair" | "update" | "install"; version: string; title: string; message: string } | null>(null);
   const mods = installed?.mods ?? [];
   const keyOf = (m: InstalledItem) => modKey(m.source, m.projectId);
+  const [history, setHistory] = useState<TrashModHistoryItem[]>([]);
+  const [rollbackBusy, setRollbackBusy] = useState<string | null>(null);
+  const loadHistory = useCallback(async () => {
+    try {
+      setHistory(await call<TrashModHistoryItem[]>("trashModHistory"));
+    } catch {
+      setHistory([]);
+    }
+  }, []);
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory, game.key, profile, installed]);
+  const historyMap = useMemo(() => {
+    const map = new Map<string, TrashModHistoryItem>();
+    for (const h of history) {
+      const k = modKey(h.source, h.projectId);
+      if (!map.has(k)) map.set(k, h);
+    }
+    return map;
+  }, [history]);
+  const rollback = async (h: TrashModHistoryItem) => {
+    if (rollbackBusy) return;
+    setRollbackBusy(h.id);
+    try {
+      const r = await call<TrashRestoreResult>("trashRestore", { id: h.id });
+      props.onToast("success", "Version precedente restauree", r?.message || `${h.name} ${h.version}`);
+      await loadHistory();
+      props.onChanged();
+    } catch (e: any) {
+      props.onToast("error", "Retour impossible", e?.message ?? "Erreur");
+    } finally {
+      setRollbackBusy(null);
+    }
+  };
   const updateMap = useMemo(() => new Map((updates?.updates ?? []).map((u) => [modKey(u.source, u.projectId), u.latestVersion])), [updates]);
   const filtered = useMemo(() => {
     const t = Fold(q).trim();
@@ -700,6 +735,17 @@ export function InstalledPage(props: {
                   {m.pinned ? <Lock size={15} /> : <LockOpen size={15} />}
                 </button>
                 <Toggle checked={m.enabled} onChange={(v) => props.onSetEnabled([m], v)} title={m.enabled ? "Désactiver le mod" : "Activer le mod"} />
+                {historyMap.get(k) && (
+                  <button
+                    className="btn btn-ghost btn-sm h-8"
+                    data-e2e="rollback-version"
+                    disabled={rollbackBusy != null}
+                    title={`Revenir a la version precedente ${historyMap.get(k)!.version} (sauvegarde dans la corbeille)`}
+                    onClick={() => void rollback(historyMap.get(k)!)}
+                  >
+                    <History size={14} /> {rollbackBusy === historyMap.get(k)!.id ? "Retour..." : `v${historyMap.get(k)!.version}`}
+                  </button>
+                )}
                 <button className="btn btn-ghost btn-icon hover:!text-danger" title="Désinstaller (placé dans la corbeille KiwiHub)" onClick={() => props.onUninstall([m])}>
                   <Trash2 size={15} />
                 </button>

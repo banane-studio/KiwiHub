@@ -608,6 +608,8 @@ public sealed partial class AppBridge
 
             case "trashRestore":
                 return RestoreTrash(ArgStr(a, "id"));
+            case "trashModHistory":
+                return TrashModHistory();
 
             case "trashEmpty":
                 TrashStore.Empty();

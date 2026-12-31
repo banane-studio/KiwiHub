@@ -206,7 +206,9 @@ public sealed class ModrinthSource : IModSource
             }
         }
         var sender = _sender ?? ((req, token) => HttpDownloader.Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token));
-        var text = await HttpDownloader.GetStringWithSenderAsync(url, sender, HttpDownloader.MaxTextResponseBytes, ct);
+        string text;
+        try { text = await HttpDownloader.GetStringWithSenderAsync(url, sender, HttpDownloader.MaxTextResponseBytes, ct); }
+        catch (HttpRequestException ex) { throw new InvalidOperationException(HttpDownloader.FriendlyHttpError("Modrinth", ex)); }
         using var doc = JsonDocument.Parse(text);
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("Reponse Modrinth invalide.");

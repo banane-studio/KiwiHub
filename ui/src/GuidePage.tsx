@@ -169,7 +169,9 @@ const SECTIONS: GuideSection[] = [
           "**Verrouiller un mod** : cadenas dans « Mods installés ». Sa version est ignorée par « Vérifier les mises à jour » et « Tout mettre à jour ».",
           "**Désinstaller** : la corbeille place les fichiers du mod dans la corbeille KiwiHub (restaurables 7 jours, Réglages → Corbeille).",
           "**Mods locaux** : onglet « Mods locaux » → importe un .zip, .dll/.jar ou un dossier ; les .jar déposés directement dans `mods\\` (Minecraft) sont détectés automatiquement (« Mods détectés dans mods\\ ») → « Ajouter » ou « Tout ajouter ».",
-          "**Glisser-déposer** : dépose un .zip, .jar ou .dll sur la fenêtre KiwiHub pour l'importer dans le profil actif (128 Mo max)."
+          "**Glisser-déposer** : dépose un .zip, .jar ou .dll sur la fenêtre KiwiHub pour l'importer dans le profil actif (128 Mo max).",
+          "**Retour à la version précédente** : dans « Mods installés », le bouton « v… » d'un mod remet la version sauvegardée dans la corbeille lors de sa dernière mise à jour ou réinstallation (la version actuelle est retirée proprement). Disponible pour toutes les sources.",
+          "**Notes personnelles** : dans la fiche d'un mod, « Ma note » enregistre un mémo local (non partagé, non envoyé sur le réseau)."
         ]
       },
       { t: "p", text: "**Diagnostic du profil (Mod Doctor)** — bouton « Diagnostic » dans « Mods installés » : vérifie la version Minecraft, Java requis, Java forcé, l'exécutable et l'anti-triche, le loader, les mods actifs, les fichiers présents, les dépendances manquantes ou désactivées et les conflits réels entre mods actifs (deux mods qui fournissent le même fichier DLL/jar, ou doublons d'identifiant)." },
@@ -294,7 +296,9 @@ const SECTIONS: GuideSection[] = [
       {
         t: "list",
         items: [
-          "**Recherche universelle** (icône radar en haut à droite ou Ctrl+K → « Recherche universelle ») : cherche dans Modrinth, dans les catalogues Thunderstore de tes jeux configurés et dans les mods installés du profil actif ; clique sur un résultat pour ouvrir sa fiche ou changer de jeu.",
+          "**Recherche universelle** (icône radar en haut à droite ou Ctrl+K → « Recherche universelle ») : cherche dans Modrinth, dans les catalogues Thunderstore de tes jeux configurés, dans CurseForge et Nexus Mods (si leur clé API est renseignée) et dans les mods installés du profil actif ; les sources sans clé ou en erreur sont signalées sans bloquer les autres. Les recherches récentes sont conservées localement.",
+          "**Filtres avancés et tri** (Découvrir) : tri (téléchargements, nom, date, popularité…), sens, catégories, exclusions, loaders, types de contenu, seuil de téléchargements et fraîcheur selon ce que chaque source accepte ; les filtres sont envoyés à l'API de la source (ou appliqués localement pour Thunderstore), la pagination « Afficher plus » complète la liste.",
+          "**Aperçu rapide** : bouton « Aperçu » sur une ligne du catalogue pour voir la fiche, installer, ajouter aux favoris ou ouvrir la fiche complète sans quitter la liste.",
           "**Collections** : dans Découvrir, coche des mods → « Collection » → donne un nom. La collection apparaît dans Mods locaux → « Collections » : « Installer » réinstalle tous ses mods (dernières versions compatibles) en un clic, la corbeille la supprime.",
           "**Téléchargement hors-ligne** : coche des mods → « Hors-ligne » télécharge les mods et leurs dépendances dans le cache ; tu pourras les installer ensuite sans réseau (le cache est vérifié par empreinte).",
           "**Comparer deux profils** (onglet Profils → « Comparer ») : choisis A (référence) et B (à aligner) → liste des mods seulement dans A, seulement dans B et des versions différentes → « Aligner B sur A » ajoute, met à jour et retire (corbeille) les mods de B pour qu'il corresponde à A.",
@@ -336,7 +340,8 @@ const SECTIONS: GuideSection[] = [
           "**Espace disque & entretien** : tailles du cache des catalogues, du cache WebView2, de la corbeille, des backups d'injection, des profils et du journal ; « Vider le cache des catalogues », « Vider le cache WebView2 » (cache disque du navigateur intégré, sans toucher aux réglages, profils ni localStorage), « Vider la corbeille », « Nettoyer les anciens backups » (le dernier backup par jeu est conservé).",
           "**Mises à jour au démarrage** (Réglages → Général) : option désactivée par défaut ; une fois activée, KiwiHub vérifie silencieusement les mises à jour du profil actif au démarrage et affiche un badge avec le nombre de mises à jour disponibles, sans rien installer et sans télémétrie. Le bouton « Vérifier les mises à jour » reste disponible à tout moment.",
           "**Journal** : %APPDATA%\\KiwiHub\\kiwihub.log (ou KiwiHubData\\kiwihub.log en mode portable).",
-          "**Clé API CurseForge** : facultative, stockée uniquement dans %APPDATA%\\KiwiHub\\settings.json (champ masqué), jamais dans les logs ni les captures."
+          "**Clé API CurseForge / Nexus Mods** : facultatives, stockées uniquement dans %APPDATA%\\KiwiHub\\settings.json (champs masqués, chiffrement DPAPI pour Nexus), jamais dans les logs ni les captures.",
+          "**Apparence** (Réglages) : thème clair/sombre, densité d'affichage et taille de police ; enregistré localement et appliqué immédiatement."
         ]
       }
     ],

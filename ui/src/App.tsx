@@ -284,14 +284,20 @@ export default function App() {
     return game.sources.some((s) => s.id === sourceIdCmd) ? sourceIdCmd : game.sources[0].id;
   }, [game, sourceIdCmd]);
 
-  const loadCatalog = useCallback(async (force: boolean, key: string, src: string, search?: CatalogSearchRequest) => {
+  const loadCatalog = useCallback(async (force: boolean, key: string, src: string, search?: CatalogSearchRequest, append = false) => {
     const req = ++catalogReq.current;
     setCatalogLoading(true);
     setCatalogError(null);
     try {
       const payload = await call<CatalogPayload>("loadCatalog", { sourceId: src, force, search: search ? JSON.stringify(search) : "" });
       if (req !== catalogReq.current) return;
-      setCatalog(payload);
+      if (append && !force) {
+        setCatalog((prev) => {
+          if (!prev || prev.sourceId !== src) return payload;
+          const seen = new Set(prev.mods.map((m) => m.id));
+          return { ...payload, mods: [...prev.mods, ...payload.mods.filter((m) => !seen.has(m.id))] };
+        });
+      } else setCatalog(payload);
     } catch (e: any) {
       if (req !== catalogReq.current) return;
       const msg = e?.message ?? "Erreur";
@@ -1482,7 +1488,7 @@ export default function App() {
                   focusSearchSignal={searchSignal}
                   onSourceChange={(id) => setSourceIdCmd(id)}
                   onReload={(force) => game && activeSource && void loadCatalog(force, game.key, activeSource)}
-                  onSearch={(req) => game && activeSource && void loadCatalog(false, game.key, activeSource, req)}
+                  onSearch={(req, append) => game && activeSource && void loadCatalog(false, game.key, activeSource, req, append)}
                   onOpenSettings={() => setPage("settings")}
                   onToggleFavorite={(src, id) => void toggleFavorite(src, id)}
                   onInstall={install}

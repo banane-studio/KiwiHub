@@ -18,6 +18,9 @@ public sealed class CurseForgeSource : IModSource
     private const int MaxPages = 5;
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(15);
 
+    private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? _sender;
+    public CurseForgeSource(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null) => _sender = sender;
+
     private static string _apiKey = "";
     public static void SetApiKey(string? key) => _apiKey = (key ?? "").Trim();
     public static bool HasApiKey => _apiKey.Length > 0;
@@ -174,10 +177,21 @@ public sealed class CurseForgeSource : IModSource
         req.Headers.TryAddWithoutValidation("Accept", "application/json");
     }
 
-    private static async Task<JsonDocument> GetJsonAsync(string url, CancellationToken ct)
+    private async Task<JsonDocument> GetJsonAsync(string url, CancellationToken ct)
     {
-        if (!HasApiKey) throw new InvalidOperationException("Cle API CurseForge absente. Renseigne-la dans Reglages.");
-        return await HttpDownloader.GetJsonAsync(url, ct, Configure);
+        if (!HasApiKey) throw new InvalidOperationException("Cle API CurseForge absente. Renseigne-la dans Reglages (champ masque).");
+        try
+        {
+            if (_sender == null) return await HttpDownloader.GetJsonAsync(url, ct, Configure);
+            using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
+            Configure(req);
+            using var resp = await _sender(req, ct);
+            var text = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour api.curseforge.com");
+            return JsonDocument.Parse(text);
+        }
+        catch (HttpRequestException ex) { throw new InvalidOperationException(HttpDownloader.FriendlyHttpError("CurseForge", ex)); }
     }
 
     public async Task<CatalogResult> GetCatalogAsync(GameConfig game, bool force, CancellationToken ct = default)

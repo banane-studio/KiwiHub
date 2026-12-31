@@ -251,7 +251,8 @@ public static class ModManager
         bool isNexus = source.Id.Equals("nexus", StringComparison.OrdinalIgnoreCase);
         if (existing != null)
         {
-            if (isNexus) nexusBackup = TrashStore.AddMod(game, Path.GetFileName(profileDir), profileDir, existing);
+            // Conserver l'ancienne version dans la corbeille pour permettre un retour arriere manuel (toutes sources).
+            nexusBackup = TrashStore.AddMod(game, Path.GetFileName(profileDir), profileDir, existing);
             Uninstall(profileDir, existing);
         }
 

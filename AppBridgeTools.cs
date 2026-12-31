@@ -92,6 +92,16 @@ public sealed class TrashListDto
     public long TotalBytes { get; set; }
 }
 
+public sealed class TrashModHistoryDto
+{
+    public string Id { get; set; } = "";
+    public string Source { get; set; } = "";
+    public string ProjectId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Version { get; set; } = "";
+    public DateTime CreatedAtUtc { get; set; }
+}
+
 public sealed class TrashRestoreDto
 {
     public string Message { get; set; } = "";
@@ -189,6 +199,24 @@ public static class TrashStore
             if (list.Count != before) { try { SaveRaw(list); } catch { } }
             return list.OrderByDescending(e => e.CreatedAtUtc).ToList();
         }
+    }
+
+    /// <summary>Versions precedentes de mods conservees dans la corbeille pour un jeu et un profil donnes (pour le retour arriere).</summary>
+    public static List<(Entry Entry, InstalledMod Mod)> ListModHistory(string gameKey, string profile)
+    {
+        var result = new List<(Entry, InstalledMod)>();
+        foreach (var e in List())
+        {
+            if (e.Kind != "mod" || !e.GameKey.Equals(gameKey, StringComparison.OrdinalIgnoreCase) || !e.Profile.Equals(profile, StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.IsNullOrWhiteSpace(e.Meta)) continue;
+            try
+            {
+                var mod = JsonSerializer.Deserialize<InstalledMod>(e.Meta, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                if (mod != null) { mod.Normalize(); result.Add((e, mod)); }
+            }
+            catch { }
+        }
+        return result;
     }
 
     private static Entry? Add(Entry e, List<(string Abs, string Rel)> files, string rootDir)
@@ -310,11 +338,20 @@ public static class TrashStore
         var profiles = ProfileManager.List(game);
         if (!profiles.Contains(e.Profile)) throw new InvalidOperationException($"Le profil « {e.Profile} » n'existe plus : restaure d'abord le profil ou recrée-le.");
         var dir = ProfileManager.Dir(game, e.Profile);
-        ExtractZip(zipPath, dir);
         var meta = string.IsNullOrWhiteSpace(e.Meta) ? null : JsonSerializer.Deserialize<InstalledMod>(e.Meta, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         if (meta != null)
         {
             meta.Normalize();
+            // Retour a une version precedente : retirer proprement la version actuellement installee avant de reextraire l'ancienne.
+            var current = InstalledStore.Load(dir).FirstOrDefault(m => m.Source.Equals(meta.Source, StringComparison.OrdinalIgnoreCase) && m.EffectiveProjectId.Equals(meta.EffectiveProjectId, StringComparison.OrdinalIgnoreCase));
+            if (current != null)
+            {
+                try { ModManager.Uninstall(dir, current); } catch (Exception ex) { AppPaths.Log("Retour version : desinstallation de la version actuelle : " + ex.Message); }
+            }
+        }
+        ExtractZip(zipPath, dir);
+        if (meta != null)
+        {
             var mods = InstalledStore.Load(dir);
             mods.RemoveAll(m => m.Source.Equals(meta.Source, StringComparison.OrdinalIgnoreCase) && m.EffectiveProjectId.Equals(meta.EffectiveProjectId, StringComparison.OrdinalIgnoreCase));
             var restored = new InstalledMod
@@ -941,6 +978,17 @@ public sealed partial class AppBridge
             Entries = entries.Select(e => new TrashEntryDto { Id = e.Id, Kind = e.Kind, GameKey = e.GameKey, GameName = e.GameName, Profile = e.Profile, Label = e.Label, CreatedAtUtc = e.CreatedAtUtc, Size = e.Size }).ToList(),
             TotalBytes = entries.Sum(e => e.Size)
         };
+    }
+
+    private List<TrashModHistoryDto> TrashModHistory()
+    {
+        var g = ActiveGame();
+        if (g == null) return new List<TrashModHistoryDto>();
+        var pname = ActiveProfileName(g, true);
+        if (pname == null) return new List<TrashModHistoryDto>();
+        return TrashStore.ListModHistory(g.Key, pname)
+            .Select(x => new TrashModHistoryDto { Id = x.Entry.Id, Source = x.Mod.Source, ProjectId = x.Mod.EffectiveProjectId, Name = x.Mod.Name, Version = x.Mod.VersionNumber, CreatedAtUtc = x.Entry.CreatedAtUtc })
+            .ToList();
     }
 
     private TrashRestoreDto RestoreTrash(string id)

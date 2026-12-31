@@ -237,6 +237,15 @@ export interface TrashList {
   totalBytes: number;
 }
 
+export interface TrashModHistoryItem {
+  id: string;
+  source: string;
+  projectId: string;
+  name: string;
+  version: string;
+  createdAtUtc: string;
+}
+
 export interface TrashRestoreResult {
   message: string;
   trash: TrashList;

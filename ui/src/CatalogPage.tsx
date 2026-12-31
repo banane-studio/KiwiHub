@@ -43,7 +43,7 @@ export interface CatalogPageProps {
   onPreload: (modIds: string[]) => void;
   onOpenGameEdit: () => void;
   onGoInstalled: () => void;
-  onSearch?: (req: CatalogSearchRequest) => void;
+  onSearch?: (req: CatalogSearchRequest, append?: boolean) => void;
   onOpenSettings?: () => void;
 }
 
@@ -80,6 +80,7 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
   const searchRef = useRef<HTMLInputElement>(null);
   const [q, setQ] = useState("");
   const [onlyServer, setOnlyServer] = useState(false);
+  const [previewMod, setPreviewMod] = useState<CatalogItem | null>(null);
 
   useEffect(() => {
     if (focusSearchSignal > 0) {
@@ -108,6 +109,7 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
   const [presets, setPresets] = useState<Record<string, CatalogSearchRequest>>(() => { try { return JSON.parse(localStorage.getItem("kiwihub.discover.presets") || "{}"); } catch { return {}; } });
   const searchInit = useRef(false);
   const lastReq = useRef("");
+  const scopeRef = useRef(`${game.key}|${sourceId}`);
 
   const mods = useMemo(() => catalog?.mods ?? [], [catalog]);
   const installedKeys = useMemo(() => new Set(installed.map((i) => modKey(i.source, i.projectId))), [installed]);
@@ -146,11 +148,19 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
   useEffect(() => {
     const req = buildRequest(1);
     const sig = JSON.stringify(req);
+    const scope = `${game.key}|${sourceId}`;
+    if (scopeRef.current !== scope) { scopeRef.current = scope; lastReq.current = sig; return; }
     if (!searchInit.current) { searchInit.current = true; lastReq.current = sig; return; }
     if (sig === lastReq.current) return;
     lastReq.current = sig;
+    const isDefault = !req.query && req.sort === "downloads" && req.descending && (req.categories?.length ?? 0) === 0 && (req.excludeCategories?.length ?? 0) === 0 && (req.loaders?.length ?? 0) === 0 && (req.contentTypes?.length ?? 0) === 0 && !req.minDownloads && !req.updatedWithinDays;
+    if (isDefault) {
+      // Retour aux filtres par defaut : on recharge le catalogue standard de la source.
+      props.onReload?.(false);
+      return;
+    }
     try {
-      const key = `kiwihub.discover.last.${game.key}.${activeSource}`;
+      const key = `kiwihub.discover.last.${game.key}.${sourceId}`;
       localStorage.setItem(key, sig);
     } catch { }
     const t = window.setTimeout(() => props.onSearch?.(req), q ? 350 : 160);
@@ -496,6 +506,16 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
                           <ArrowUpCircle size={11} /> MAJ
                         </span>
                       )}
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPreviewMod(m);
+                        }}
+                        title="Apercu rapide sans quitter la liste"
+                      >
+                        Apercu
+                      </button>
                       {m.incompatible ? (
                         <span className="badge bg-danger/10 text-danger border border-danger/25" title={m.compatibility}>
                           <AlertTriangle size={11} /> Incompatible
@@ -522,13 +542,74 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
         </div>
       )}
 
-      {filtered.length > visible && (
+      {catalog && catalog.hasMore && (
+        <div className="flex justify-center pt-1">
+          <button className="btn" disabled={loading} onClick={() => props.onSearch?.(buildRequest((catalog.page ?? 1) + 1), true)}>
+            {loading ? "Chargement..." : "Afficher plus"}
+          </button>
+        </div>
+      )}
+      {(!catalog || !catalog.hasMore) && filtered.length > visible && (
         <div className="flex justify-center pt-1">
           <button className="btn" onClick={() => setVisible((v) => v + 60)}>
             Afficher plus ({filtered.length - visible} restants)
           </button>
         </div>
       )}
+
+      {previewMod && (() => {
+        const pm = previewMod;
+        const k = modKey(pm.sourceId, pm.id);
+        const inst = installedMap.get(k);
+        const upd = updateMap.get(k);
+        const fav = favoriteSet.has(k);
+        return (
+          <div className="fixed inset-0 z-50 flex justify-end bg-black/40 anim-fade" onClick={() => setPreviewMod(null)}>
+            <aside className="h-full w-full max-w-[420px] bg-panel border-l border-line overflow-y-auto p-5 anim-fade" data-e2e="quick-preview" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint">Apercu rapide</div>
+                <button className="btn btn-ghost btn-sm" onClick={() => setPreviewMod(null)} title="Fermer">Fermer</button>
+              </div>
+              <div className="flex items-start gap-3">
+                <ModIcon name={pm.name} iconUrl={pm.iconUrl} size={56} />
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-[16px] tracking-tight">{pm.name}</div>
+                  <div className="text-[12px] text-muted mt-0.5">par <span className="text-ink-soft font-medium">{pm.author || "?"}</span> - v{pm.version}</div>
+                  <div className="mt-1.5 flex items-center gap-2 flex-wrap">
+                    <SourceBadge sourceId={pm.sourceId} />
+                    {inst && !upd && <span className="badge bg-kiwi/12 text-kiwi border border-kiwi/25">Installe</span>}
+                    {upd && <span className="badge bg-info/12 text-info border border-info/25">MAJ {upd}</span>}
+                    {pm.incompatible && <span className="badge bg-danger/10 text-danger border border-danger/25" title={pm.compatibility}>Incompatible</span>}
+                  </div>
+                </div>
+                <StarButton active={fav} onClick={() => onToggleFavorite(pm.sourceId, pm.id)} />
+              </div>
+              <p className="text-[13px] text-ink-soft leading-relaxed mt-4 whitespace-pre-line">{pm.summary || "Aucune description."}</p>
+              <div className="grid grid-cols-2 gap-2 mt-4 text-[12px]">
+                <div className="card p-2.5"><div className="text-faint text-[11px]">Telechargements</div><div className="font-semibold">{fmtNum(pm.downloads)}</div></div>
+                <div className="card p-2.5"><div className="text-faint text-[11px]">Mis a jour</div><div className="font-semibold">{fmtDate(pm.updated)}</div></div>
+                <div className="card p-2.5"><div className="text-faint text-[11px]">Taille</div><div className="font-semibold">{pm.fileSize ? fmtSize(pm.fileSize) : "-"}</div></div>
+                <div className="card p-2.5"><div className="text-faint text-[11px]">Categories</div><div className="font-semibold truncate">{pm.categories.join(", ") || "-"}</div></div>
+              </div>
+              {pm.gameVersions.length > 0 && (
+                <div className="mt-4">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-faint mb-1.5">Versions de jeu</div>
+                  <div className="flex flex-wrap gap-1.5">{pm.gameVersions.slice(0, 12).map((v) => <span key={v} className="badge bg-white/[0.05] text-muted border border-line">{v}</span>)}</div>
+                </div>
+              )}
+              <div className="flex items-center gap-2 mt-5 flex-wrap">
+                {!pm.incompatible && (
+                  <button className={cn("btn btn-sm", inst ? "" : "btn-primary")} disabled={installing} onClick={() => void onInstall(pm.sourceId, [pm.id])}>
+                    {inst ? "Reinstaller" : "Installer"}
+                  </button>
+                )}
+                <button className="btn btn-sm" onClick={() => { const m = pm; setPreviewMod(null); onSelect(m); }}>Fiche complete</button>
+                {pm.pageUrl && <button className="btn btn-ghost btn-sm" onClick={() => external.open(pm.pageUrl)}>Ouvrir la page <ExternalLink size={12} /></button>}
+              </div>
+            </aside>
+          </div>
+        );
+      })()}
     </div>
   );
 }
