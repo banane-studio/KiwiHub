@@ -125,6 +125,9 @@ public static class SettingsStore
         if (s.ScanCache == null) { s.ScanCache = new(); changed = true; }
         if (s.Favorites == null) { s.Favorites = new(); changed = true; }
         if (s.Modules == null) { s.Modules = new(); changed = true; }
+        var webLevel = WebPrivacy.NormalizeLevel(s.WebTrackingLevel);
+        if (!string.Equals(s.WebTrackingLevel, webLevel, StringComparison.Ordinal)) { s.WebTrackingLevel = webLevel; changed = true; }
+        if (s.WebFavoriteGames == null) { s.WebFavoriteGames = new(); changed = true; }
 
         foreach (var g in s.Games)
         {
@@ -172,6 +175,13 @@ public static class SettingsStore
                 g.NexusGameDomain = "sonsoftheforest";
                 changed = true;
             }
+        }
+
+        var normalizedWebFavorites = WebPrivacy.NormalizeFavoriteKeys(s.WebFavoriteGames, s.Games.Select(g => g.Key));
+        if (s.WebFavoriteGames == null || !normalizedWebFavorites.SequenceEqual(s.WebFavoriteGames, StringComparer.Ordinal))
+        {
+            s.WebFavoriteGames = normalizedWebFavorites;
+            changed = true;
         }
 
         // Jeux ajoutes automatiquement une seule fois s'ils sont presents sur la machine (jamais dupliques).
@@ -1730,7 +1740,7 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.18.0, 1 jeu, aucun profil", Str(st, "version") == "0.18.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.19.0, 1 jeu, aucun profil", Str(st, "version") == "0.19.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
 
@@ -1740,7 +1750,7 @@ public static class SelfTest
                 ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
             Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
                 webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
-                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.18.0" && Str(webModule, "entry") == "web" &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.19.0" && Str(webModule, "entry") == "web" &&
                 webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
                 webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
                 webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
@@ -1855,6 +1865,91 @@ public static class SelfTest
             Check(sb, ref errors, "module inconnu refuse", unknownModuleErr.Length > 0, unknownModuleErr);
             var stReset = await Call("setModuleEnabled", new { id = "web", enabled = true });
             _ = stReset;
+
+            // --- Confidentialite du module Web + favoris de jeux (testes sans WebView2 reel) ---
+            {
+                var prefsDefault = await Call("webPrefs");
+                Check(sb, ref errors, "webPrefs : niveau equilibre et bloqueur actif par defaut, aucun favori",
+                    Str(prefsDefault, "trackingLevel") == "balanced" && Bool(prefsDefault, "adBlockEnabled") && Len(prefsDefault, "favoriteGames") == 0,
+                    $"{Str(prefsDefault, "trackingLevel")} adblock={Bool(prefsDefault, "adBlockEnabled")} favoris={Len(prefsDefault, "favoriteGames")}");
+
+                Check(sb, ref errors, "bloqueur : domaines publicitaires et traqueurs bloques",
+                    WebPrivacy.ShouldBlock("https://ad.doubleclick.net/ads.js", true) &&
+                    WebPrivacy.ShouldBlock("https://doubleclick.net/x", true) &&
+                    WebPrivacy.ShouldBlock("https://www.googletagmanager.com/gtm.js", true) &&
+                    WebPrivacy.ShouldBlock("https://www.google-analytics.com/g/collect", true) &&
+                    !WebPrivacy.ShouldBlock("https://ad.doubleclick.net/ads.js", false));
+                var neverBlocked = new[]
+                {
+                    "https://www.nexusmods.com/sonsoftheforest", "https://users.nexusmods.com/auth/login",
+                    "https://oauth.nexusmods.com/auth", "https://thunderstore.io/c/raft/", "https://modrinth.com/",
+                    "https://www.curseforge.com/minecraft", "https://cdn.jsdelivr.net/npm/x.js",
+                    "https://challenges.cloudflare.com/turnstile", "https://doubleclick.net.evil.example/x"
+                };
+                var wronglyBlocked = neverBlocked.Where(u => WebPrivacy.ShouldBlock(u, true)).ToList();
+                Check(sb, ref errors, "bloqueur : liste blanche, connexion Nexus, CDN et suffixes deguises jamais bloques",
+                    wronglyBlocked.Count == 0, string.Join(" | ", wronglyBlocked));
+
+                bool levelsOk =
+                    WebPrivacy.ToWebViewLevel("off") == Microsoft.Web.WebView2.Core.CoreWebView2TrackingPreventionLevel.None &&
+                    WebPrivacy.ToWebViewLevel("basic") == Microsoft.Web.WebView2.Core.CoreWebView2TrackingPreventionLevel.Basic &&
+                    WebPrivacy.ToWebViewLevel("balanced") == Microsoft.Web.WebView2.Core.CoreWebView2TrackingPreventionLevel.Balanced &&
+                    WebPrivacy.ToWebViewLevel("strict") == Microsoft.Web.WebView2.Core.CoreWebView2TrackingPreventionLevel.Strict &&
+                    WebPrivacy.ToWebViewLevel("invalide") == Microsoft.Web.WebView2.Core.CoreWebView2TrackingPreventionLevel.Balanced &&
+                    WebPrivacy.NormalizeLevel(" STRICT ") == "strict" && WebPrivacy.NormalizeLevel("") == "balanced" &&
+                    WebPrivacy.TryNormalizeLevel("turbo", out _) == false;
+                Check(sb, ref errors, "niveaux de protection : off/basic/balanced/strict mappes correctement, valeurs invalides -> equilibre", levelsOk);
+
+                var favsSaved = await Call("webSetFavoriteGame", new { key = "bridge-test", favorite = true });
+                bool favAdded = Len(favsSaved.GetProperty("webPrefs"), "favoriteGames") == 1 && favsSaved.GetProperty("webPrefs").GetProperty("favoriteGames")[0].GetString() == "bridge-test" && copy.WebFavoriteGames.Contains("bridge-test");
+                var favsAgain = await Call("webSetFavoriteGame", new { key = "bridge-test", favorite = true });
+                bool favNoDup = Len(favsAgain.GetProperty("webPrefs"), "favoriteGames") == 1;
+                var favsInit = await Call("init");
+                bool favInInit = Len(favsInit.GetProperty("webPrefs"), "favoriteGames") == 1;
+                SettingsStore.Save(copy);
+                var favsReloaded = SettingsStore.Load();
+                bool favPersisted = favsReloaded.WebFavoriteGames.Count == 1 && favsReloaded.WebFavoriteGames[0] == "bridge-test";
+                Check(sb, ref errors, "favoris de jeux : ajout sans doublon, conserves par init et persistes dans settings", favAdded && favNoDup && favInInit && favPersisted,
+                    $"added={favAdded} nodup={favNoDup} init={favInInit} disque={favPersisted}");
+                var favUnknownErr = await CallError("webSetFavoriteGame", new { key = "jeu-inexistant", favorite = true });
+                Check(sb, ref errors, "favoris de jeux : jeu inconnu refuse", favUnknownErr.Length > 0 && copy.WebFavoriteGames.Count == 1, favUnknownErr);
+
+                var privacySavedRaw = await RawCall("saveWebPrivacy", new { trackingLevel = "strict", adBlockEnabled = false });
+                using (var privDoc = JsonDocument.Parse(privacySavedRaw))
+                {
+                    var privRoot = privDoc.RootElement;
+                    var privData = privRoot.GetProperty("data");
+                    var privPrefs = privData.GetProperty("webPrefs");
+                    Check(sb, ref errors, "saveWebPrivacy : niveau strict + bloqueur desactive enregistres et renvoyes dans l'etat",
+                        privRoot.GetProperty("ok").GetBoolean() && Str(privPrefs, "trackingLevel") == "strict" && !Bool(privPrefs, "adBlockEnabled") &&
+                        copy.WebTrackingLevel == "strict" && !copy.WebAdBlockEnabled,
+                        $"{Str(privPrefs, "trackingLevel")} adblock={Bool(privPrefs, "adBlockEnabled")}");
+                }
+                SettingsStore.Save(copy);
+                var privacyReloaded = SettingsStore.Load();
+                Check(sb, ref errors, "saveWebPrivacy : preferences persistees dans settings.json",
+                    privacyReloaded.WebTrackingLevel == "strict" && !privacyReloaded.WebAdBlockEnabled && privacyReloaded.WebFavoriteGames.Count == 1,
+                    $"{privacyReloaded.WebTrackingLevel} adblock={privacyReloaded.WebAdBlockEnabled}");
+                var badLevelErr = await CallError("saveWebPrivacy", new { trackingLevel = "turbo", adBlockEnabled = true });
+                var badBoolErr = await CallError("saveWebPrivacy", new { trackingLevel = "basic" });
+                Check(sb, ref errors, "saveWebPrivacy : niveau invalide et booleen manquant refuses sans modifier les prefs",
+                    badLevelErr.Contains("invalide", StringComparison.OrdinalIgnoreCase) && badBoolErr.Length > 0 && copy.WebTrackingLevel == "strict" && !copy.WebAdBlockEnabled,
+                    $"{badLevelErr} | {badBoolErr}");
+                var favRemoved = await Call("webSetFavoriteGame", new { key = "bridge-test", favorite = false });
+                Check(sb, ref errors, "favoris de jeux : retrait effectif", Len(favRemoved.GetProperty("webPrefs"), "favoriteGames") == 0 && copy.WebFavoriteGames.Count == 0);
+                var favsNormalized = WebPrivacy.NormalizeFavoriteKeys(new[] { " bridge-test ", "BRIDGE-TEST", "", "inconnu", "bridge-test" }, new[] { "bridge-test" });
+                Check(sb, ref errors, "favoris de jeux : normalisation (doublons, casse, cles inconnues)", favsNormalized.SequenceEqual(new[] { "bridge-test" }), string.Join(",", favsNormalized));
+
+                var privacyStateRaw = await RawCall("init", null);
+                bool noApiKeyField = !privacyStateRaw.Contains("curseForgeApiKey", StringComparison.OrdinalIgnoreCase) && !privacyStateRaw.Contains("nexusApiKey", StringComparison.OrdinalIgnoreCase);
+                bool noSecretValue = string.IsNullOrEmpty(copy.CurseForgeApiKey) || !privacyStateRaw.Contains(copy.CurseForgeApiKey!, StringComparison.Ordinal);
+                string logLeak = "";
+                try { if (File.Exists(AppPaths.LogFile)) logLeak = File.ReadAllText(AppPaths.LogFile); } catch { }
+                bool noSecretInLog = string.IsNullOrEmpty(copy.CurseForgeApiKey) || !logLeak.Contains(copy.CurseForgeApiKey!, StringComparison.Ordinal);
+                Check(sb, ref errors, "confidentialite : aucune cle API exposee dans l'etat, les reponses ni les logs",
+                    noApiKeyField && noSecretValue && noSecretInLog && !privacySavedRaw.Contains("curseForgeApiKey", StringComparison.OrdinalIgnoreCase),
+                    $"champ={!noApiKeyField} etat={!noSecretValue} log={!noSecretInLog}");
+            }
 
             st = await Call("createProfile", new { name = "test" });
             Check(sb, ref errors, "creation de profil -> actif", Str(st, "activeProfile") == "test" && Directory.Exists(Path.Combine(profilesRoot, "test")), Str(st, "activeProfile"));
@@ -3119,7 +3214,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.18.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.18"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.19.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.19"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 

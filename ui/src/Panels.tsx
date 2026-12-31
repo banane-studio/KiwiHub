@@ -47,7 +47,7 @@ import {
 import { call, on } from "./bridge";
 import { ConfirmModal } from "./Dialogs";
 import { ConfigEditorModal, CrashModal, ExternalProfilesModal, LoaderModal, MigrationModal, ProfileCompareModal, ShareProfileModal } from "./ToolModals";
-import type { AdoptResult, AppState, CollectionInfo, DoctorFixResult, DoctorPayload, GameCatalogDto, GameCatalogItem, GameFields, GameInfo, InstallResult, InstalledItem, InstalledPayload, JavaListDto, JavaMajorInfo, JavaProgress, LooseModsPayload, MinecraftVersionsDto, ModuleInfo, NexusStatus, PackImportResult, PacksList, SettingsInfo, StatsInfo, TrashList, TrashModHistoryItem, TrashRestoreResult, UnityLoaderAction, UnityLoaderStatus, UnityLoaderVersions, UpdatesPayload } from "./types";
+import type { AdoptResult, AppState, CollectionInfo, DoctorFixResult, DoctorPayload, GameCatalogDto, GameCatalogItem, GameFields, GameInfo, InstallResult, InstalledItem, InstalledPayload, JavaListDto, JavaMajorInfo, JavaProgress, LooseModsPayload, MinecraftVersionsDto, ModuleInfo, NexusStatus, PackImportResult, PacksList, SettingsInfo, StatsInfo, TrashList, TrashModHistoryItem, TrashRestoreResult, UnityLoaderAction, UnityLoaderStatus, UnityLoaderVersions, UpdatesPayload, WebPrefs } from "./types";
 import { EmptyState, Modal, ModIcon, SourceBadge, Spinner, Toggle, cn, Fold, fmtDate, fmtSize, modKey } from "./lib";
 
 const JVM_PRESETS: { id: string; label: string; args: string; minJava?: number }[] = [
@@ -1560,8 +1560,16 @@ const PERMISSION_LABELS: Record<string, string> = {
   "nxm-handoff": "transmission nxm://"
 };
 
-export function ModulesSettingsCard({ modules, onSetModuleEnabled }: { modules: ModuleInfo[]; onSetModuleEnabled: (id: string, enabled: boolean) => Promise<void> }) {
+const TRACKING_LEVELS: { value: string; label: string }[] = [
+  { value: "off", label: "Désactivée" },
+  { value: "basic", label: "Basique" },
+  { value: "balanced", label: "Équilibrée (défaut)" },
+  { value: "strict", label: "Stricte" }
+];
+
+export function ModulesSettingsCard({ modules, onSetModuleEnabled, webPrefs, onSaveWebPrivacy }: { modules: ModuleInfo[]; onSetModuleEnabled: (id: string, enabled: boolean) => Promise<void>; webPrefs?: WebPrefs; onSaveWebPrivacy?: (trackingLevel: string, adBlockEnabled: boolean) => Promise<void> }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [privacyBusy, setPrivacyBusy] = useState(false);
   const toggle = async (id: string, enabled: boolean) => {
     if (busy) return;
     setBusy(id);
@@ -1569,6 +1577,15 @@ export function ModulesSettingsCard({ modules, onSetModuleEnabled }: { modules: 
       await onSetModuleEnabled(id, enabled);
     } finally {
       setBusy(null);
+    }
+  };
+  const savePrivacy = async (trackingLevel: string, adBlockEnabled: boolean) => {
+    if (!onSaveWebPrivacy || privacyBusy) return;
+    setPrivacyBusy(true);
+    try {
+      await onSaveWebPrivacy(trackingLevel, adBlockEnabled);
+    } finally {
+      setPrivacyBusy(false);
     }
   };
   return (
@@ -1619,6 +1636,48 @@ export function ModulesSettingsCard({ modules, onSetModuleEnabled }: { modules: 
           })}
         </div>
       )}
+      {modules.some((m) => m.id === "web") && webPrefs && onSaveWebPrivacy && (
+        <div className="mt-3.5 rounded-[14px] border border-line bg-white/[0.02] p-3.5" data-testid="web-privacy-settings">
+          <div className="flex items-center gap-2 mb-2">
+            <Globe size={14} className="text-kiwi" />
+            <span className="text-[12.5px] font-bold">Confidentialité du module Web</span>
+          </div>
+          <div className="text-[11.5px] text-muted leading-relaxed mb-3">
+            Protection contre les traqueurs et bloqueur de publicités du navigateur intégré. Les réglages sont lus à la création ou au rechargement du WebView2 : un changement s'applique après rechargement de l'onglet Web. Les domaines autorisés et la connexion Nexus ne sont jamais bloqués.
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[11px] text-faint font-semibold">Protection contre les traqueurs</span>
+              <select
+                data-testid="web-tracking-level"
+                className="input"
+                disabled={privacyBusy}
+                value={webPrefs.trackingLevel}
+                onChange={(e) => void savePrivacy(e.target.value, webPrefs.adBlockEnabled)}
+              >
+                {TRACKING_LEVELS.map((l) => (
+                  <option key={l.value} value={l.value}>{l.label}</option>
+                ))}
+              </select>
+            </label>
+            <div className="flex items-center justify-between gap-3 rounded-[12px] border border-line bg-white/[0.02] px-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[12px] font-semibold">Bloquer les publicités et traqueurs</div>
+                <div className="text-[10.5px] text-faint mt-0.5">Liste courte embarquée (pubs, analytics) ; jamais les sites autorisés.</div>
+              </div>
+              <div data-testid="web-adblock-toggle">
+                <Toggle
+                  checked={webPrefs.adBlockEnabled}
+                  disabled={privacyBusy}
+                  title={webPrefs.adBlockEnabled ? "Désactiver le bloqueur de publicités" : "Activer le bloqueur de publicités"}
+                  onChange={(v) => void savePrivacy(webPrefs.trackingLevel, v)}
+                />
+              </div>
+            </div>
+          </div>
+          <div className="text-[10.5px] text-faint mt-2">Appliqué après rechargement de l'onglet Web.</div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1628,6 +1687,8 @@ export function SettingsPage(props: {
   settings: SettingsInfo;
   modules?: ModuleInfo[];
   onSetModuleEnabled?: (id: string, enabled: boolean) => Promise<void>;
+  webPrefs?: WebPrefs;
+  onSaveWebPrivacy?: (trackingLevel: string, adBlockEnabled: boolean) => Promise<void>;
   onEditGame: () => void;
   onOpenGameFolder: () => void;
   onSaveGame: (fields: { launchModdedArgs: string; launchVanillaArgs: string; steamAppId: number | null; steamMode: number; profileRoot: string }) => Promise<boolean>;
@@ -2316,7 +2377,7 @@ export function SettingsPage(props: {
 
           {/* Modules */}
           {props.modules && props.onSetModuleEnabled && (
-            <ModulesSettingsCard modules={props.modules} onSetModuleEnabled={props.onSetModuleEnabled} />
+            <ModulesSettingsCard modules={props.modules} onSetModuleEnabled={props.onSetModuleEnabled} webPrefs={props.webPrefs} onSaveWebPrivacy={props.onSaveWebPrivacy} />
           )}
 
           {/* Espace disque & entretien */}

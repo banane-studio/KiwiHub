@@ -87,6 +87,7 @@ public sealed class GameInfoDto
     public List<SourceInfoDto> Sources { get; set; } = new();
     public bool IsMinecraft { get; set; }
     public bool IsModdable { get; set; }
+    public string ArtworkDataUrl { get; set; } = "";
 }
 
 public sealed class SettingsInfoDto
@@ -118,6 +119,7 @@ public sealed class AppStateDto
     public List<string> Favorites { get; set; } = new();
     public SettingsInfoDto Settings { get; set; } = new();
     public List<ModuleInfoDto> Modules { get; set; } = new();
+    public WebPrefsDto WebPrefs { get; set; } = new();
 }
 
 public sealed class CatalogItemDto
@@ -354,7 +356,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.18.0";
+    public const string AppVersion = "0.19.0";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -1288,7 +1290,8 @@ public sealed partial class AppBridge
             ActiveProfile = active == null ? null : games.First(x => x.Key == active.Key).ActiveProfile,
             Favorites = _settings.Favorites.ToList(),
             Settings = BuildSettings(),
-            Modules = BuildModules()
+            Modules = BuildModules(),
+            WebPrefs = BuildWebPrefs()
         };
     }
 
@@ -1346,7 +1349,8 @@ public sealed partial class AppBridge
             ActiveProfile = active,
             Sources = ModSources.ForGame(g).Select(s => new SourceInfoDto { Id = s.Id, Name = s.DisplayName }).ToList(),
             IsMinecraft = g.IsMinecraft,
-            IsModdable = g.IsMinecraft || layout.Id != Loaders.None.Id
+            IsModdable = g.IsMinecraft || layout.Id != Loaders.None.Id,
+            ArtworkDataUrl = GameArtwork.GetDataUrl(g)
         };
     }
 

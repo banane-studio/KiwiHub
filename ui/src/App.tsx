@@ -932,6 +932,32 @@ export default function App() {
     [toast]
   );
 
+  const saveWebPrivacy = useCallback(
+    async (trackingLevel: string, adBlockEnabled: boolean) => {
+      try {
+        const s = await call<AppState>("saveWebPrivacy", { trackingLevel, adBlockEnabled });
+        setState(s);
+        toast("success", "Confidentialité Web enregistrée", "Appliqué après rechargement de l'onglet Web.");
+      } catch (e: any) {
+        toast("error", "Enregistrement impossible", e?.message);
+        throw e;
+      }
+    },
+    [toast]
+  );
+
+  const setWebFavoriteGame = useCallback(
+    async (key: string, favorite: boolean) => {
+      try {
+        const s = await call<AppState>("webSetFavoriteGame", { key, favorite });
+        setState(s);
+      } catch (e: any) {
+        toast("error", "Favori non enregistré", e?.message);
+      }
+    },
+    [toast]
+  );
+
   // Reglages
   const saveGeneral = useCallback(
     async (autoScan: boolean, cfKey?: string, autoCheckUpdates?: boolean) => {
@@ -1622,7 +1648,7 @@ export default function App() {
 
           {page === "guides" && <GuidePage game={game} onNavigate={(p) => setPage(p as PageId)} />}
 
-          {page === "web" && <WebPage state={state} onToast={toast} />}
+          {page === "web" && <WebPage state={state} onToast={toast} onConfigureNexus={(g) => setGameEdit({ game: g, focusNexus: true })} onSetFavorite={setWebFavoriteGame} />}
 
           {page === "settings" &&
             (game ? (
@@ -1631,6 +1657,8 @@ export default function App() {
                 settings={state.settings}
                 modules={state.modules}
                 onSetModuleEnabled={setModuleEnabled}
+                webPrefs={state.webPrefs}
+                onSaveWebPrivacy={saveWebPrivacy}
                 onEditGame={() => setGameEdit({ game })}
                 onOpenGameFolder={() => void call("openGameFolder", { key: game.key }).catch(() => {})}
                 onSaveGame={saveGameAdvanced}
@@ -1647,7 +1675,7 @@ export default function App() {
             ) : (
               <div className="space-y-4">
                 {noGame}
-                <ModulesSettingsCard modules={state.modules} onSetModuleEnabled={setModuleEnabled} />
+                <ModulesSettingsCard modules={state.modules} onSetModuleEnabled={setModuleEnabled} webPrefs={state.webPrefs} onSaveWebPrivacy={saveWebPrivacy} />
               </div>
             ))}
         </main>

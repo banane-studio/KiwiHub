@@ -26,6 +26,11 @@ public sealed class AppHost : Form, IBridgeHost
     private bool _moduleWebLoading;
     private string _moduleWebSafeUrl = "";
     private string _moduleWebError = "";
+    // Confidentialite du module Web : lue a la creation et au rechargement du WebView2.
+    private bool _moduleWebAdBlockEnabled = true;
+    private string _moduleWebTrackingLevel = WebPrivacy.DefaultLevel;
+    private int _moduleWebBlockedRequests;
+    private CoreWebView2Environment? _moduleWebEnvironment;
 
     public AppHost(AppSettings settings, int? debugPort = null, string? initialNxm = null)
     {
@@ -265,7 +270,8 @@ public sealed class AppHost : Form, IBridgeHost
             CanGoBack = core?.CanGoBack == true,
             CanGoForward = core?.CanGoForward == true,
             Loading = _moduleWebLoading,
-            Error = _moduleWebError
+            Error = _moduleWebError,
+            BlockedRequests = _moduleWebBlockedRequests
         };
     }
 
@@ -273,6 +279,10 @@ public sealed class AppHost : Form, IBridgeHost
     {
         var web = _moduleWeb;
         _moduleWeb = null;
+        _moduleWebEnvironment = null;
+        _moduleWebBlockedRequests = 0;
+        _moduleWebAdBlockEnabled = true;
+        _moduleWebTrackingLevel = WebPrivacy.DefaultLevel;
         if (resetUi)
         {
             _moduleWebVisible = false;
@@ -303,7 +313,8 @@ public sealed class AppHost : Form, IBridgeHost
             DisposeModuleWeb(resetError: false, resetUi: false);
             var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KiwiHub", "WebView2Modules", "web");
             Directory.CreateDirectory(userData);
-            var options = new CoreWebView2EnvironmentOptions();
+            // Protection contre les traqueurs activee des la creation de l'environnement.
+            var options = new CoreWebView2EnvironmentOptions { EnableTrackingPrevention = true };
             var env = await CoreWebView2Environment.CreateAsync(null, userData, options);
             if (IsDisposed || !_bridge.IsModuleEnabled(ModuleRegistry.WebId)) return null;
             var web = new WebView2
@@ -357,6 +368,10 @@ public sealed class AppHost : Form, IBridgeHost
             core.FrameNavigationStarting += OnModuleFrameNavigationStarting;
             core.LaunchingExternalUriScheme += OnModuleLaunchingExternalUriScheme;
             core.ProcessFailed += OnModuleProcessFailed;
+            _moduleWebEnvironment = env;
+            ApplyModuleWebPrivacy(core);
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
+            core.WebResourceRequested += OnModuleWebResourceRequested;
             return core;
         }
         catch (Exception ex)
@@ -369,6 +384,32 @@ public sealed class AppHost : Form, IBridgeHost
             return null;
         }
         finally { _moduleWebGate.Release(); }
+    }
+
+    private void ApplyModuleWebPrivacy(CoreWebView2 core)
+    {
+        var prefs = _bridge.CurrentWebPrefs();
+        _moduleWebTrackingLevel = WebPrivacy.NormalizeLevel(prefs.TrackingLevel);
+        _moduleWebAdBlockEnabled = prefs.AdBlockEnabled;
+        try { core.Profile.PreferredTrackingPreventionLevel = WebPrivacy.ToWebViewLevel(_moduleWebTrackingLevel); }
+        catch { AppPaths.Log("Module Web : niveau de protection contre les traqueurs indisponible."); }
+    }
+
+    private void OnModuleWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+    {
+        try
+        {
+            if (!_moduleWebAdBlockEnabled) return;
+            if (!ReferenceEquals(sender, _moduleWeb?.CoreWebView2)) return;
+            var env = _moduleWebEnvironment;
+            if (env == null) return;
+            var uri = e.Request?.Uri ?? "";
+            if (!WebPrivacy.ShouldBlock(uri, true)) return;
+            e.Response = env.CreateWebResourceResponse(Stream.Null, 403, "Forbidden", "Content-Type: text/plain");
+            _moduleWebBlockedRequests++;
+            NotifyModuleWebState();
+        }
+        catch { }
     }
 
     private void PositionModuleWeb()
@@ -550,6 +591,8 @@ public sealed class AppHost : Form, IBridgeHost
         {
             _moduleWebLoading = true;
             _moduleWebError = "";
+            // Les reglages de confidentialite sont relus au rechargement de l'onglet Web.
+            ApplyModuleWebPrivacy(core);
             core.Reload();
         }
         return BuildModuleWebState();

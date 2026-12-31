@@ -13,6 +13,14 @@ public sealed class WebStateDto
     public bool CanGoForward { get; set; }
     public bool Loading { get; set; }
     public string Error { get; set; } = "";
+    public int BlockedRequests { get; set; }
+}
+
+public sealed class WebPrefsDto
+{
+    public string TrackingLevel { get; set; } = WebPrivacy.DefaultLevel;
+    public bool AdBlockEnabled { get; set; } = true;
+    public List<string> FavoriteGames { get; set; } = new();
 }
 
 /// <summary>
@@ -94,8 +102,45 @@ public sealed partial class AppBridge
             CanGoBack = enabled && state.CanGoBack,
             CanGoForward = enabled && state.CanGoForward,
             Loading = enabled && state.Loading,
-            Error = enabled ? CleanText(state.Error, 200) : ""
+            Error = enabled ? CleanText(state.Error, 200) : "",
+            BlockedRequests = enabled ? Math.Max(0, state.BlockedRequests) : 0
         };
+    }
+
+    public WebPrefsDto BuildWebPrefs() => new()
+    {
+        TrackingLevel = WebPrivacy.NormalizeLevel(_settings.WebTrackingLevel),
+        AdBlockEnabled = _settings.WebAdBlockEnabled,
+        FavoriteGames = WebPrivacy.NormalizeFavoriteKeys(_settings.WebFavoriteGames, _settings.Games.Select(g => g.Key))
+    };
+
+    /// <summary>Preferences de confidentialite courantes, lues par l'hote a la creation/rechargement du WebView2.</summary>
+    public WebPrefsDto CurrentWebPrefs() => BuildWebPrefs();
+
+    private AppStateDto WebSetFavoriteGameCommand(JsonElement a)
+    {
+        var key = ArgStr(a, "key").Trim();
+        var game = _settings.Games.FirstOrDefault(g => g.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException("Jeu inconnu.");
+        if (!TryArgBool(a, "favorite", out var favorite)) throw new InvalidOperationException("Parametre favorite manquant.");
+        var list = WebPrivacy.NormalizeFavoriteKeys(_settings.WebFavoriteGames, _settings.Games.Select(g => g.Key));
+        list.RemoveAll(k => k.Equals(game.Key, StringComparison.OrdinalIgnoreCase));
+        if (favorite) list.Add(game.Key);
+        _settings.WebFavoriteGames = WebPrivacy.NormalizeFavoriteKeys(list, _settings.Games.Select(g => g.Key));
+        Save();
+        return BuildState();
+    }
+
+    private AppStateDto SaveWebPrivacyCommand(JsonElement a)
+    {
+        if (!WebPrivacy.TryNormalizeLevel(ArgStr(a, "trackingLevel"), out var level))
+            throw new InvalidOperationException("Niveau de protection contre les traqueurs invalide.");
+        if (!TryArgBool(a, "adBlockEnabled", out var adBlockEnabled))
+            throw new InvalidOperationException("Parametre adBlockEnabled manquant.");
+        _settings.WebTrackingLevel = level;
+        _settings.WebAdBlockEnabled = adBlockEnabled;
+        Save();
+        return BuildState();
     }
 
     private static string CleanText(string? text, int max)
@@ -260,11 +305,21 @@ public sealed partial class AppBridge
 
             case "webSetBounds":
                 return WebSetBoundsCommand(a);
+
+            case "webPrefs":
+                return BuildWebPrefs();
+
+            case "webSetFavoriteGame":
+                return WebSetFavoriteGameCommand(a);
+
+            case "saveWebPrivacy":
+                return SaveWebPrivacyCommand(a);
         }
         throw new InvalidOperationException("Commande web inconnue.");
     }
 
     private static bool IsWebCommand(string cmd) => cmd is
         "modulesList" or "setModuleEnabled" or
-        "webState" or "webOpen" or "webNavigate" or "webBack" or "webForward" or "webReload" or "webHide" or "webSetBounds";
+        "webState" or "webOpen" or "webNavigate" or "webBack" or "webForward" or "webReload" or "webHide" or "webSetBounds" or
+        "webPrefs" or "webSetFavoriteGame" or "saveWebPrivacy";
 }
