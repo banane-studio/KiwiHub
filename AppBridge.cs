@@ -19,6 +19,7 @@ public interface IBridgeHost
     Task<bool> ClearWebView2CacheAsync();
     bool ConfirmExecutableChange(string? previousExe, string newExe);
     bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs);
+    bool ConfirmNxmTakeover(string currentHandler);
 }
 
 // ---------------------------------------------------------------------------
@@ -64,6 +65,7 @@ public sealed class GameInfoDto
     public string MinecraftJavaPath { get; set; } = "";
     public string MinecraftJvmArgs { get; set; } = "";
     public string ModrinthProjectType { get; set; } = "mod";
+    public string NexusGameDomain { get; set; } = "";
     public int? CurseForgeGameId { get; set; }
     public int? CurseForgeClassId { get; set; }
     public string LaunchModdedArgs { get; set; } = "";
@@ -82,6 +84,9 @@ public sealed class SettingsInfoDto
     public bool AutoScan { get; set; }
     public bool AutoCheckUpdates { get; set; }
     public bool CfKeySet { get; set; }
+    public bool NexusKeySet { get; set; }
+    public string NexusKeyState { get; set; } = "missing";
+    public string NexusDownloadMode { get; set; } = "unknown";
     public string Version { get; set; } = "";
     public string DataRoot { get; set; } = "";
     public string LogFile { get; set; } = "";
@@ -177,6 +182,9 @@ public sealed class InstalledItemDto
     public string Source { get; set; } = "";
     public string SourceName { get; set; } = "";
     public string Version { get; set; } = "";
+    public string FileId { get; set; } = "";
+    public string Author { get; set; } = "";
+    public string PageUrl { get; set; } = "";
     public bool Enabled { get; set; }
     public bool Pinned { get; set; }
     public List<string> Files { get; set; } = new();
@@ -321,7 +329,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.15.0";
+    public const string AppVersion = "0.16.0";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -345,6 +353,8 @@ public sealed partial class AppBridge
     private CancellationTokenSource? _catalogCts;
     private readonly Dictionary<string, GameScanner.CandidateGroup> _pendingScan = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _pickedExes = new(StringComparer.OrdinalIgnoreCase);
+    private string _nexusKeyState = NexusKeyStore.HasKey ? "unverified" : "missing";
+    private string _nexusDownloadMode = "unknown";
     private static readonly string[] MrpackExportExtensions = { ".mrpack", ".zip" };
     private static readonly string[] ShareExportExtensions = { ".kiwiprofile" };
 
@@ -1065,6 +1075,24 @@ public sealed partial class AppBridge
             case "saveGame":
                 return SaveGame(a);
 
+            case "nexusStatus":
+                return NexusStatus();
+
+            case "saveNexusKey":
+                return await SaveNexusKeyAsync(ArgStr(a, "key"));
+
+            case "nexusVerifyKey":
+                return await VerifyNexusKeyAsync();
+
+            case "nexusGames":
+                return await NexusGamesAsync();
+
+            case "nexusRegisterProtocol":
+                return NexusRegisterProtocol();
+
+            case "nexusUiReady":
+                return NexusUiReady();
+
             case "saveSettings":
             {
                 if (a.TryGetProperty("autoScan", out var auto) && (auto.ValueKind == JsonValueKind.True || auto.ValueKind == JsonValueKind.False))
@@ -1271,6 +1299,7 @@ public sealed partial class AppBridge
             MinecraftJavaPath = g.MinecraftJavaPath ?? "",
             MinecraftJvmArgs = g.MinecraftJvmArgs ?? "",
             ModrinthProjectType = g.ModrinthProjectType ?? "mod",
+            NexusGameDomain = g.NexusGameDomain ?? "",
             CurseForgeGameId = g.CurseForgeGameId,
             CurseForgeClassId = g.CurseForgeClassId,
             LaunchModdedArgs = g.LaunchModdedArgs ?? "",
@@ -1290,6 +1319,9 @@ public sealed partial class AppBridge
         AutoScan = _settings.AutoScan,
         AutoCheckUpdates = _settings.AutoCheckUpdates,
         CfKeySet = !string.IsNullOrWhiteSpace(_settings.CurseForgeApiKey),
+        NexusKeySet = NexusKeyStore.HasKey,
+        NexusKeyState = _nexusKeyState,
+        NexusDownloadMode = _nexusDownloadMode,
         Version = AppVersion,
         DataRoot = AppPaths.Root,
         LogFile = AppPaths.LogFile,
@@ -1319,6 +1351,9 @@ public sealed partial class AppBridge
                 Source = m.Source,
                 SourceName = ModSources.DisplayName(m.Source),
                 Version = m.VersionNumber,
+                FileId = m.FileId ?? "",
+                Author = m.Author ?? "",
+                PageUrl = m.PageUrl ?? "",
                 Enabled = m.Enabled,
                 Pinned = m.Pinned,
                 Files = m.Files.ToList(),
@@ -2195,6 +2230,14 @@ public sealed partial class AppBridge
         }
         game.MinecraftVersion = mcCatalogVer;
         game.ModrinthProjectType = string.IsNullOrWhiteSpace(ArgStr(f, "modrinthProjectType")) ? "mod" : ArgStr(f, "modrinthProjectType");
+        if (f.TryGetProperty("nexusGameDomain", out var ngEl) && ngEl.ValueKind == JsonValueKind.String)
+        {
+            var ng = (ngEl.GetString() ?? "").Trim().ToLowerInvariant();
+            if (ng.Length > 0 && !NexusSource.IsValidDomain(ng))
+                throw new InvalidOperationException("Domaine de jeu Nexus invalide (exemple : skyrimspecialedition, fallout4).");
+            game.NexusGameDomain = ng;
+        }
+        else if (existing == null) game.NexusGameDomain = "";
         game.CurseForgeGameId = ArgNullableInt(f, "curseForgeGameId");
         game.CurseForgeClassId = ArgNullableInt(f, "curseForgeClassId");
         game.SteamAppId = ArgNullableInt(f, "steamAppId");

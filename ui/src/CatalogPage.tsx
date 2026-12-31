@@ -556,7 +556,17 @@ function ModDetail(props: CatalogPageProps & { mod: CatalogItem; onBack: () => v
                   <ExternalLink size={15} />
                 </button>
               )}
+              {mod.sourceId === "nexus" && mod.pageUrl && (
+                <button className="btn h-9 px-3" title="Ouvrir la page du mod sur Nexus Mods" onClick={() => external.open(mod.pageUrl)}>
+                  <ExternalLink size={14} /> Ouvrir sur Nexus
+                </button>
+              )}
             </div>
+            {mod.sourceId === "nexus" && (
+              <div className="text-[11px] text-faint text-right max-w-[230px] leading-snug">
+                Téléchargement direct essayé d'abord ; si 403, utilise « Ouvrir sur Nexus » puis « Télécharger avec le gestionnaire de mods » (nxm://).
+              </div>
+            )}
             {incompatible ? (
               <span className="badge bg-danger/10 text-danger border border-danger/25 h-9 px-3 text-[12px]">
                 <AlertTriangle size={13} /> Incompatible

@@ -320,7 +320,8 @@ public static class TrashStore
             var restored = new InstalledMod
             {
                 Namespace = meta.Namespace, Name = meta.Name, FullName = meta.FullName, ProjectId = meta.ProjectId, VersionNumber = meta.VersionNumber,
-                Source = meta.Source, DownloadUrl = meta.DownloadUrl, Dependencies = meta.Dependencies.ToList(), Files = meta.Files.ToList(),
+                Source = meta.Source, DownloadUrl = meta.DownloadUrl, FileId = meta.FileId ?? "", Author = meta.Author ?? "", PageUrl = meta.PageUrl ?? "",
+                Dependencies = meta.Dependencies.ToList(), Files = meta.Files.ToList(),
                 Enabled = true, InstalledAt = meta.InstalledAt, Pinned = meta.Pinned
             };
             mods.Add(restored);

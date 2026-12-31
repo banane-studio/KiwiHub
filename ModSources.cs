@@ -58,7 +58,8 @@ public static class ModSources
     public static readonly ThunderstoreSource Thunderstore = new();
     public static readonly ModrinthSource Modrinth = new();
     public static readonly CurseForgeSource CurseForge = new();
-    public static readonly IReadOnlyList<IModSource> All = new IModSource[] { Thunderstore, Modrinth, CurseForge };
+    public static readonly NexusSource Nexus = new();
+    public static readonly IReadOnlyList<IModSource> All = new IModSource[] { Thunderstore, Modrinth, CurseForge, Nexus };
 
     public static IModSource? Get(string? id) =>
         All.FirstOrDefault(s => s.Id.Equals(id ?? "", StringComparison.OrdinalIgnoreCase));
@@ -68,6 +69,7 @@ public static class ModSources
         "thunderstore" => "Thunderstore",
         "modrinth" => "Modrinth",
         "curseforge" => "CurseForge",
+        "nexus" => "Nexus Mods",
         "local" => "Local",
         _ => id ?? ""
     };
@@ -84,6 +86,7 @@ public static class ModSources
         {
             list.Add(Thunderstore);
         }
+        if (Nexus.Supports(game)) list.Add(Nexus);
         return list;
     }
 }
@@ -159,7 +162,7 @@ public static class HttpDownloader
     {
         var handler = new HttpClientHandler { AllowAutoRedirect = allowAutoRedirect };
         var c = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("KiwiHub/0.15");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("KiwiHub/" + AppBridge.AppVersion);
         return c;
     }
 

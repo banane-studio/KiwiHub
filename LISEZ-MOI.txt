@@ -1,4 +1,4 @@
-KiwiHub 0.15 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Minecraft Java)
+KiwiHub 0.16 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -6,10 +6,30 @@ Lancer : double-clic sur KiwiHub.exe (dans dist\). Rien d'autre a installer : le
 Minecraft : Java 8 (1.7.10-1.16.5), Java 16 (1.17), Java 17 (1.18-1.20.4), Java 21 (1.20.5-1.21.x) ou Java 25 (26.x)
 selon la version a lancer ; KiwiHub detecte les runtimes Mojang (.minecraft\runtime) et les JDK/JRE systeme, et installe
 en un clic les runtimes officiels Mojang manquants depuis l'onglet Java.
-Donnees : %APPDATA%\KiwiHub\ (settings.json, cache\, backups\, profiles\, trash\, kiwihub.log).
+Donnees : %APPDATA%\KiwiHub\ (settings.json, secrets\nexus.dpapi chiffre DPAPI, cache\, backups\, profiles\, trash\, kiwihub.log).
 Minecraft : .minecraft\kiwihub-runtimes.json retient les runtimes installes par KiwiHub ; .minecraft\runtime partage avec le launcher officiel.
 WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
+
+Nouveautes 0.16
+----------------
+- Source Nexus Mods (API REST v3 + liste des jeux GraphQL v2) : catalogue, tendances/recents, details,
+  versions et installation dans les profils existants. Les endpoints v3 utilises sont marques
+  Experimental dans la doc officielle ; les erreurs sont claires si leur format change.
+- Cle API Nexus fournie par l'utilisateur, chiffree avec DPAPI (utilisateur Windows) dans
+  %APPDATA%\KiwiHub\secrets\nexus.dpapi ; jamais en clair dans settings.json, les logs ou les captures.
+- Telechargement Nexus : essai du lien direct sans cle d'abord ; si 403, bascule sur le protocole
+  nxm:// (enregistrement HKCU optionnel apres confirmation, sans voler un gestionnaire existant,
+  instance unique et transmission du lien a l'app ouverte). Bouton « Ouvrir sur Nexus » disponible.
+- Description Nexus BBCode convertie sans HTML brut ni scripts ; liens externes http/https uniquement ;
+  images limitees aux domaines nexusmods.com.
+- Mapping du jeu Nexus par liste GraphQL (avec correspondance aux jeux KiwiHub) ou saisie manuelle du
+  game_domain. Mises a jour manuelles via la comparaison de versions existante.
+- Installation Nexus : sauvegarde TrashStore de l'ancienne version avant remplacement et rollback en
+  cas d'echec, uniquement pour Nexus. Fichier nxm verifie comme appartenant bien au mod avant telechargement.
+- Erreurs 401/403/429/451/410, quotas horaires/journaliers via en-tetes si presents, retry avec backoff
+  court sur 429/5xx. Aucun scraping ni rehébergement du catalogue ; cache court (15 min) de l'affichage.
+- Version 0.16.0.
 
 Nouveautes 0.15
 ----------------

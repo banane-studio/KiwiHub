@@ -385,6 +385,9 @@ public sealed class InstalledMod
     public string VersionNumber { get; set; } = "";
     public string Source { get; set; } = "thunderstore";
     public string DownloadUrl { get; set; } = "";
+    public string FileId { get; set; } = "";
+    public string Author { get; set; } = "";
+    public string PageUrl { get; set; } = "";
     public List<string> Dependencies { get; set; } = new();
     public List<string> Files { get; set; } = new();
     public bool Enabled { get; set; } = true;

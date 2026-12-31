@@ -83,6 +83,8 @@ export function sourceStyle(sourceId: string): SourceStyle {
       return { label: "Modrinth", className: "bg-emerald-400/10 text-emerald-300 border border-emerald-400/20" };
     case "curseforge":
       return { label: "CurseForge", className: "bg-orange-400/10 text-orange-300 border border-orange-400/20" };
+    case "nexus":
+      return { label: "Nexus Mods", className: "bg-amber-400/10 text-amber-300 border border-amber-400/20" };
     default:
       return { label: sourceId || "Local", className: "bg-white/5 text-ink-soft border border-line" };
   }

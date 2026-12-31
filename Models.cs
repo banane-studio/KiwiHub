@@ -77,6 +77,7 @@ public sealed class GameConfig
     public int? CurseForgeGameId { get; set; }
     public int? CurseForgeClassId { get; set; }
     public string ModrinthProjectType { get; set; } = "mod";
+    public string NexusGameDomain { get; set; } = ""; // ex. skyrimspecialedition, saisie manuelle ou choisie via GraphQL games
 
     // v0.6+ : origine et moteur (renseignes par la detection, modifiables)
     public string Origin { get; set; } = ""; // steam, epic, ubisoft, rockstar, gog, ea, battlenet, xbox, amazon, itch, registry, disk, "" (manuel)
@@ -119,6 +120,7 @@ public sealed class CatalogMod
     public List<CatalogVersion> Versions { get; set; } = new();
     public string LatestVersionLabel { get; set; } = "";
     public string? Slug { get; set; }
+    public string SourceUid { get; set; } = ""; // identifiant propre a la source (ex. UID composite Nexus)
 
     [JsonIgnore] public CatalogVersion? Latest => Versions.Count > 0 ? Versions[0] : null;
     [JsonIgnore] public string DisplayVersion => Latest?.Version ?? (LatestVersionLabel.Length > 0 ? LatestVersionLabel : "-");
@@ -142,6 +144,10 @@ public sealed class CatalogVersion
     public string? CurseFileId { get; set; }
     public string? ProjectId { get; set; }
     public string? ManualUrl { get; set; }
+    public string FileId { get; set; } = ""; // identifiant fichier/version cote source (Nexus: game_scoped_id)
+    public string GameDomain { get; set; } = ""; // domaine de jeu source (Nexus)
+    public bool SupportsModManagers { get; set; } = true;
+    public string SecurityScanStatus { get; set; } = "cleared";
 }
 
 public sealed class CatalogResult

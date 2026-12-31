@@ -18,7 +18,7 @@ import {
   X
 } from "lucide-react";
 import { call } from "./bridge";
-import type { AppState, CommunityOption, DetectedGameInfo, GameFields, GameInfo, InstallProgress, ScanCandidatesPayload, ScanProgress, SourceInfo } from "./types";
+import type { AppState, CommunityOption, DetectedGameInfo, GameFields, GameInfo, InstallProgress, NexusGamesPayload, ScanCandidatesPayload, ScanProgress, SourceInfo } from "./types";
 import { Checkbox, EmptyState, Field, ModIcon, Modal, PoseImg, Spinner, cn, Fold, fmtDate, fmtDateShort, fmtNum, sourceStyle } from "./lib";
 
 // ---------------------------------------------------------------------------
@@ -496,6 +496,9 @@ export function GameEditModal({
   const [moddedArgs, setModdedArgs] = useState(existing?.launchModdedArgs ?? "");
   const [vanillaArgs, setVanillaArgs] = useState(existing?.launchVanillaArgs ?? "");
   const [profileRoot, setProfileRoot] = useState(existing?.profileRoot ?? "");
+  const [nexusGameDomain, setNexusGameDomain] = useState(existing?.nexusGameDomain ?? "");
+  const [nexusGames, setNexusGames] = useState<NexusGamesPayload | null>(null);
+  const [nexusGamesLoading, setNexusGamesLoading] = useState(false);
   const [detect, setDetect] = useState<DetectExeResult | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [verify, setVerify] = useState<VerifyCommunityResult | null>(null);
@@ -545,6 +548,22 @@ export function GameEditModal({
       if (r.ok) setProfileRoot(r.message);
     } catch {
       /* ignore */
+    }
+  }
+
+  async function loadNexusGames() {
+    setNexusGamesLoading(true);
+    try {
+      const r = await call<NexusGamesPayload>("nexusGames");
+      setNexusGames(r);
+      if (r.ok && nexusGameDomain.trim().length === 0) {
+        const byName = r.games.find((g) => Fold(g.name) === Fold(name.trim()) && g.name.trim().length > 0);
+        if (byName) setNexusGameDomain(byName.domainName);
+      }
+    } catch (e: any) {
+      setNexusGames({ ok: false, error: e?.message ?? "Liste des jeux Nexus indisponible.", games: [] });
+    } finally {
+      setNexusGamesLoading(false);
     }
   }
 
@@ -598,6 +617,7 @@ export function GameEditModal({
         minecraftJavaPath: existing?.minecraftJavaPath ?? "",
         minecraftJvmArgs: existing?.minecraftJvmArgs ?? "",
         modrinthProjectType: mcProject,
+        nexusGameDomain: nexusGameDomain.trim().toLowerCase(),
         curseForgeGameId: parseInt(cfGame, 10) > 0 ? parseInt(cfGame, 10) : null,
         curseForgeClassId: parseInt(cfClass, 10) > 0 ? parseInt(cfClass, 10) : null,
         steamAppId: parseInt(steamId, 10) > 0 ? parseInt(steamId, 10) : null,
@@ -746,6 +766,43 @@ export function GameEditModal({
             </Field>
           </div>
         )}
+
+        <Field label="Jeu Nexus Mods (optionnel)" className="mt-3" hint="Domaine officiel nexusmods.com (ex. skyrimspecialedition). Saisie manuelle toujours possible si la liste GraphQL est indisponible.">
+          <div className="flex gap-2">
+            <input
+              className="input font-mono text-[12px] flex-1"
+              value={nexusGameDomain}
+              onChange={(e) => setNexusGameDomain(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""))}
+              placeholder="ex. skyrimspecialedition"
+              list="nexus-games-list"
+              spellCheck={false}
+            />
+            <button className="btn" onClick={loadNexusGames} disabled={nexusGamesLoading} type="button">
+              {nexusGamesLoading ? <Spinner size={14} /> : <Search size={14} />}
+              Charger les jeux Nexus
+            </button>
+          </div>
+          {nexusGames && nexusGames.ok && (
+            <datalist id="nexus-games-list">
+              {nexusGames.games.map((g) => (
+                <option key={g.domainName} value={g.domainName}>
+                  {g.name}{g.matchedGameName ? ` — associé à ${g.matchedGameName}` : ""}
+                </option>
+              ))}
+            </datalist>
+          )}
+          {nexusGames && !nexusGames.ok && (
+            <div className="text-[11.5px] text-warn mt-1.5">{nexusGames.error} Tu peux saisir le game_domain à la main ci-dessus.</div>
+          )}
+          {nexusGames && nexusGames.ok && nexusGameDomain.trim().length > 0 && (() => {
+            const found = nexusGames.games.find((g) => g.domainName === nexusGameDomain.trim().toLowerCase());
+            return (
+              <div className="text-[11.5px] text-muted mt-1.5">
+                {found ? `${found.name}${found.matchedGameName ? ` — associé à ${found.matchedGameName}` : ""}` : "Domaine saisi manuellement (non trouvé dans la liste chargée)."}
+              </div>
+            );
+          })()}
+        </Field>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
           <Field label="Steam">

@@ -28,7 +28,7 @@ import {
   UserRound
 } from "lucide-react";
 import { call, hasHost, on } from "./bridge";
-import type { AppState, CatalogPayload, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
+import type { AppState, CatalogPayload, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmResult, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
 import CatalogPage from "./CatalogPage";
 import GameConsole from "./GameConsole";
 import GuidePage from "./GuidePage";
@@ -125,6 +125,7 @@ function fullFields(g: GameInfo): GameFields {
     minecraftJavaPath: g.minecraftJavaPath ?? "",
     minecraftJvmArgs: g.minecraftJvmArgs ?? "",
     modrinthProjectType: g.modrinthProjectType,
+    nexusGameDomain: g.nexusGameDomain ?? "",
     curseForgeGameId: g.curseForgeGameId,
     curseForgeClassId: g.curseForgeClassId,
     steamAppId: g.steamAppId,
@@ -380,6 +381,7 @@ export default function App() {
             }
           })
           .catch(() => {});
+        void call("nexusUiReady").catch(() => {});
       })
       .catch((e) => {
         if (!cancelled) setBootError(e?.message ?? String(e));
@@ -424,6 +426,16 @@ export default function App() {
         return next.length > 2500 ? next.slice(next.length - 2500) : next;
       });
     });
+    const off7 = on("nexusNxmResult", (r: NexusNxmResult) => {
+      if (r.state) setState(r.state);
+      if (r.ok) {
+        toast("success", "Mod Nexus installé", r.message);
+        void loadInstalled(false);
+        setPage("installed");
+      } else {
+        toast("error", "Lien nxm:// refusé", r.message);
+      }
+    });
     return () => {
       cancelled = true;
       off1();
@@ -432,6 +444,7 @@ export default function App() {
       off4();
       off5();
       off6();
+      off7();
     };
   }, []);
 
