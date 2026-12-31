@@ -470,12 +470,14 @@ const LOADERS: { id: string; name: string }[] = [
 export function GameEditModal({
   existing,
   prefill,
+  focusNexus,
   onClose,
   onSaved,
   onToast
 }: {
   existing: GameInfo | null;
   prefill?: { name: string; community: string } | null;
+  focusNexus?: boolean;
   onClose: () => void;
   onSaved: (state: AppState, name: string, isNew: boolean) => void;
   onToast: (kind: "success" | "error" | "info", title: string, message?: string) => void;
@@ -507,11 +509,28 @@ export function GameEditModal({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [nexusSpotlight, setNexusSpotlight] = useState(false);
+  const nexusFieldRef = useRef<HTMLDivElement>(null);
+  const nexusInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (exe.trim().length > 0) void runDetect(exe);
     else if (isNew && prefill?.community) void verifyCommunity();
   }, []);
+
+  useEffect(() => {
+    if (!focusNexus) return;
+    const scrollTimer = window.setTimeout(() => {
+      nexusFieldRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+      nexusInputRef.current?.focus({ preventScroll: true });
+      setNexusSpotlight(true);
+    }, 80);
+    const spotlightTimer = window.setTimeout(() => setNexusSpotlight(false), 2400);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(spotlightTimer);
+    };
+  }, [focusNexus]);
 
   async function runDetect(path: string) {
     setDetecting(true);
@@ -767,9 +786,15 @@ export function GameEditModal({
           </div>
         )}
 
-        <Field label="Jeu Nexus Mods (optionnel)" className="mt-3" hint="Domaine officiel nexusmods.com (ex. skyrimspecialedition). Saisie manuelle toujours possible si la liste GraphQL est indisponible.">
+        <div
+          ref={nexusFieldRef}
+          data-field="nexus"
+          className={cn("mt-3 rounded-[12px] transition-all duration-300", nexusSpotlight && "-mx-2 px-2 py-1 ring-2 ring-kiwi/45 bg-kiwi/[0.04]")}
+        >
+        <Field label="Jeu Nexus Mods (optionnel)" className={cn(nexusSpotlight && "mt-1")} hint="Domaine officiel nexusmods.com (ex. skyrimspecialedition). Saisie manuelle toujours possible si la liste GraphQL est indisponible.">
           <div className="flex gap-2">
             <input
+              ref={nexusInputRef}
               className="input font-mono text-[12px] flex-1"
               value={nexusGameDomain}
               onChange={(e) => setNexusGameDomain(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""))}
@@ -803,6 +828,8 @@ export function GameEditModal({
             );
           })()}
         </Field>
+        <div className="text-[11.5px] text-faint mt-1.5 leading-relaxed">Nom du jeu dans l'adresse nexusmods.com/..., par exemple sonsoftheforest</div>
+        </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
           <Field label="Steam">

@@ -2456,7 +2456,7 @@ function GameAvatar({ name, size = 42 }: { name: string; size?: number }) {
   );
 }
 
-export function GamesCatalogPage({ configuredGames, onAdd, onOpen }: { configuredGames: GameInfo[]; onAdd: (prefill: { name: string; community: string }) => void; onOpen: (key: string) => void }) {
+export function GamesCatalogPage({ configuredGames, onAdd, onEdit }: { configuredGames: GameInfo[]; onAdd: (prefill: { name: string; community: string }) => void; onEdit: (key: string) => void }) {
   const [items, setItems] = useState<GameCatalogItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
@@ -2507,7 +2507,7 @@ export function GamesCatalogPage({ configuredGames, onAdd, onOpen }: { configure
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-semibold">Tous les jeux couverts par Thunderstore</div>
           <div className="text-[12px] text-muted mt-0.5">
-            Choisis un jeu pour l'ajouter à KiwiHub (nom et catalogue pré-remplis, il reste à indiquer l'exécutable) ou ouvre-le s'il est déjà configuré.
+            Choisis un jeu pour l'ajouter à KiwiHub (nom et catalogue pré-remplis, il reste à indiquer l'exécutable) ou modifie-le s'il est déjà configuré.
           </div>
         </div>
         {items && (
@@ -2564,8 +2564,8 @@ export function GamesCatalogPage({ configuredGames, onAdd, onOpen }: { configure
                     <div className="text-[11px] text-faint font-mono truncate mt-0.5">{c.identifier}</div>
                   </div>
                   {key ? (
-                    <button className="btn btn-sm shrink-0" onClick={() => onOpen(key)}>
-                      Ouvrir
+                    <button className="btn btn-sm shrink-0" onClick={() => onEdit(key)}>
+                      <Pencil size={13} /> Modifier
                     </button>
                   ) : (
                     <button className="btn btn-sm btn-primary shrink-0" onClick={() => onAdd({ name: c.name, community: c.identifier })}>

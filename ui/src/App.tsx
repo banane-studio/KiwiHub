@@ -197,7 +197,7 @@ export default function App() {
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [prompt, setPrompt] = useState<{ title: string; label: string; initial?: string; hint?: string; confirmLabel?: string; onSubmit: (v: string) => Promise<void> } | null>(null);
   const [scan, setScan] = useState<ScanUiState>({ running: false, progress: null, result: null, error: null, open: false });
-  const [gameEdit, setGameEdit] = useState<{ game: GameInfo | null; prefill?: { name: string; community: string } | null } | null>(null);
+  const [gameEdit, setGameEdit] = useState<{ game: GameInfo | null; prefill?: { name: string; community: string } | null; focusNexus?: boolean } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [progress, setProgress] = useState<InstallProgress | null>(null);
   const [updatesProgress, setUpdatesProgress] = useState<{ active: boolean; text?: string } | null>(null);
@@ -1471,7 +1471,7 @@ export default function App() {
                   onCommand={(v) => void showCommand(v)}
                   onWorlds={() => setWorldsOpen(true)}
                 />
-                <CatalogHint game={game} onOpenSettings={() => setPage("settings")} />
+                <CatalogHint game={game} onOpenSettings={() => setPage("settings")} onOpenNexusEdit={() => setGameEdit({ game, focusNexus: true })} />
                 <CatalogPage
                   game={game}
                   profile={activeProfile}
@@ -1507,7 +1507,10 @@ export default function App() {
             <GamesCatalogPage
               configuredGames={state.games}
               onAdd={(prefill) => setGameEdit({ game: null, prefill })}
-              onOpen={(key) => void selectGame(key)}
+              onEdit={(key) => {
+                const g = state.games.find((x) => x.key === key);
+                if (g) setGameEdit({ game: g });
+              }}
             />
           )}
 
@@ -1669,6 +1672,7 @@ export default function App() {
         <GameEditModal
           existing={gameEdit.game}
           prefill={gameEdit.prefill}
+          focusNexus={gameEdit.focusNexus}
           onClose={() => setGameEdit(null)}
           onToast={toast}
           onSaved={(s, name, isNew) => {
@@ -1881,7 +1885,7 @@ function OnboardingModal({
   );
 }
 
-function CatalogHint({ game, onOpenSettings }: { game: GameInfo; onOpenSettings: () => void }) {
+function CatalogHint({ game, onOpenSettings, onOpenNexusEdit }: { game: GameInfo; onOpenSettings: () => void; onOpenNexusEdit: () => void }) {
   const noCatalog = game.sources.length === 0;
   const nexusLinked = !!game.nexusGameDomain.trim() || game.sources.some((s) => s.id === "nexus");
   if (!noCatalog && nexusLinked) return null;
@@ -1901,8 +1905,11 @@ function CatalogHint({ game, onOpenSettings }: { game: GameInfo; onOpenSettings:
       {!nexusLinked && (
         <div className="rounded-[12px] border border-line bg-white/[0.02] px-4 py-2.5 flex items-center gap-3" data-hint="nexus-link">
           <div className="text-[12px] text-muted flex-1">
-            Nexus n'est pas disponible pour ce jeu.
+            Nexus n'est pas disponible pour ce jeu. Ajoute son domaine Nexus pour voir aussi ses mods ici.
           </div>
+          <button className="btn btn-sm" onClick={onOpenNexusEdit}>
+            Relier à Nexus
+          </button>
         </div>
       )}
     </div>
