@@ -46,6 +46,7 @@ export interface GameInfo {
   sources: SourceInfo[];
   isMinecraft: boolean;
   isModdable: boolean;
+  artworkDataUrl: string;
 }
 
 export interface SettingsInfo {
@@ -96,6 +97,13 @@ export interface WebState {
   canGoForward: boolean;
   loading: boolean;
   error: string;
+  blockedRequests: number;
+}
+
+export interface WebPrefs {
+  trackingLevel: string;
+  adBlockEnabled: boolean;
+  favoriteGames: string[];
 }
 
 export interface AppState {
@@ -106,6 +114,7 @@ export interface AppState {
   favorites: string[];
   settings: SettingsInfo;
   modules: ModuleInfo[];
+  webPrefs: WebPrefs;
 }
 
 export interface CatalogItem {
