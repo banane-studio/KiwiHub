@@ -2905,7 +2905,7 @@ public static class SelfTest
                 const string version555Json = """{"data":{"id":"vid-555","file":{"id":"777","name":"testmod-1.2.zip"},"position":"1","game_scoped_id":"555","name":"Test Mod 1.2","version":"1.2","category":"main","uploaded_at":"2026-02-03T04:05:06Z","manifest_url":null,"is_primary":true,"supports_mod_managers":true,"security_scan_status":"cleared","size_in_bytes":1234}}""";
                 const string versionsJson = """{"data":{"versions":[{"id":"vid-555","file":{"id":"777","name":"testmod-1.2.zip"},"position":"1","game_scoped_id":"555","name":"Test Mod 1.2","version":"1.2","category":"main","uploaded_at":"2026-02-03T04:05:06Z","manifest_url":null,"supports_mod_managers":true,"security_scan_status":"cleared","size_in_bytes":1234,"stats":{},"description":"ok"},{"id":"vid-556","file":{"id":"777","name":"testmod-1.1.zip"},"position":"2","game_scoped_id":"556","name":"Test Mod 1.1","version":"1.1","category":"old_version","uploaded_at":"2026-01-01T00:00:00Z","manifest_url":null,"supports_mod_managers":true,"security_scan_status":"quarantined","size_in_bytes":1000,"stats":{},"description":"bad"}]}}""";
                 const string filesJson = """{"data":{"mod_files":[{"id":"777","name":"testmod-1.2.zip","is_active":true,"versions_count":1}]}}""";
-                const string linkJson = """{"data":{"links":[{"name":"CDN","short_name":"cdn","url":"https://files.example.nexusmods.com/signed/testmod-1.2.zip"}],"expires_at":"2026-12-31T23:00:00Z"}}""";
+                const string linkJson = """{"data":{"links":[{"name":"CDN","short_name":"cdn","url":"https://cdn.example.test/signed/testmod-1.2.zip"}],"expires_at":"2026-12-31T23:00:00Z"}}""";
                 const string gamesGqlJson = """{"data":{"games":{"totalCount":1,"nodes":[{"id":"1704","domainName":"skyrimspecialedition","name":"Skyrim Special Edition"}]}}}""";
 
                 var seen = new List<(string Method, string Url, string? Key, string? AppName, string? AppVersion, string? Ua, string? Body)>();
@@ -2985,7 +2985,7 @@ public static class SelfTest
                 var freeProbe = await nxNxmOnly.ProbeDirectDownloadAsync("skyrimspecialedition", "555");
                 string nxmRequiredMsg = "";
                 try { await nxNxmOnly.DownloadAsync(new CatalogVersion { Version = "1.2", FileId = "555", GameDomain = "skyrimspecialedition", ManualUrl = "https://www.nexusmods.com/skyrimspecialedition/mods/12604" }, "x.zip", 10); } catch (Exception ex) { nxmRequiredMsg = ex.Message; }
-                Check(sb, ref errors, "Nexus : 200 sans cle = direct ; 403 = bascule nxm:// (aucun statut Premium affirme)", direct.Direct && direct.Url.Contains("files.example.nexusmods.com") && freeProbe.RequiresNxm && !freeProbe.Direct && nxmRequiredMsg.Contains("nxm://") && nxmRequiredMsg.Contains("gestionnaire de mods"),
+                Check(sb, ref errors, "Nexus : 200 sans cle = direct ; 403 = bascule nxm:// (aucun statut Premium affirme)", direct.Direct && direct.Url.Contains("cdn.example.test") && freeProbe.RequiresNxm && !freeProbe.Direct && nxmRequiredMsg.Contains("nxm://") && nxmRequiredMsg.Contains("gestionnaire de mods"),
                     $"direct={direct.Direct} nxm={freeProbe.RequiresNxm} msg={nxmRequiredMsg}");
 
                 // Quotas 429 + retry/backoff, quota long sans attente, headers X-RL
