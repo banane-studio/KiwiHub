@@ -241,7 +241,7 @@ public sealed class ThunderstoreSource : IModSource
             PageSize = size,
             HasMore = page * size < total,
             CategoryOptions = cats,
-            Message = $"{total} mod(s) - Thunderstore ({game.Community})"
+            Message = $"{total} mods - Thunderstore ({game.Community})"
         };
     }
 

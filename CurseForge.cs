@@ -141,7 +141,7 @@ public sealed class CurseForgeSource : IModSource
             PageSize = pageSize,
             HasMore = page * pageSize < total && mods.Count > 0,
             CategoryOptions = cats,
-            Message = $"{mods.Count} sur {total} mod(s) - CurseForge ({game.MinecraftLoader} {game.MinecraftVersion})".Replace("  ", " ").Replace(" )", ")")
+            Message = $"{mods.Count} sur {total} mods - CurseForge ({game.MinecraftLoader} {game.MinecraftVersion})".Replace("  ", " ").Replace(" )", ")")
         };
         lock (_searchSync)
         {

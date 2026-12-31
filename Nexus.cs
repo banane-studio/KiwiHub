@@ -543,7 +543,7 @@ public sealed class NexusSource : IModSource
             Page = page,
             PageSize = pageSize,
             HasMore = hasMore,
-            Message = total > 0 ? $"{list.Count} sur {total} mod(s) - Nexus Mods ({domain})" : $"{list.Count} mod(s) - Nexus Mods ({domain})"
+            Message = total > 0 ? $"{list.Count} sur {total} mods - Nexus Mods ({domain})" : $"{list.Count} mods - Nexus Mods ({domain})"
         };
         lock (_searchSync)
         {

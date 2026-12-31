@@ -219,7 +219,7 @@ public sealed class ModrinthSource : IModSource
         var result = new CatalogResult
         {
             Mods = mods, TotalHits = total, Page = page, PageSize = size, HasMore = offset + mods.Count < total,
-            Message = $"{total} mod(s) - Modrinth ({game.MinecraftLoader} {game.MinecraftVersion})".Replace("  ", " ").Replace(" )", ")")
+            Message = $"{total} mods - Modrinth ({game.MinecraftLoader} {game.MinecraftVersion})".Replace("  ", " ").Replace(" )", ")")
         };
         lock (_searchSync)
         {
