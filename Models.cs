@@ -77,6 +77,7 @@ public sealed class GameConfig
     public int? CurseForgeGameId { get; set; }
     public int? CurseForgeClassId { get; set; }
     public string ModrinthProjectType { get; set; } = "mod";
+    public string NexusGameDomain { get; set; } = ""; // ex. skyrimspecialedition, saisie manuelle ou choisie via GraphQL games
 
     // v0.6+ : origine et moteur (renseignes par la detection, modifiables)
     public string Origin { get; set; } = ""; // steam, epic, ubisoft, rockstar, gog, ea, battlenet, xbox, amazon, itch, registry, disk, "" (manuel)
@@ -119,6 +120,7 @@ public sealed class CatalogMod
     public List<CatalogVersion> Versions { get; set; } = new();
     public string LatestVersionLabel { get; set; } = "";
     public string? Slug { get; set; }
+    public string SourceUid { get; set; } = ""; // identifiant propre a la source (ex. UID composite Nexus)
 
     [JsonIgnore] public CatalogVersion? Latest => Versions.Count > 0 ? Versions[0] : null;
     [JsonIgnore] public string DisplayVersion => Latest?.Version ?? (LatestVersionLabel.Length > 0 ? LatestVersionLabel : "-");
@@ -142,6 +144,10 @@ public sealed class CatalogVersion
     public string? CurseFileId { get; set; }
     public string? ProjectId { get; set; }
     public string? ManualUrl { get; set; }
+    public string FileId { get; set; } = ""; // identifiant fichier/version cote source (Nexus: game_scoped_id)
+    public string GameDomain { get; set; } = ""; // domaine de jeu source (Nexus)
+    public bool SupportsModManagers { get; set; } = true;
+    public string SecurityScanStatus { get; set; } = "cleared";
 }
 
 public sealed class CatalogResult
@@ -152,6 +158,55 @@ public sealed class CatalogResult
     public bool Offline { get; set; }
     public string Message { get; set; } = "";
     public int TotalHits { get; set; }
+    public int Page { get; set; } = 1;
+    public int PageSize { get; set; } = 24;
+    public bool HasMore { get; set; }
+    public List<CatalogCategoryOption> CategoryOptions { get; set; } = new();
+}
+
+public sealed class CatalogCategoryOption
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+}
+
+/// <summary>Demande de recherche/tri/filtre commune aux sources (filtres serveur ou locaux selon la source).</summary>
+public sealed class CatalogSearchRequest
+{
+    public string Query { get; set; } = "";
+    public string Sort { get; set; } = "downloads";
+    public bool Descending { get; set; } = true;
+    public List<string> Categories { get; set; } = new();
+    public List<string> ExcludeCategories { get; set; } = new();
+    public List<string> Loaders { get; set; } = new();
+    public List<string> ContentTypes { get; set; } = new();
+    public long MinDownloads { get; set; }
+    public int UpdatedWithinDays { get; set; }
+    public int Page { get; set; } = 1;
+    public int PageSize { get; set; } = 24;
+
+    public CatalogSearchRequest Clone() => new()
+    {
+        Query = Query, Sort = Sort, Descending = Descending,
+        Categories = new List<string>(Categories), ExcludeCategories = new List<string>(ExcludeCategories),
+        Loaders = new List<string>(Loaders), ContentTypes = new List<string>(ContentTypes),
+        MinDownloads = MinDownloads, UpdatedWithinDays = UpdatedWithinDays, Page = Page, PageSize = PageSize
+    };
+}
+
+/// <summary>Ce que la source sait reellement filtrer/trier cote serveur (ou localement pour Thunderstore).</summary>
+public sealed class CatalogSearchCapabilities
+{
+    public bool ServerSearch { get; set; }
+    public List<string> SortFields { get; set; } = new();
+    public bool SortDirection { get; set; }
+    public bool Categories { get; set; }
+    public bool ExcludeCategories { get; set; }
+    public bool Loaders { get; set; }
+    public bool ContentTypes { get; set; }
+    public bool MinDownloads { get; set; }
+    public bool Freshness { get; set; }
+    public int MaxCategories { get; set; }
 }
 
 public sealed class ModDetails

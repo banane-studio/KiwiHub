@@ -18,6 +18,9 @@ public sealed class CurseForgeSource : IModSource
     private const int MaxPages = 5;
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(15);
 
+    private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? _sender;
+    public CurseForgeSource(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null) => _sender = sender;
+
     private static string _apiKey = "";
     public static void SetApiKey(string? key) => _apiKey = (key ?? "").Trim();
     public static bool HasApiKey => _apiKey.Length > 0;
@@ -29,6 +32,124 @@ public sealed class CurseForgeSource : IModSource
     }
 
     public bool Supports(GameConfig game) => game.IsMinecraft;
+
+    public bool HasKey => HasApiKey;
+
+    public CatalogSearchCapabilities Capabilities => new()
+    {
+        ServerSearch = true,
+        SortFields = new() { "downloads", "name", "updated", "newest", "popularity", "rating" },
+        SortDirection = true,
+        Categories = true,
+        ExcludeCategories = false,
+        Loaders = true,
+        ContentTypes = true,
+        MinDownloads = false,
+        Freshness = false,
+        MaxCategories = 10
+    };
+
+    private readonly object _searchSync = new();
+    private readonly Dictionary<string, (DateTimeOffset At, CatalogResult Result)> _searchCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (DateTimeOffset At, List<CatalogCategoryOption> Items)> _categoryCache = new(StringComparer.Ordinal);
+
+    private static int ClassIdForContentType(string? contentType, GameConfig game) => (contentType ?? "").Trim().ToLowerInvariant() switch
+    {
+        "mod" => 6,
+        "modpack" => 4471,
+        "shader" => 6552,
+        "resourcepack" => 12,
+        _ => ClassId(game)
+    };
+
+    private static string? LoaderName(string? loader) => (loader ?? "").Trim().ToLowerInvariant() switch
+    {
+        "forge" => "Forge",
+        "fabric" => "Fabric",
+        "quilt" => "Quilt",
+        "neoforge" => "NeoForge",
+        _ => null
+    };
+
+    private async Task<List<CatalogCategoryOption>> GetCategoriesAsync(GameConfig game, int classId, CancellationToken ct)
+    {
+        var key = GameId(game) + ":" + classId;
+        lock (_searchSync)
+            if (_categoryCache.TryGetValue(key, out var cc) && DateTimeOffset.UtcNow - cc.At < TimeSpan.FromHours(6)) return cc.Items;
+        using var doc = await GetJsonAsync($"{Base}/categories?gameId={GameId(game)}&classId={classId}", ct);
+        var list = new List<CatalogCategoryOption>();
+        if (doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
+            foreach (var c in data.EnumerateArray())
+            {
+                var id = Long(c, "id").ToString();
+                var name = Str(c, "name");
+                if (id != "0" && name.Length > 0) list.Add(new CatalogCategoryOption { Id = id, Name = name });
+            }
+        list.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        lock (_searchSync) _categoryCache[key] = (DateTimeOffset.UtcNow, list);
+        return list;
+    }
+
+    public async Task<CatalogResult> SearchAsync(GameConfig game, CatalogSearchRequest request, CancellationToken ct = default)
+    {
+        if (!HasApiKey) throw new InvalidOperationException("Cle API CurseForge absente. Renseigne-la dans Reglages (champ masque).");
+        var req = (request ?? new CatalogSearchRequest()).Clone();
+        int page = Math.Max(1, req.Page);
+        int pageSize = Math.Clamp(req.PageSize, 1, 50);
+        int classId = ClassIdForContentType(req.ContentTypes.FirstOrDefault(), game);
+        string cacheKey = JsonSerializer.Serialize(req) + "|" + GameId(game) + "|" + classId + "|" + game.MinecraftVersion;
+        lock (_searchSync)
+            if (_searchCache.TryGetValue(cacheKey, out var hit) && DateTimeOffset.UtcNow - hit.At < TimeSpan.FromMinutes(2)) return hit.Result;
+
+        var sortField = (req.Sort ?? "downloads").ToLowerInvariant() switch
+        {
+            "name" => 4,
+            "updated" => 3,
+            "newest" => 11,
+            "popularity" => 2,
+            "rating" => 12,
+            _ => 6
+        };
+        var url = $"{Base}/mods/search?gameId={GameId(game)}&classId={classId}&index={(page - 1) * pageSize}&pageSize={pageSize}&sortField={sortField}&sortOrder={(req.Descending ? "desc" : "asc")}";
+        var ver = (game.MinecraftVersion ?? "").Trim();
+        if (ver.Length > 0 && req.ContentTypes.FirstOrDefault() is not ("modpack" or "shader" or "resourcepack")) url += "&gameVersion=" + Uri.EscapeDataString(ver);
+        var loaders = req.Loaders.Select(LoaderName).Where(x => x != null).Distinct().ToList();
+        if (loaders.Count == 1) url += "&modLoaderType=" + (loaders[0] == "Forge" ? 1 : loaders[0] == "Fabric" ? 4 : loaders[0] == "Quilt" ? 5 : 6);
+        else if (loaders.Count > 1) url += "&modLoaderTypes=" + Uri.EscapeDataString(string.Join(",", loaders));
+        else if (LoaderType(game) is int lt) url += "&modLoaderType=" + lt;
+        if (!string.IsNullOrWhiteSpace(req.Query)) url += "&searchFilter=" + Uri.EscapeDataString(req.Query.Trim());
+        if (req.Categories.Count > 0)
+        {
+            var ids = req.Categories.Where(x => long.TryParse(x, out _)).Distinct().Take(10).ToList();
+            if (ids.Count > 0) url += "&categoryIds=" + Uri.EscapeDataString(string.Join(",", ids));
+        }
+
+        using var doc = await GetJsonAsync(url, ct);
+        var root = doc.RootElement;
+        int total = 0;
+        if (root.TryGetProperty("pagination", out var pag) && pag.TryGetProperty("totalCount", out var tc) && tc.TryGetInt32(out var totalCount)) total = totalCount;
+        var mods = new List<CatalogMod>();
+        if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
+            foreach (var m in data.EnumerateArray()) mods.Add(ParseMod(m));
+        List<CatalogCategoryOption> cats;
+        try { cats = await GetCategoriesAsync(game, classId, ct); } catch { cats = new(); }
+        var result = new CatalogResult
+        {
+            Mods = mods,
+            TotalHits = total,
+            Page = page,
+            PageSize = pageSize,
+            HasMore = page * pageSize < total && mods.Count > 0,
+            CategoryOptions = cats,
+            Message = $"{mods.Count} sur {total} mods - CurseForge ({game.MinecraftLoader} {game.MinecraftVersion})".Replace("  ", " ").Replace(" )", ")")
+        };
+        lock (_searchSync)
+        {
+            if (_searchCache.Count >= 64) _searchCache.Clear();
+            _searchCache[cacheKey] = (DateTimeOffset.UtcNow, result);
+        }
+        return result;
+    }
 
     private static int GameId(GameConfig game) => game.CurseForgeGameId is > 0 ? game.CurseForgeGameId!.Value : 432;
     private static int ClassId(GameConfig game) => game.CurseForgeClassId is > 0 ? game.CurseForgeClassId!.Value : 6;
@@ -56,10 +177,21 @@ public sealed class CurseForgeSource : IModSource
         req.Headers.TryAddWithoutValidation("Accept", "application/json");
     }
 
-    private static async Task<JsonDocument> GetJsonAsync(string url, CancellationToken ct)
+    private async Task<JsonDocument> GetJsonAsync(string url, CancellationToken ct)
     {
-        if (!HasApiKey) throw new InvalidOperationException("Cle API CurseForge absente. Renseigne-la dans Reglages.");
-        return await HttpDownloader.GetJsonAsync(url, ct, Configure);
+        if (!HasApiKey) throw new InvalidOperationException("Cle API CurseForge absente. Renseigne-la dans Reglages (champ masque).");
+        try
+        {
+            if (_sender == null) return await HttpDownloader.GetJsonAsync(url, ct, Configure);
+            using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
+            Configure(req);
+            using var resp = await _sender(req, ct);
+            var text = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour api.curseforge.com");
+            return JsonDocument.Parse(text);
+        }
+        catch (HttpRequestException ex) { throw new InvalidOperationException(HttpDownloader.FriendlyHttpError("CurseForge", ex)); }
     }
 
     public async Task<CatalogResult> GetCatalogAsync(GameConfig game, bool force, CancellationToken ct = default)

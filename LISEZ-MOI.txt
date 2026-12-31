@@ -1,4 +1,4 @@
-KiwiHub 0.15 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Minecraft Java)
+﻿KiwiHub 0.17 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -6,10 +6,52 @@ Lancer : double-clic sur KiwiHub.exe (dans dist\). Rien d'autre a installer : le
 Minecraft : Java 8 (1.7.10-1.16.5), Java 16 (1.17), Java 17 (1.18-1.20.4), Java 21 (1.20.5-1.21.x) ou Java 25 (26.x)
 selon la version a lancer ; KiwiHub detecte les runtimes Mojang (.minecraft\runtime) et les JDK/JRE systeme, et installe
 en un clic les runtimes officiels Mojang manquants depuis l'onglet Java.
-Donnees : %APPDATA%\KiwiHub\ (settings.json, cache\, backups\, profiles\, trash\, kiwihub.log).
+Donnees : %APPDATA%\KiwiHub\ (settings.json, secrets\nexus.dpapi chiffre DPAPI, cache\, backups\, profiles\, trash\, kiwihub.log).
 Minecraft : .minecraft\kiwihub-runtimes.json retient les runtimes installes par KiwiHub ; .minecraft\runtime partage avec le launcher officiel.
 WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
+
+Nouveautes 0.17
+----------------
+- Decouvrir : recherche, tri (sens croissant/decroissant, telechargements, endorsements, taille selon la source),
+  categories multiples avec exclusion, loader, type de contenu, seuil de telechargements et fraicheur, passes
+  cote source quand l'API le permet (Modrinth, CurseForge, Nexus) ou localement (Thunderstore).
+- Categories : menu deroulant a cases a cocher (recherche rapide au-dela de 10 categories), option claire
+  « Exclure les categories selectionnees » ; les categories choisies restent en puces retirables.
+- Loaders et types de contenu : filtres masques quand la source active ne les gere pas (Thunderstore, Nexus) ;
+  les autres filtres non pris en charge restent grises avec une infobulle.
+- Filtres actifs en puces retirables, reinitialisation complete (bascules comprises), message clair et bouton
+  Reglages si cle API absente.
+- Nexus : message discret « Nexus n'est pas disponible pour ce jeu » dans Decouvrir avec bouton « Relier a Nexus »
+  qui ouvre la modale du jeu sur le champ Nexus ; Sons Of The Forest est relie automatiquement (domaine
+  sonsoftheforest) si son domaine Nexus est vide ; le flux nxm:// reste inchange.
+- Catalogue de jeux : le bouton « Modifier » d'une carte ouvre la modale du jeu configure ; acces direct depuis
+  Decouvrir, champ Nexus mis en evidence et phrase d'aide sous le champ.
+- Recherche universelle Ctrl+K etendue a CurseForge et Nexus Mods avec avertissement discret par source et
+  historique local des recherches recentes.
+- Notes personnelles locales sur chaque mod, apercu rapide, retour a la version precedente avec sauvegarde,
+  theme clair, taille de texte et densite de liste dans Reglages.
+- Version 0.17.0.
+
+Nouveautes 0.16
+----------------
+- Source Nexus Mods (API REST v3 + liste des jeux GraphQL v2) : catalogue, tendances/recents, details,
+  versions et installation dans les profils existants. Les endpoints v3 utilises sont marques
+  Experimental dans la doc officielle ; les erreurs sont claires si leur format change.
+- Cle API Nexus fournie par l'utilisateur, chiffree avec DPAPI (utilisateur Windows) dans
+  %APPDATA%\KiwiHub\secrets\nexus.dpapi ; jamais en clair dans settings.json, les logs ou les captures.
+- Telechargement Nexus : essai du lien direct sans cle d'abord ; si 403, bascule sur le protocole
+  nxm:// (enregistrement HKCU optionnel apres confirmation, sans voler un gestionnaire existant,
+  instance unique et transmission du lien a l'app ouverte). Bouton « Ouvrir sur Nexus » disponible.
+- Description Nexus BBCode convertie sans HTML brut ni scripts ; liens externes http/https uniquement ;
+  images limitees aux domaines nexusmods.com.
+- Mapping du jeu Nexus par liste GraphQL (avec correspondance aux jeux KiwiHub) ou saisie manuelle du
+  game_domain. Mises a jour manuelles via la comparaison de versions existante.
+- Installation Nexus : sauvegarde TrashStore de l'ancienne version avant remplacement et rollback en
+  cas d'echec, uniquement pour Nexus. Fichier nxm verifie comme appartenant bien au mod avant telechargement.
+- Erreurs 401/403/429/451/410, quotas horaires/journaliers via en-tetes si presents, retry avec backoff
+  court sur 429/5xx. Aucun scraping ni rehébergement du catalogue ; cache court (15 min) de l'affichage.
+- Version 0.16.0.
 
 Nouveautes 0.15
 ----------------
@@ -241,7 +283,8 @@ Onglets
 -------
 1. Decouvrir          : lancement (Lancer modde / sans mods, Reprendre un monde, Hors-ligne), Mondes & sauvegardes
                         (bouton archive), catalogue, fiche mod, recherche universelle, filtre Compatible serveur, collection.
-2. Catalogue de jeux  : tous les jeux Thunderstore, ajout en un clic (nom + catalogue pre-remplis).
+2. Catalogue de jeux  : tous les jeux Thunderstore, ajout en un clic (nom + catalogue pre-remplis), bouton
+                        Modifier sur les jeux configures (meme modale que Reglages -> Modifier le jeu).
 3. Mods installes     : Loader du profil (Unity : installer / reparer / mettre a jour), activer / desactiver,
                         verrouiller, mettre a jour, desinstaller (corbeille), Diagnostic (Mod Doctor), Configs
                         (editeur + .bak), Crash (assistant).

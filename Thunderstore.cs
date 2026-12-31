@@ -51,6 +51,19 @@ public sealed class ThunderstoreSource : IModSource
 
     public bool Supports(GameConfig game) => !game.IsMinecraft && !string.IsNullOrWhiteSpace(game.Community);
 
+    public CatalogSearchCapabilities Capabilities => new()
+    {
+        ServerSearch = false,
+        SortFields = new() { "downloads", "name", "updated", "newest", "size" },
+        SortDirection = true,
+        Categories = true,
+        ExcludeCategories = true,
+        Loaders = false,
+        ContentTypes = false,
+        MinDownloads = true,
+        Freshness = true
+    };
+
     private sealed class TsVersionDto
     {
         [JsonPropertyName("version_number")] public string VersionNumber { get; set; } = "";
@@ -75,6 +88,7 @@ public sealed class ThunderstoreSource : IModSource
         [JsonPropertyName("date_updated")] public DateTime DateUpdated { get; set; }
         [JsonPropertyName("versions")] public List<TsVersionDto> Versions { get; set; } = new();
         [JsonPropertyName("has_nsfw_content")] public bool HasNsfw { get; set; }
+        [JsonPropertyName("categories")] public List<string> Categories { get; set; } = new();
     }
 
     public static string CatalogCacheFile(string community) =>
@@ -159,12 +173,76 @@ public sealed class ThunderstoreSource : IModSource
                 Updated = dto.DateUpdated,
                 Created = versions[^1].DateCreated,
                 Downloads = dto.Versions.Where(v => v.IsActive).Sum(v => (long)v.Downloads),
+                Categories = dto.Categories?.Where(c => !string.IsNullOrWhiteSpace(c)).Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? new(),
                 Nsfw = dto.HasNsfw,
                 Versions = versions,
                 LatestVersionLabel = versions[0].Version
             });
         }
         return list;
+    }
+
+    private static string FoldSearch(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        var norm = s.Normalize(System.Text.NormalizationForm.FormD);
+        var sb = new StringBuilder(norm.Length);
+        foreach (var c in norm)
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark) sb.Append(char.ToLowerInvariant(c));
+        return sb.ToString();
+    }
+
+    /// <summary>Recherche/filtres/tri locaux sur le catalogue Thunderstore de la communaute, puis pagination.</summary>
+    public async Task<CatalogResult> SearchAsync(GameConfig game, CatalogSearchRequest request, CancellationToken ct = default)
+    {
+        request ??= new CatalogSearchRequest();
+        var page = Math.Max(1, request.Page);
+        var size = Math.Clamp(request.PageSize <= 0 ? 24 : request.PageSize, 1, 60);
+        var all = (await GetCatalogAsync(game, false, ct)).Mods;
+        IEnumerable<CatalogMod> q = all;
+        var terms = FoldSearch(request.Query).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (terms.Length > 0)
+            q = q.Where(m =>
+            {
+                var hay = FoldSearch(m.Name + " " + m.Author + " " + m.Summary + " " + string.Join(" ", m.Categories));
+                return terms.All(t => hay.Contains(t, StringComparison.Ordinal));
+            });
+        if (request.Categories.Count > 0)
+            q = q.Where(m => m.Categories.Any(c => request.Categories.Contains(c, StringComparer.OrdinalIgnoreCase)));
+        if (request.ExcludeCategories.Count > 0)
+            q = q.Where(m => !m.Categories.Any(c => request.ExcludeCategories.Contains(c, StringComparer.OrdinalIgnoreCase)));
+        if (request.MinDownloads > 0) q = q.Where(m => m.Downloads >= request.MinDownloads);
+        if (request.UpdatedWithinDays > 0)
+        {
+            var since = DateTime.UtcNow.AddDays(-request.UpdatedWithinDays);
+            q = q.Where(m => m.Updated >= since);
+        }
+        var field = (request.Sort ?? "").Trim().ToLowerInvariant();
+        Comparison<CatalogMod> cmp = field switch
+        {
+            "name" => (a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase),
+            "updated" => (a, b) => a.Updated.CompareTo(b.Updated),
+            "newest" => (a, b) => a.Created.CompareTo(b.Created),
+            "size" => (a, b) => (a.Latest?.FileSize ?? 0).CompareTo(b.Latest?.FileSize ?? 0),
+            _ => (a, b) => a.Downloads.CompareTo(b.Downloads)
+        };
+        var ordered = q.ToList();
+        ordered.Sort((a, b) => request.Descending ? cmp(b, a) : cmp(a, b));
+        var total = ordered.Count;
+        var mods = ordered.Skip((page - 1) * size).Take(size).ToList();
+        var cats = all.SelectMany(m => m.Categories).Where(c => !string.IsNullOrWhiteSpace(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
+            .Select(c => new CatalogCategoryOption { Id = c, Name = c }).ToList();
+        return new CatalogResult
+        {
+            Mods = mods,
+            TotalHits = total,
+            Page = page,
+            PageSize = size,
+            HasMore = page * size < total,
+            CategoryOptions = cats,
+            Message = $"{total} mods - Thunderstore ({game.Community})"
+        };
     }
 
     public Task<List<CatalogVersion>> GetVersionsAsync(GameConfig game, CatalogMod mod, CancellationToken ct = default)
@@ -385,6 +463,9 @@ public sealed class InstalledMod
     public string VersionNumber { get; set; } = "";
     public string Source { get; set; } = "thunderstore";
     public string DownloadUrl { get; set; } = "";
+    public string FileId { get; set; } = "";
+    public string Author { get; set; } = "";
+    public string PageUrl { get; set; } = "";
     public List<string> Dependencies { get; set; } = new();
     public List<string> Files { get; set; } = new();
     public bool Enabled { get; set; } = true;

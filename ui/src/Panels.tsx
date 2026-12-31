@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArchiveRestore,
@@ -22,6 +22,7 @@ import {
   Layers,
   Lock,
   LockOpen,
+  History,
   Package,
   Pencil,
   Plus,
@@ -44,7 +45,7 @@ import {
 import { call, on } from "./bridge";
 import { ConfirmModal } from "./Dialogs";
 import { ConfigEditorModal, CrashModal, ExternalProfilesModal, LoaderModal, MigrationModal, ProfileCompareModal, ShareProfileModal } from "./ToolModals";
-import type { AdoptResult, AppState, CollectionInfo, DoctorFixResult, DoctorPayload, GameCatalogDto, GameCatalogItem, GameFields, GameInfo, InstallResult, InstalledItem, InstalledPayload, JavaListDto, JavaMajorInfo, JavaProgress, LooseModsPayload, MinecraftVersionsDto, PackImportResult, PacksList, SettingsInfo, StatsInfo, TrashList, TrashRestoreResult, UnityLoaderAction, UnityLoaderStatus, UnityLoaderVersions, UpdatesPayload } from "./types";
+import type { AdoptResult, AppState, CollectionInfo, DoctorFixResult, DoctorPayload, GameCatalogDto, GameCatalogItem, GameFields, GameInfo, InstallResult, InstalledItem, InstalledPayload, JavaListDto, JavaMajorInfo, JavaProgress, LooseModsPayload, MinecraftVersionsDto, NexusStatus, PackImportResult, PacksList, SettingsInfo, StatsInfo, TrashList, TrashModHistoryItem, TrashRestoreResult, UnityLoaderAction, UnityLoaderStatus, UnityLoaderVersions, UpdatesPayload } from "./types";
 import { EmptyState, Modal, ModIcon, SourceBadge, Spinner, Toggle, cn, Fold, fmtDate, fmtSize, modKey } from "./lib";
 
 const JVM_PRESETS: { id: string; label: string; args: string; minJava?: number }[] = [
@@ -356,6 +357,40 @@ export function InstalledPage(props: {
   const [confirmLoader, setConfirmLoader] = useState<{ action: "repair" | "update" | "install"; version: string; title: string; message: string } | null>(null);
   const mods = installed?.mods ?? [];
   const keyOf = (m: InstalledItem) => modKey(m.source, m.projectId);
+  const [history, setHistory] = useState<TrashModHistoryItem[]>([]);
+  const [rollbackBusy, setRollbackBusy] = useState<string | null>(null);
+  const loadHistory = useCallback(async () => {
+    try {
+      setHistory(await call<TrashModHistoryItem[]>("trashModHistory"));
+    } catch {
+      setHistory([]);
+    }
+  }, []);
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory, game.key, profile, installed]);
+  const historyMap = useMemo(() => {
+    const map = new Map<string, TrashModHistoryItem>();
+    for (const h of history) {
+      const k = modKey(h.source, h.projectId);
+      if (!map.has(k)) map.set(k, h);
+    }
+    return map;
+  }, [history]);
+  const rollback = async (h: TrashModHistoryItem) => {
+    if (rollbackBusy) return;
+    setRollbackBusy(h.id);
+    try {
+      const r = await call<TrashRestoreResult>("trashRestore", { id: h.id });
+      props.onToast("success", "Version precedente restauree", r?.message || `${h.name} ${h.version}`);
+      await loadHistory();
+      props.onChanged();
+    } catch (e: any) {
+      props.onToast("error", "Retour impossible", e?.message ?? "Erreur");
+    } finally {
+      setRollbackBusy(null);
+    }
+  };
   const updateMap = useMemo(() => new Map((updates?.updates ?? []).map((u) => [modKey(u.source, u.projectId), u.latestVersion])), [updates]);
   const filtered = useMemo(() => {
     const t = Fold(q).trim();
@@ -670,6 +705,12 @@ export function InstalledPage(props: {
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-[13.5px] truncate">{m.name}</span>
                     <SourceBadge sourceId={m.source} />
+                    {m.source === "nexus" && m.author && <span className="text-[11.5px] text-muted truncate">par {m.author}</span>}
+                    {m.source === "nexus" && m.pageUrl && (
+                      <button className="text-faint hover:text-ink" title="Ouvrir la page Nexus" onClick={() => void call("openUrl", { url: m.pageUrl }).catch(() => {})}>
+                        <ExternalLink size={12} />
+                      </button>
+                    )}
                     {latest && (
                       <span className="badge bg-info/12 text-info border border-info/25">
                         <ArrowUpCircle size={11} /> v{latest} dispo
@@ -694,6 +735,17 @@ export function InstalledPage(props: {
                   {m.pinned ? <Lock size={15} /> : <LockOpen size={15} />}
                 </button>
                 <Toggle checked={m.enabled} onChange={(v) => props.onSetEnabled([m], v)} title={m.enabled ? "Désactiver le mod" : "Activer le mod"} />
+                {historyMap.get(k) && (
+                  <button
+                    className="btn btn-ghost btn-sm h-8"
+                    data-e2e="rollback-version"
+                    disabled={rollbackBusy != null}
+                    title={`Revenir a la version precedente ${historyMap.get(k)!.version} (sauvegarde dans la corbeille)`}
+                    onClick={() => void rollback(historyMap.get(k)!)}
+                  >
+                    <History size={14} /> {rollbackBusy === historyMap.get(k)!.id ? "Retour..." : `v${historyMap.get(k)!.version}`}
+                  </button>
+                )}
                 <button className="btn btn-ghost btn-icon hover:!text-danger" title="Désinstaller (placé dans la corbeille KiwiHub)" onClick={() => props.onUninstall([m])}>
                   <Trash2 size={15} />
                 </button>
@@ -1526,6 +1578,12 @@ export function SettingsPage(props: {
   const [cfKey, setCfKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
+  const [nexusKey, setNexusKey] = useState("");
+  const [showNexusKey, setShowNexusKey] = useState(false);
+  const [nexusBusy, setNexusBusy] = useState<string | null>(null);
+  const [nexusStatus, setNexusStatus] = useState<NexusStatus | null>(null);
+  const [appearance, setAppearance] = useState(() => { try { return JSON.parse(localStorage.getItem("kiwihub.appearance") || "{}"); } catch { return {}; } });
+  const setApp = (patch: any) => { const next = { theme: "dark", fontSize: "normal", density: "normal", ...appearance, ...patch }; setAppearance(next); try { localStorage.setItem("kiwihub.appearance", JSON.stringify(next)); } catch { } window.dispatchEvent(new Event("kiwihub-appearance")); };
 
   const [mcInfo, setMcInfo] = useState<MinecraftVersionsDto | null>(null);
   const [mcError, setMcError] = useState<string | null>(null);
@@ -1554,6 +1612,18 @@ export function SettingsPage(props: {
   useEffect(() => {
     void loadStats();
   }, [loadStats, game.key]);
+
+  const refreshNexusStatus = useCallback(async () => {
+    try {
+      setNexusStatus(await call<NexusStatus>("nexusStatus"));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshNexusStatus();
+  }, [refreshNexusStatus, settings.nexusKeySet, settings.nexusKeyState]);
 
   const clean = async (what: "cache" | "trash" | "backups" | "webview2") => {
     if (busyClean) return;
@@ -1679,6 +1749,50 @@ export function SettingsPage(props: {
       setCfKey("");
     } finally {
       setSavingKey(false);
+    }
+  };
+
+  const saveNexusKey = async (value: string) => {
+    setNexusBusy("key");
+    try {
+      const st = await call<NexusStatus>("saveNexusKey", { key: value });
+      setNexusStatus(st);
+      setNexusKey("");
+      await props.onRefreshState();
+      props.onToast("success", value.trim().length > 0 ? "Clé API Nexus enregistrée" : "Clé API Nexus supprimée", st.message);
+    } catch (e: any) {
+      props.onToast("error", "Clé API Nexus refusée", e?.message);
+      await refreshNexusStatus();
+    } finally {
+      setNexusBusy(null);
+    }
+  };
+
+  const verifyNexusKey = async () => {
+    setNexusBusy("verify");
+    try {
+      const st = await call<NexusStatus>("nexusVerifyKey");
+      setNexusStatus(st);
+      props.onToast("success", "Clé API Nexus valide", st.message);
+    } catch (e: any) {
+      props.onToast("error", "Clé API Nexus invalide", e?.message);
+      await refreshNexusStatus();
+    } finally {
+      setNexusBusy(null);
+    }
+  };
+
+  const registerNxm = async () => {
+    setNexusBusy("protocol");
+    try {
+      const st = await call<NexusStatus>("nexusRegisterProtocol");
+      setNexusStatus(st);
+      if (st.protocol.isOurs) props.onToast("success", "Protocole nxm:// enregistré", st.message);
+      else props.onToast("info", "Protocole nxm:// inchangé", st.message);
+    } catch (e: any) {
+      props.onToast("error", "Protocole nxm:// impossible", e?.message);
+    } finally {
+      setNexusBusy(null);
     }
   };
 
@@ -1951,6 +2065,27 @@ export function SettingsPage(props: {
         </div>
 
         <div className="flex flex-col gap-4">
+          {/* Apparence */}
+          <div className="card p-5" data-setting="appearance">
+            <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-3.5">Apparence</div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12.5px]">
+              <label className="flex flex-col gap-1">Thème
+                <select className="input h-8" value={appearance.theme || "dark"} onChange={(e) => setApp({ theme: e.target.value })}>
+                  <option value="dark">Sombre</option><option value="light">Clair</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">Taille du texte
+                <select className="input h-8" value={appearance.fontSize || "normal"} onChange={(e) => setApp({ fontSize: e.target.value })}>
+                  <option value="small">Petite</option><option value="normal">Normale</option><option value="large">Grande</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">Densité de liste
+                <select className="input h-8" value={appearance.density || "normal"} onChange={(e) => setApp({ density: e.target.value })}>
+                  <option value="normal">Normale</option><option value="compact">Compacte</option>
+                </select>
+              </label>
+            </div>
+          </div>
           {/* General */}
           <div className="card p-5">
             <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-3.5">Général</div>
@@ -2002,6 +2137,78 @@ export function SettingsPage(props: {
                 </button>
               )}
             </div>
+          </div>
+
+          {/* Nexus Mods */}
+          <div className="card p-5" data-card="nexus">
+            <div className="text-[13px] font-semibold flex items-center gap-1.5">
+              <KeyRound size={13} /> Nexus Mods
+            </div>
+            <div className="text-[11.5px] text-muted mt-1 leading-relaxed">
+              La clé API Nexus est chiffrée par DPAPI (utilisateur Windows) dans <span className="font-mono text-[11px] text-ink-soft">secrets\nexus.dpapi</span>, jamais en clair dans settings.json ni dans les logs.
+              {settings.nexusKeySet || nexusStatus?.keySet ? " Une clé est enregistrée." : " Aucune clé enregistrée."}
+            </div>
+            {(nexusStatus?.message || settings.nexusKeyState === "valid" || settings.nexusKeyState === "invalid") && (
+              <div className={cn("text-[11.5px] mt-1.5", settings.nexusKeyState === "invalid" || nexusStatus?.keyState === "invalid" ? "text-danger" : "text-kiwi")}>
+                {nexusStatus?.message || (settings.nexusKeyState === "valid" ? "Clé API Nexus valide." : "Clé API Nexus invalide.")}
+              </div>
+            )}
+            <div className="flex gap-2 mt-3">
+              <div className="relative flex-1">
+                <input
+                  type={showNexusKey ? "text" : "password"}
+                  className="input pr-9 font-mono text-[12px]"
+                  value={nexusKey}
+                  onChange={(e) => setNexusKey(e.target.value)}
+                  placeholder={settings.nexusKeySet ? "(clé enregistrée)" : "Colle ta clé API Nexus ici"}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <button className="absolute right-2.5 top-1/2 -translate-y-1/2 text-faint hover:text-ink" onClick={() => setShowNexusKey((v) => !v)} title={showNexusKey ? "Masquer" : "Afficher"}>
+                  {showNexusKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+              <button className="btn btn-primary" disabled={nexusKey.trim().length === 0 || nexusBusy != null} onClick={() => void saveNexusKey(nexusKey.trim())}>
+                {nexusBusy === "key" ? <Spinner size={14} /> : <Save size={14} />}
+                Enregistrer
+              </button>
+              {settings.nexusKeySet && (
+                <button className="btn btn-danger" disabled={nexusBusy != null} onClick={() => void saveNexusKey("")}>
+                  Supprimer
+                </button>
+              )}
+            </div>
+            {settings.nexusKeySet && (
+              <button className="btn btn-sm mt-2" disabled={nexusBusy != null} onClick={() => void verifyNexusKey()}>
+                {nexusBusy === "verify" ? <Spinner size={13} /> : <ShieldAlert size={13} />}
+                Vérifier la clé
+              </button>
+            )}
+            <div className="text-[11.5px] text-muted mt-3 leading-relaxed">
+              {nexusStatus?.downloadMode === "direct"
+                ? "Téléchargement direct disponible lors du dernier essai (le statut Premium n'est pas affirmé : un fichier à téléchargement direct peut aussi fonctionner sans clé)."
+                : nexusStatus?.downloadMode === "nxm"
+                  ? "Téléchargement direct indisponible (403) : KiwiHub bascule sur les liens nxm://."
+                  : "Téléchargement Nexus : essai sans clé au moment du téléchargement ; si 403, KiwiHub bascule sur nxm:// (aucun statut Premium affiché sans certitude)."}
+            </div>
+            <div className="border-t border-line my-3" />
+            <div className="text-[11.5px] text-muted leading-relaxed">
+              Protocole nxm:// : {nexusStatus?.protocol.isOurs
+                ? "KiwiHub est enregistré comme gestionnaire."
+                : nexusStatus?.protocol.registered
+                  ? `Déjà utilisé par ${nexusStatus.protocol.handler} — KiwiHub ne le remplace pas sans confirmation native.`
+                  : "aucun gestionnaire enregistré."}
+            </div>
+            <button className="btn btn-sm mt-2" disabled={nexusBusy != null || !!(nexusStatus?.protocol.isOurs)} onClick={() => void registerNxm()}>
+              {nexusBusy === "protocol" ? <Spinner size={13} /> : <ExternalLink size={13} />}
+              Utiliser KiwiHub pour les liens nxm://
+            </button>
+            {nexusStatus?.quota && (nexusStatus.quota.dailyRemaining != null || nexusStatus.quota.hourlyRemaining != null) && (
+              <div className="text-[11px] text-faint mt-2.5">
+                Quota Nexus : {nexusStatus.quota.dailyRemaining != null ? `${nexusStatus.quota.dailyRemaining} requêtes/jour restantes` : ""}
+                {nexusStatus.quota.hourlyRemaining != null ? `${nexusStatus.quota.dailyRemaining != null ? " · " : ""}${nexusStatus.quota.hourlyRemaining} requêtes/heure restantes` : ""}
+              </div>
+            )}
           </div>
 
           {/* Outils */}
@@ -2249,7 +2456,7 @@ function GameAvatar({ name, size = 42 }: { name: string; size?: number }) {
   );
 }
 
-export function GamesCatalogPage({ configuredGames, onAdd, onOpen }: { configuredGames: GameInfo[]; onAdd: (prefill: { name: string; community: string }) => void; onOpen: (key: string) => void }) {
+export function GamesCatalogPage({ configuredGames, onAdd, onEdit }: { configuredGames: GameInfo[]; onAdd: (prefill: { name: string; community: string }) => void; onEdit: (key: string) => void }) {
   const [items, setItems] = useState<GameCatalogItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
@@ -2300,7 +2507,7 @@ export function GamesCatalogPage({ configuredGames, onAdd, onOpen }: { configure
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-semibold">Tous les jeux couverts par Thunderstore</div>
           <div className="text-[12px] text-muted mt-0.5">
-            Choisis un jeu pour l'ajouter à KiwiHub (nom et catalogue pré-remplis, il reste à indiquer l'exécutable) ou ouvre-le s'il est déjà configuré.
+            Choisis un jeu pour l'ajouter à KiwiHub (nom et catalogue pré-remplis, il reste à indiquer l'exécutable) ou modifie-le s'il est déjà configuré.
           </div>
         </div>
         {items && (
@@ -2357,8 +2564,8 @@ export function GamesCatalogPage({ configuredGames, onAdd, onOpen }: { configure
                     <div className="text-[11px] text-faint font-mono truncate mt-0.5">{c.identifier}</div>
                   </div>
                   {key ? (
-                    <button className="btn btn-sm shrink-0" onClick={() => onOpen(key)}>
-                      Ouvrir
+                    <button className="btn btn-sm shrink-0" onClick={() => onEdit(key)}>
+                      <Pencil size={13} /> Modifier
                     </button>
                   ) : (
                     <button className="btn btn-sm btn-primary shrink-0" onClick={() => onAdd({ name: c.name, community: c.identifier })}>

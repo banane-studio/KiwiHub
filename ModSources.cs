@@ -19,6 +19,8 @@ public interface IModSource
     Task<string> DownloadAsync(CatalogVersion version, string fileName, long expectedSize, IProgress<double>? progress = null, CancellationToken ct = default);
     string? CompatibilityError(GameConfig game, CatalogMod mod, CatalogVersion? version);
     Task<CatalogVersion?> GetLatestVersionAsync(GameConfig game, CatalogMod mod, CancellationToken ct = default);
+    CatalogSearchCapabilities Capabilities { get; }
+    Task<CatalogResult> SearchAsync(GameConfig game, CatalogSearchRequest request, CancellationToken ct = default);
 }
 
 /// <summary>Choisit la version de jeu (Minecraft) la plus pertinente parmi une liste de tags.</summary>
@@ -58,7 +60,8 @@ public static class ModSources
     public static readonly ThunderstoreSource Thunderstore = new();
     public static readonly ModrinthSource Modrinth = new();
     public static readonly CurseForgeSource CurseForge = new();
-    public static readonly IReadOnlyList<IModSource> All = new IModSource[] { Thunderstore, Modrinth, CurseForge };
+    public static readonly NexusSource Nexus = new();
+    public static readonly IReadOnlyList<IModSource> All = new IModSource[] { Thunderstore, Modrinth, CurseForge, Nexus };
 
     public static IModSource? Get(string? id) =>
         All.FirstOrDefault(s => s.Id.Equals(id ?? "", StringComparison.OrdinalIgnoreCase));
@@ -68,6 +71,7 @@ public static class ModSources
         "thunderstore" => "Thunderstore",
         "modrinth" => "Modrinth",
         "curseforge" => "CurseForge",
+        "nexus" => "Nexus Mods",
         "local" => "Local",
         _ => id ?? ""
     };
@@ -84,6 +88,7 @@ public static class ModSources
         {
             list.Add(Thunderstore);
         }
+        if (Nexus.Supports(game)) list.Add(Nexus);
         return list;
     }
 }
@@ -159,7 +164,7 @@ public static class HttpDownloader
     {
         var handler = new HttpClientHandler { AllowAutoRedirect = allowAutoRedirect };
         var c = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("KiwiHub/0.15");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("KiwiHub/" + AppBridge.AppVersion);
         return c;
     }
 
@@ -175,13 +180,18 @@ public static class HttpDownloader
     private static Task<string> GetApiTextAsync(string url, CancellationToken ct, Action<HttpRequestMessage>? configure, long maxBytes = MaxTextResponseBytes)
         => GetApiTextAsync(url, ct, configure, maxBytes, Http);
 
+    /// <summary>Point d'injection utilise uniquement par les auto-tests (simulation sans reseau). Toujours null en usage normal.</summary>
+    internal static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TestSenderOverride;
+
     private static async Task<string> GetApiTextAsync(string url, CancellationToken ct, Action<HttpRequestMessage>? configure, long maxBytes, HttpClient client)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             throw new InvalidOperationException("URL d'API invalide.");
         using var req = new HttpRequestMessage(HttpMethod.Get, uri);
         configure?.Invoke(req);
-        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var resp = TestSenderOverride != null
+            ? await TestSenderOverride(req, ct)
+            : await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         return await ReadTextBoundedAsync(resp, maxBytes, uri, ct);
     }
 
@@ -215,6 +225,17 @@ public static class HttpDownloader
         if (!resp.IsSuccessStatusCode)
             throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour {uri.Host} ({Short(text)})");
         return text;
+    }
+
+    /// <summary>Traduit une erreur HTTP d'API en message clair, sans exposer de secret ni le corps brut.</summary>
+    internal static string FriendlyHttpError(string source, HttpRequestException ex)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(ex.Message ?? "", @"HTTP (\d{3})");
+        var code = m.Success ? m.Groups[1].Value : "";
+        if (code == "401" || code == "403") return $"Cle API {source} refusee (HTTP {code}). Verifie ta cle dans Reglages.";
+        if (code == "429") return $"Limite de requetes {source} atteinte (HTTP 429). Reessaie plus tard.";
+        if (code.Length > 0) return $"Erreur {source} (HTTP {code}).";
+        return $"Erreur reseau {source} : {ex.Message}";
     }
 
     /// <summary>Lecture texte d'API avec plafond explicite et emetteur simule (tests sans reseau).</summary>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Archive, ArrowRight, Check, Copy, Download, FileText, FolderOpen, History, Info, RefreshCw, RotateCcw, Search, Share2, ShieldAlert, Stethoscope, Trash2, Upload, Wand2, X } from "lucide-react";
 import { call, on } from "./bridge";
 import { ConfirmModal } from "./Dialogs";
@@ -17,6 +17,7 @@ export function GlobalSearchModal({ onClose, onPick }: { onClose: () => void; on
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
+  const [history, setHistory] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("kiwihub.globalSearchHistory") || "[]"); } catch { return []; } });
 
   useEffect(() => {
     const query = q.trim();
@@ -33,6 +34,7 @@ export function GlobalSearchModal({ onClose, onPick }: { onClose: () => void; on
         const r = await call<GlobalSearchResult>("globalSearch", { q: query });
         if (req !== seq.current) return;
         setRes(r);
+        setHistory((prev) => { const next = [query, ...prev.filter((x) => x.toLowerCase() !== query.toLowerCase())].slice(0, 8); try { localStorage.setItem("kiwihub.globalSearchHistory", JSON.stringify(next)); } catch { } return next; });
         setError(null);
       } catch (e: any) {
         if (req === seq.current) setError(e?.message ?? "Erreur");
@@ -58,7 +60,10 @@ export function GlobalSearchModal({ onClose, onPick }: { onClose: () => void; on
       </div>
       {error && <div className="text-[12.5px] text-danger mb-2">{error}</div>}
       {q.trim().length < 2 ? (
-        <div className="text-[12.5px] text-muted text-center py-6">Tape au moins 2 lettres pour lancer la recherche.</div>
+        <div className="text-center py-6 text-[12.5px] text-muted">
+          <div>Tape au moins 2 lettres pour lancer la recherche.</div>
+          {history.length > 0 && <div className="mt-4 text-left"><div className="text-[11px] font-bold uppercase tracking-[0.08em] text-faint mb-2">Recherches récentes</div><div className="flex flex-wrap gap-1.5">{history.map((h) => <button key={h} className="chip h-7 text-[11.5px]" onClick={() => setQ(h)}>{h}</button>)}<button className="btn btn-ghost btn-sm h-7" onClick={() => { setHistory([]); try { localStorage.removeItem("kiwihub.globalSearchHistory"); } catch { } }}>Effacer</button></div></div>}
+        </div>
       ) : loading && !res ? (
         <div className="flex items-center justify-center gap-2 text-[12.5px] text-muted py-6">
           <Spinner size={14} /> Recherche en cours…

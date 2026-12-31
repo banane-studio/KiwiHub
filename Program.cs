@@ -97,13 +97,40 @@ internal static class Program
                 debugPort = port;
         }
 
-        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        Application.ThreadException += (_, e) =>
+        var nxmArg = args.FirstOrDefault(a => a.StartsWith("nxm://", StringComparison.OrdinalIgnoreCase));
+        Mutex? uiMutex = null;
+        try
         {
-            AppPaths.Log("Erreur UI : " + e.Exception);
-            MessageBox.Show(e.Exception.Message, "KiwiHub", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        };
-        ApplicationConfiguration.Initialize();
-        Application.Run(new AppHost(settings, debugPort));
+            uiMutex = new Mutex(true, NexusIpc.MutexName, out var createdNew);
+            if (!createdNew)
+            {
+                if (nxmArg != null && NexusIpc.Send(nxmArg)) AppPaths.Log("Lien nxm transmis a l'instance KiwiHub deja ouverte.");
+                uiMutex.Dispose();
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppPaths.Log("Instance unique indisponible : " + ex.Message);
+            try { uiMutex?.Dispose(); } catch { }
+            uiMutex = null;
+        }
+
+        try
+        {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (_, e) =>
+            {
+                AppPaths.Log("Erreur UI : " + e.Exception);
+                MessageBox.Show(e.Exception.Message, "KiwiHub", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            };
+            ApplicationConfiguration.Initialize();
+            Application.Run(new AppHost(settings, debugPort, nxmArg));
+        }
+        finally
+        {
+            try { uiMutex?.ReleaseMutex(); } catch { }
+            try { uiMutex?.Dispose(); } catch { }
+        }
     }
 }

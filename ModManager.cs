@@ -247,43 +247,68 @@ public static class ModManager
         var mods = InstalledStore.Load(profileDir);
         var existing = mods.FirstOrDefault(m => m.Source.Equals(source.Id, StringComparison.OrdinalIgnoreCase) && m.EffectiveProjectId.Equals(mod.Id, StringComparison.OrdinalIgnoreCase));
         if (existing != null && existing.VersionNumber == ver.Version) { percent?.Report(1); return; }
-        if (existing != null) Uninstall(profileDir, existing);
-
-        var fileName = string.IsNullOrWhiteSpace(ver.FileName) ? $"{mod.Id}-{ver.Version}.bin" : ver.FileName;
-        var progressPct = progress == null && percent == null ? null : new Progress<double>(p =>
+        TrashStore.Entry? nexusBackup = null;
+        bool isNexus = source.Id.Equals("nexus", StringComparison.OrdinalIgnoreCase);
+        if (existing != null)
         {
-            percent?.Report(p);
-            progress?.Report($"Téléchargement de {mod.Name}… {p * 100:0} %");
-        });
-        var zipPath = await source.DownloadAsync(ver, fileName, ver.FileSize, progressPct, ct);
+            // Conserver l'ancienne version dans la corbeille pour permettre un retour arriere manuel (toutes sources).
+            nexusBackup = TrashStore.AddMod(game, Path.GetFileName(profileDir), profileDir, existing);
+            Uninstall(profileDir, existing);
+        }
 
         var layout = Loaders.For(game);
-        List<string> files;
-        if (layout.IsMinecraft)
-            files = InstallMinecraftFile(zipPath, fileName, profileDir, layout);
-        else
-            files = ExtractZip(zipPath, profileDir, layout, flatDirName: mod.Name);
-
-        if (files.Count == 0)
-            throw new InvalidOperationException($"Aucun fichier installable dans {mod.Name} {ver.Version} (structure inattendue).");
-
-        mods = InstalledStore.Load(profileDir);
-        mods.Add(new InstalledMod
+        try
         {
-            Namespace = source.Id == "thunderstore" ? mod.Author : source.Id,
-            Name = mod.Name,
-            FullName = mod.Id,
-            ProjectId = mod.Id,
-            VersionNumber = ver.Version,
-            Source = source.Id,
-            DownloadUrl = ver.DownloadUrl,
-            Dependencies = ver.Dependencies.ToList(),
-            Files = files,
-            Enabled = true,
-            InstalledAt = DateTime.Now
-        });
-        InstalledStore.Save(profileDir, mods);
-        AppPaths.Log($"Installe : {mod.Name} {ver.Version} ({source.Id}, {files.Count} fichiers)");
+            var fileName = string.IsNullOrWhiteSpace(ver.FileName) ? $"{mod.Id}-{ver.Version}.bin" : ver.FileName;
+            var progressPct = progress == null && percent == null ? null : new Progress<double>(p =>
+            {
+                percent?.Report(p);
+                progress?.Report($"Téléchargement de {mod.Name}… {p * 100:0} %");
+            });
+            var zipPath = await source.DownloadAsync(ver, fileName, ver.FileSize, progressPct, ct);
+
+            List<string> files;
+            if (layout.IsMinecraft)
+                files = InstallMinecraftFile(zipPath, fileName, profileDir, layout);
+            else
+                files = ExtractZip(zipPath, profileDir, layout, flatDirName: mod.Name);
+
+            if (files.Count == 0)
+                throw new InvalidOperationException($"Aucun fichier installable dans {mod.Name} {ver.Version} (structure inattendue).");
+
+            mods = InstalledStore.Load(profileDir);
+            mods.Add(new InstalledMod
+            {
+                Namespace = source.Id == "thunderstore" ? mod.Author : source.Id,
+                Name = mod.Name,
+                FullName = mod.Id,
+                ProjectId = mod.Id,
+                VersionNumber = ver.Version,
+                Source = source.Id,
+                DownloadUrl = isNexus ? "" : ver.DownloadUrl,
+                FileId = ver.FileId ?? "",
+                Author = mod.Author ?? "",
+                PageUrl = mod.PageUrl ?? "",
+                Dependencies = ver.Dependencies.ToList(),
+                Files = files,
+                Enabled = true,
+                InstalledAt = DateTime.Now
+            });
+            InstalledStore.Save(profileDir, mods);
+            AppPaths.Log($"Installe : {mod.Name} {ver.Version} ({source.Id}, {files.Count} fichiers)");
+        }
+        catch (Exception ex) when (isNexus && nexusBackup != null)
+        {
+            try
+            {
+                var rollbackSettings = new AppSettings { Games = new List<GameConfig> { game }, LastGameKey = game.Key };
+                var restored = TrashStore.Restore(nexusBackup, rollbackSettings);
+                AppPaths.Log($"Rollback Nexus : {existing?.Name} {existing?.VersionNumber} restaure ({ex.Message})");
+                if (restored.Mod == null) AppPaths.Log("Rollback Nexus : entree installee non retrouvee dans la corbeille.");
+            }
+            catch (Exception rex) { AppPaths.Log("Rollback Nexus impossible : " + rex.Message); }
+            throw;
+        }
 
         if (injectGameDir && layout.InjectsGameDir && Loaders.IsLoaderPackage(mod))
         {

@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -19,6 +19,7 @@ public interface IBridgeHost
     Task<bool> ClearWebView2CacheAsync();
     bool ConfirmExecutableChange(string? previousExe, string newExe);
     bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs);
+    bool ConfirmNxmTakeover(string currentHandler);
 }
 
 // ---------------------------------------------------------------------------
@@ -64,6 +65,7 @@ public sealed class GameInfoDto
     public string MinecraftJavaPath { get; set; } = "";
     public string MinecraftJvmArgs { get; set; } = "";
     public string ModrinthProjectType { get; set; } = "mod";
+    public string NexusGameDomain { get; set; } = "";
     public int? CurseForgeGameId { get; set; }
     public int? CurseForgeClassId { get; set; }
     public string LaunchModdedArgs { get; set; } = "";
@@ -82,6 +84,9 @@ public sealed class SettingsInfoDto
     public bool AutoScan { get; set; }
     public bool AutoCheckUpdates { get; set; }
     public bool CfKeySet { get; set; }
+    public bool NexusKeySet { get; set; }
+    public string NexusKeyState { get; set; } = "missing";
+    public string NexusDownloadMode { get; set; } = "unknown";
     public string Version { get; set; } = "";
     public string DataRoot { get; set; } = "";
     public string LogFile { get; set; } = "";
@@ -135,7 +140,21 @@ public sealed class CatalogPayloadDto
     public bool Offline { get; set; }
     public bool FromCache { get; set; }
     public bool Stale { get; set; }
+    public int Page { get; set; } = 1;
+    public int PageSize { get; set; } = 24;
+    public int TotalHits { get; set; }
+    public bool HasMore { get; set; }
+    public bool NeedsKey { get; set; }
+    public string SettingsTarget { get; set; } = "";
+    public CatalogSearchCapabilities? Capabilities { get; set; }
+    public List<CatalogCategoryOptionDto> CategoryOptions { get; set; } = new();
     public List<CatalogItemDto> Mods { get; set; } = new();
+}
+
+public sealed class CatalogCategoryOptionDto
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
 }
 
 public sealed class ModVersionDto
@@ -177,6 +196,9 @@ public sealed class InstalledItemDto
     public string Source { get; set; } = "";
     public string SourceName { get; set; } = "";
     public string Version { get; set; } = "";
+    public string FileId { get; set; } = "";
+    public string Author { get; set; } = "";
+    public string PageUrl { get; set; } = "";
     public bool Enabled { get; set; }
     public bool Pinned { get; set; }
     public List<string> Files { get; set; } = new();
@@ -321,7 +343,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.15.0";
+    public const string AppVersion = "0.16.0";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -345,6 +367,8 @@ public sealed partial class AppBridge
     private CancellationTokenSource? _catalogCts;
     private readonly Dictionary<string, GameScanner.CandidateGroup> _pendingScan = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _pickedExes = new(StringComparer.OrdinalIgnoreCase);
+    private string _nexusKeyState = NexusKeyStore.HasKey ? "unverified" : "missing";
+    private string _nexusDownloadMode = "unknown";
     private static readonly string[] MrpackExportExtensions = { ".mrpack", ".zip" };
     private static readonly string[] ShareExportExtensions = { ".kiwiprofile" };
 
@@ -584,6 +608,8 @@ public sealed partial class AppBridge
 
             case "trashRestore":
                 return RestoreTrash(ArgStr(a, "id"));
+            case "trashModHistory":
+                return TrashModHistory();
 
             case "trashEmpty":
                 TrashStore.Empty();
@@ -649,7 +675,14 @@ public sealed partial class AppBridge
             case "loadCatalog":
             {
                 var g = NeedGame();
-                return await LoadCatalogAsync(g, ArgStr(a, "sourceId"), ArgBool(a, "force"));
+                CatalogSearchRequest? search = null;
+                var rawSearch = ArgStr(a, "search");
+                if (!string.IsNullOrWhiteSpace(rawSearch))
+                {
+                    try { search = JsonSerializer.Deserialize<CatalogSearchRequest>(rawSearch, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }); }
+                    catch { throw new InvalidOperationException("Filtres de recherche invalides."); }
+                }
+                return await LoadCatalogAsync(g, ArgStr(a, "sourceId"), ArgBool(a, "force"), search);
             }
 
             case "loadDetails":
@@ -1065,6 +1098,24 @@ public sealed partial class AppBridge
             case "saveGame":
                 return SaveGame(a);
 
+            case "nexusStatus":
+                return NexusStatus();
+
+            case "saveNexusKey":
+                return await SaveNexusKeyAsync(ArgStr(a, "key"));
+
+            case "nexusVerifyKey":
+                return await VerifyNexusKeyAsync();
+
+            case "nexusGames":
+                return await NexusGamesAsync();
+
+            case "nexusRegisterProtocol":
+                return NexusRegisterProtocol();
+
+            case "nexusUiReady":
+                return NexusUiReady();
+
             case "saveSettings":
             {
                 if (a.TryGetProperty("autoScan", out var auto) && (auto.ValueKind == JsonValueKind.True || auto.ValueKind == JsonValueKind.False))
@@ -1271,6 +1322,7 @@ public sealed partial class AppBridge
             MinecraftJavaPath = g.MinecraftJavaPath ?? "",
             MinecraftJvmArgs = g.MinecraftJvmArgs ?? "",
             ModrinthProjectType = g.ModrinthProjectType ?? "mod",
+            NexusGameDomain = g.NexusGameDomain ?? "",
             CurseForgeGameId = g.CurseForgeGameId,
             CurseForgeClassId = g.CurseForgeClassId,
             LaunchModdedArgs = g.LaunchModdedArgs ?? "",
@@ -1290,6 +1342,9 @@ public sealed partial class AppBridge
         AutoScan = _settings.AutoScan,
         AutoCheckUpdates = _settings.AutoCheckUpdates,
         CfKeySet = !string.IsNullOrWhiteSpace(_settings.CurseForgeApiKey),
+        NexusKeySet = NexusKeyStore.HasKey,
+        NexusKeyState = _nexusKeyState,
+        NexusDownloadMode = _nexusDownloadMode,
         Version = AppVersion,
         DataRoot = AppPaths.Root,
         LogFile = AppPaths.LogFile,
@@ -1319,6 +1374,9 @@ public sealed partial class AppBridge
                 Source = m.Source,
                 SourceName = ModSources.DisplayName(m.Source),
                 Version = m.VersionNumber,
+                FileId = m.FileId ?? "",
+                Author = m.Author ?? "",
+                PageUrl = m.PageUrl ?? "",
                 Enabled = m.Enabled,
                 Pinned = m.Pinned,
                 Files = m.Files.ToList(),
@@ -1373,7 +1431,7 @@ public sealed partial class AppBridge
         return latest;
     }
 
-    private async Task<CatalogPayloadDto> LoadCatalogAsync(GameConfig game, string wantedSource, bool force)
+    private async Task<CatalogPayloadDto> LoadCatalogAsync(GameConfig game, string wantedSource, bool force, CatalogSearchRequest? search = null)
     {
         var sources = ModSources.ForGame(game);
         if (sources.Count == 0)
@@ -1381,15 +1439,41 @@ public sealed partial class AppBridge
             return new CatalogPayloadDto
             {
                 GameKey = game.Key,
-                Message = "Ce jeu n'a pas de catalogue : ajoute une communauté Thunderstore (Modifier le jeu) ou utilise les mods locaux."
+                Message = "Ce jeu n'a pas de catalogue : ajoute une communaute Thunderstore (Modifier le jeu) ou utilise les mods locaux."
             };
         }
         var chosen = sources.FirstOrDefault(s => s.Id.Equals(wantedSource, StringComparison.OrdinalIgnoreCase)) ?? sources[0];
+        var req = (search ?? new CatalogSearchRequest()).Clone();
+        req.Page = Math.Max(1, req.Page);
+        req.PageSize = Math.Clamp(req.PageSize <= 0 ? 24 : req.PageSize, 1, 50);
+        if (search == null)
+        {
+            if (game.IsMinecraft && !string.IsNullOrWhiteSpace(game.MinecraftLoader)) req.Loaders = new() { game.MinecraftLoader.Trim().ToLowerInvariant() };
+            if (game.IsMinecraft && !string.IsNullOrWhiteSpace(game.ModrinthProjectType)) req.ContentTypes = new() { game.ModrinthProjectType.Trim().ToLowerInvariant() };
+        }
+        if (chosen.Id == "curseforge" && !CurseForgeSource.HasApiKey)
+        {
+            return new CatalogPayloadDto
+            {
+                GameKey = game.Key, SourceId = chosen.Id, Page = req.Page, PageSize = req.PageSize,
+                NeedsKey = true, SettingsTarget = chosen.Id, Capabilities = chosen.Capabilities,
+                Message = "Cle API CurseForge absente. Renseigne-la dans Reglages (champ masque) pour rechercher dans le catalogue CurseForge."
+            };
+        }
+        if (chosen.Id == "nexus" && !NexusKeyStore.HasKey)
+        {
+            return new CatalogPayloadDto
+            {
+                GameKey = game.Key, SourceId = chosen.Id, Page = req.Page, PageSize = req.PageSize,
+                NeedsKey = true, SettingsTarget = chosen.Id, Capabilities = chosen.Capabilities,
+                Message = "Cle API Nexus Mods absente. Renseigne-la dans Reglages (champ masque, stockage securise DPAPI) pour rechercher dans le catalogue Nexus."
+            };
+        }
         _catalogCts?.Cancel();
         _catalogCts?.Dispose();
         _catalogCts = new CancellationTokenSource();
         var ct = _catalogCts.Token;
-        var result = await chosen.GetCatalogAsync(game, force, ct);
+        var result = search == null ? await chosen.GetCatalogAsync(game, force, ct) : await chosen.SearchAsync(game, req, ct);
         lock (_sync)
         {
             _catalogGameKey = game.Key;
@@ -1435,6 +1519,12 @@ public sealed partial class AppBridge
             Offline = result.Offline,
             FromCache = result.FromCache,
             Stale = result.Stale,
+            Page = result.Page,
+            PageSize = result.PageSize,
+            TotalHits = result.TotalHits,
+            HasMore = result.HasMore,
+            Capabilities = chosen.Capabilities,
+            CategoryOptions = result.CategoryOptions.Select(c => new CatalogCategoryOptionDto { Id = c.Id, Name = c.Name }).ToList(),
             Mods = mods
         };
     }
@@ -2195,6 +2285,14 @@ public sealed partial class AppBridge
         }
         game.MinecraftVersion = mcCatalogVer;
         game.ModrinthProjectType = string.IsNullOrWhiteSpace(ArgStr(f, "modrinthProjectType")) ? "mod" : ArgStr(f, "modrinthProjectType");
+        if (f.TryGetProperty("nexusGameDomain", out var ngEl) && ngEl.ValueKind == JsonValueKind.String)
+        {
+            var ng = (ngEl.GetString() ?? "").Trim().ToLowerInvariant();
+            if (ng.Length > 0 && !NexusSource.IsValidDomain(ng))
+                throw new InvalidOperationException("Domaine de jeu Nexus invalide (exemple : skyrimspecialedition, fallout4).");
+            game.NexusGameDomain = ng;
+        }
+        else if (existing == null) game.NexusGameDomain = "";
         game.CurseForgeGameId = ArgNullableInt(f, "curseForgeGameId");
         game.CurseForgeClassId = ArgNullableInt(f, "curseForgeClassId");
         game.SteamAppId = ArgNullableInt(f, "steamAppId");

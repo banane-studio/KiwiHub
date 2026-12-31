@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowUpCircle,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -17,7 +18,7 @@ import {
   X
 } from "lucide-react";
 import { call } from "./bridge";
-import type { CatalogItem, CatalogPayload, GameInfo, InstalledItem, ModDetailsPayload, UpdateInfo } from "./types";
+import type { CatalogCapabilities, CatalogCategoryOption, CatalogItem, CatalogPayload, CatalogSearchRequest, GameInfo, InstalledItem, ModDetailsPayload, UpdateInfo } from "./types";
 import { Checkbox, EmptyState, Markdown, ModIcon, SourceBadge, Spinner, StarButton, cn, external, fmtDate, fmtDateShort, fmtNum, fmtSize, modKey, Fold } from "./lib";
 
 export interface CatalogPageProps {
@@ -43,6 +44,8 @@ export interface CatalogPageProps {
   onPreload: (modIds: string[]) => void;
   onOpenGameEdit: () => void;
   onGoInstalled: () => void;
+  onSearch?: (req: CatalogSearchRequest, append?: boolean) => void;
+  onOpenSettings?: () => void;
 }
 
 export default function CatalogPage(props: CatalogPageProps) {
@@ -73,11 +76,199 @@ export default function CatalogPage(props: CatalogPageProps) {
 
 const selectClass = "input h-8 text-[12.5px] rounded-[9px] cursor-pointer";
 
+function CategoryMenu({
+  options,
+  selected,
+  exclude,
+  caps,
+  onSelectedChange,
+  onExcludeChange
+}: {
+  options: CatalogCategoryOption[];
+  selected: string[];
+  exclude: boolean;
+  caps?: CatalogCapabilities;
+  onSelectedChange: (values: string[]) => void;
+  onExcludeChange: (value: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const disabled = caps ? !caps.categories : false;
+  const excludeDisabled = caps ? !caps.excludeCategories : false;
+  const max = caps?.maxCategories ?? 0;
+  const atLimit = max > 0 && selected.length >= max;
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDoc);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) setQuery("");
+  }, [open]);
+
+  const visibleOptions = useMemo(() => {
+    const q = Fold(query.trim());
+    if (!q) return options;
+    return options.filter((o) => Fold(`${o.name} ${o.id}`).includes(q));
+  }, [options, query]);
+
+  const toggle = (id: string) => {
+    if (selected.includes(id)) {
+      onSelectedChange(selected.filter((x) => x !== id));
+      return;
+    }
+    if (atLimit) return;
+    onSelectedChange([...selected, id]);
+  };
+
+  const buttonTitle = disabled
+    ? "Catégories non prises en charge par cette source"
+    : max > 0
+      ? `Catégories (max ${max})`
+      : "Catégories";
+
+  return (
+    <div className="relative" ref={rootRef}>
+      <button
+        type="button"
+        data-category-filter
+        disabled={disabled}
+        title={buttonTitle}
+        onClick={() => setOpen((v) => !v)}
+        className={cn(selectClass, "w-[178px] flex items-center justify-between gap-2 text-left", disabled && "opacity-45 cursor-default")}
+      >
+        <span className={cn("truncate", selected.length === 0 && "text-muted")}>
+          {selected.length === 0 ? "Catégories" : `${selected.length} catégorie${selected.length > 1 ? "s" : ""}${exclude ? " exclue" : ""}${selected.length > 1 && exclude ? "s" : ""}`}
+        </span>
+        <ChevronDown size={14} className={cn("shrink-0 text-muted transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div
+          data-category-menu
+          className="absolute left-0 top-[calc(100%+8px)] z-40 w-[292px] rounded-[15px] border border-line-strong bg-[#141922] shadow-2xl shadow-black/60 p-2 anim-pop"
+        >
+          {options.length > 10 && (
+            <div className="relative mb-1.5">
+              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
+              <input
+                data-category-search
+                autoFocus
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Rechercher une catégorie…"
+                className="input h-8 pl-8 pr-2 text-[12px]"
+                spellCheck={false}
+              />
+            </div>
+          )}
+          <div className="max-h-[232px] overflow-y-auto -mr-0.5 pr-0.5">
+            {visibleOptions.length === 0 ? (
+              <div className="px-2.5 py-3 text-[12px] text-faint text-center">Aucune catégorie trouvée</div>
+            ) : (
+              visibleOptions.map((o) => {
+                const checked = selected.includes(o.id);
+                const blocked = !checked && atLimit;
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={checked}
+                    data-category-option={o.id}
+                    disabled={blocked}
+                    onClick={() => toggle(o.id)}
+                    className={cn(
+                      "w-full flex items-center gap-2.5 px-2 py-1.5 rounded-[9px] text-left text-[12px] transition-colors",
+                      checked ? "bg-kiwi/[0.1] text-ink" : "text-ink-soft hover:bg-white/[0.05] hover:text-ink",
+                      blocked && "opacity-40 cursor-default"
+                    )}
+                  >
+                    <span className={cn(
+                      "w-[16px] h-[16px] rounded-[5px] border flex items-center justify-center shrink-0 transition-colors",
+                      checked ? "bg-kiwi border-kiwi text-kiwi-ink" : "border-line-strong bg-white/[0.04] text-transparent"
+                    )}>
+                      <Check size={11} strokeWidth={3.2} />
+                    </span>
+                    <span className="truncate flex-1">{o.name}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+          {max > 0 && (
+            <div className="text-[10.5px] text-faint px-2 pt-1.5">{selected.length}/{max} catégories maximum</div>
+          )}
+          <div className="mt-2 pt-2 border-t border-line">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={exclude}
+              data-category-exclude
+              disabled={excludeDisabled}
+              onClick={() => onExcludeChange(!exclude)}
+              title={excludeDisabled ? "Exclusion non prise en charge par cette source" : "Exclure les catégories sélectionnées"}
+              className={cn(
+                "w-full flex items-start gap-2.5 px-2 py-1.5 rounded-[9px] text-left transition-colors hover:bg-white/[0.05]",
+                excludeDisabled && "opacity-45 cursor-default"
+              )}
+            >
+              <span className={cn(
+                "mt-0.5 w-[16px] h-[16px] rounded-[5px] border flex items-center justify-center shrink-0 transition-colors",
+                exclude ? "bg-kiwi border-kiwi text-kiwi-ink" : "border-line-strong bg-white/[0.04] text-transparent"
+              )}>
+                <Check size={11} strokeWidth={3.2} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[12px] font-semibold text-ink">Exclure les catégories sélectionnées</span>
+                <span className="block text-[10.5px] text-faint mt-0.5 leading-relaxed">
+                  {excludeDisabled
+                    ? "Non disponible pour cette source"
+                    : exclude
+                      ? "Les mods de ces catégories sont masqués."
+                      : "Les mods de ces catégories sont inclus ; les autres restent visibles."}
+                </span>
+              </span>
+            </button>
+          </div>
+          <div className="flex items-center justify-between mt-2 px-1">
+            <button
+              type="button"
+              className="text-[11.5px] text-muted hover:text-ink disabled:opacity-40 disabled:cursor-default"
+              disabled={selected.length === 0}
+              onClick={() => onSelectedChange([])}
+            >
+              Tout décocher
+            </button>
+            <button type="button" className="btn btn-sm h-7" onClick={() => setOpen(false)}>Fermer</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => void }) {
   const { game, catalog, loading, error, installed, updates, favorites, sourceId, installing, onSourceChange, onReload, onToggleFavorite, onInstall, onSaveCollection, onPreload, onSelect, focusSearchSignal } = props;
   const searchRef = useRef<HTMLInputElement>(null);
   const [q, setQ] = useState("");
   const [onlyServer, setOnlyServer] = useState(false);
+  const [previewMod, setPreviewMod] = useState<CatalogItem | null>(null);
 
   useEffect(() => {
     if (focusSearchSignal > 0) {
@@ -95,6 +286,18 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
   const [hideIncompat, setHideIncompat] = useState(true);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [visible, setVisible] = useState(60);
+  const [sortDesc, setSortDesc] = useState(true);
+  const [multiCats, setMultiCats] = useState<string[]>([]);
+  const [excludeCats, setExcludeCats] = useState(false);
+  const [loader, setLoader] = useState("");
+  const [contentType, setContentType] = useState("");
+  const [minDownloads, setMinDownloads] = useState("");
+  const [freshness, setFreshness] = useState("0");
+  const [presetName, setPresetName] = useState("");
+  const [presets, setPresets] = useState<Record<string, CatalogSearchRequest>>(() => { try { return JSON.parse(localStorage.getItem("kiwihub.discover.presets") || "{}"); } catch { return {}; } });
+  const searchInit = useRef(false);
+  const lastReq = useRef("");
+  const scopeRef = useRef(`${game.key}|${sourceId}`);
 
   const mods = useMemo(() => catalog?.mods ?? [], [catalog]);
   const installedKeys = useMemo(() => new Set(installed.map((i) => modKey(i.source, i.projectId))), [installed]);
@@ -114,6 +317,53 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
     setVisible(60);
   }, [q, sort, category, version, author, status, hideDeprecated, hideNsfw, hideIncompat, onlyServer, sourceId, game.key]);
 
+  const catOptions = useMemo(() => catalog?.categoryOptions?.length ? catalog.categoryOptions : categories.map((n) => ({ id: n, name: n })), [catalog, categories]);
+  const caps = catalog?.capabilities;
+  useEffect(() => {
+    if (caps && !caps.loaders) setLoader("");
+    if (caps && !caps.contentTypes) setContentType("");
+  }, [caps?.loaders, caps?.contentTypes]);
+  const buildRequest = (page = 1): CatalogSearchRequest => {
+    const vals = multiCats.map((id) => catOptions.find((o) => o.id === id)?.name ?? id);
+    return {
+      query: q.trim(), sort, descending: sortDesc,
+      categories: excludeCats ? [] : (activeSource === "curseforge" ? multiCats : vals),
+      excludeCategories: excludeCats ? vals : [],
+      loaders: loader && (!caps || caps.loaders) ? [loader] : [],
+      contentTypes: contentType && (!caps || caps.contentTypes) ? [contentType] : [],
+      minDownloads: Number(minDownloads) > 0 ? Number(minDownloads) : 0,
+      updatedWithinDays: Number(freshness) || 0,
+      page, pageSize: 24
+    };
+  };
+
+  useEffect(() => {
+    const req = buildRequest(1);
+    const sig = JSON.stringify(req);
+    const scope = `${game.key}|${sourceId}`;
+    if (scopeRef.current !== scope) { scopeRef.current = scope; lastReq.current = sig; return; }
+    if (!searchInit.current) { searchInit.current = true; lastReq.current = sig; return; }
+    if (sig === lastReq.current) return;
+    lastReq.current = sig;
+    const isDefault = !req.query && req.sort === "downloads" && req.descending && (req.categories?.length ?? 0) === 0 && (req.excludeCategories?.length ?? 0) === 0 && (req.loaders?.length ?? 0) === 0 && (req.contentTypes?.length ?? 0) === 0 && !req.minDownloads && !req.updatedWithinDays;
+    if (isDefault) {
+      // Retour aux filtres par defaut : on recharge le catalogue standard de la source.
+      props.onReload?.(false);
+      return;
+    }
+    try {
+      const key = `kiwihub.discover.last.${game.key}.${sourceId}`;
+      localStorage.setItem(key, sig);
+    } catch { }
+    const t = window.setTimeout(() => props.onSearch?.(req), q ? 350 : 160);
+    return () => window.clearTimeout(t);
+  }, [q, sort, sortDesc, multiCats, excludeCats, loader, contentType, minDownloads, freshness, sourceId, game.key]);
+
+  const resetAll = () => {
+    setQ(""); setSort("downloads"); setSortDesc(true); setCategory("all"); setVersion("all"); setAuthor("all"); setStatus("all");
+    setHideDeprecated(true); setHideNsfw(true); setHideIncompat(true); setOnlyServer(false);
+    setMultiCats([]); setExcludeCats(false); setLoader(""); setContentType(""); setMinDownloads(""); setFreshness("0");
+  };
   const filtered = useMemo(() => {
     const terms = Fold(q).split(/\s+/).filter(Boolean);
     const list = mods.filter((m) => {
@@ -253,6 +503,39 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
           <option value="updated">Mis à jour</option>
           <option value="newest">Nouveautés</option>
         </select>
+        <button className={cn("btn btn-sm h-8", sortDesc && "btn-primary")} disabled={caps ? !caps.sortDirection : false} title={caps && !caps.sortDirection ? "Sens du tri non pris en charge par cette source" : (sortDesc ? "Tri décroissant" : "Tri croissant")} onClick={() => setSortDesc((v) => !v)}>
+          {sortDesc ? "Décroissant" : "Croissant"}
+        </button>
+        {(!caps || caps.loaders) && (
+          <select className={cn(selectClass, "w-[128px]")} value={loader} title="Loader" onChange={(e) => setLoader(e.target.value)}>
+            <option value="">Tous loaders</option>
+            {["fabric", "forge", "neoforge", "quilt", "bepinex", "melonloader"].map((l) => <option key={l} value={l}>{l}</option>)}
+          </select>
+        )}
+        {(!caps || caps.contentTypes) && (
+          <select className={cn(selectClass, "w-[126px]")} value={contentType} title="Type de contenu" onChange={(e) => setContentType(e.target.value)}>
+            <option value="">Tous types</option>
+            <option value="mod">Mod</option>
+            <option value="modpack">Modpack</option>
+            <option value="shader">Shader</option>
+            <option value="resourcepack">Resource pack</option>
+          </select>
+        )}
+        <input className={cn("input h-8 text-[12.5px] w-[108px]")} type="number" min={0} placeholder="Min. téléch." disabled={caps ? !caps.minDownloads : false} title={caps && !caps.minDownloads ? "Seuil de popularité non pris en charge par cette source" : "Téléchargements minimum"} value={minDownloads} onChange={(e) => setMinDownloads(e.target.value)} />
+        <select className={cn(selectClass, "w-[136px]")} value={freshness} disabled={caps ? !caps.freshness : false} title={caps && !caps.freshness ? "Fraîcheur non prise en charge par cette source" : "Mis à jour depuis"} onChange={(e) => setFreshness(e.target.value)}>
+          <option value="0">Toute ancienneté</option>
+          <option value="30">30 jours</option>
+          <option value="180">6 mois</option>
+          <option value="365">1 an</option>
+        </select>
+        <CategoryMenu
+          options={catOptions}
+          selected={multiCats}
+          exclude={excludeCats}
+          caps={caps}
+          onSelectedChange={(vals) => setMultiCats(caps?.maxCategories ? vals.slice(0, caps.maxCategories) : vals)}
+          onExcludeChange={setExcludeCats}
+        />
         <div className="flex items-center gap-1.5 ml-auto">
           <button className={cn("chip h-7 text-[11.5px]", hideDeprecated && "chip-on")} onClick={() => setHideDeprecated((v) => !v)}>
             Dépréciés
@@ -269,6 +552,18 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
         </div>
       </div>
 
+      {(q || sort !== "downloads" || multiCats.length > 0 || (loader && (!caps || caps.loaders)) || (contentType && (!caps || caps.contentTypes)) || minDownloads || freshness !== "0" || category !== "all" || version !== "all" || author !== "all" || status !== "all" || !hideDeprecated || !hideNsfw || !hideIncompat || onlyServer || !sortDesc) && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {q && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setQ("")} title="Retirer ce filtre">Recherche : {q} ×</button>}
+          {multiCats.map((id) => <button key={id} className="chip chip-on h-7 text-[11.5px]" onClick={() => setMultiCats((prev) => prev.filter((x) => x !== id))} title="Retirer ce filtre">{excludeCats ? "Sans " : ""}{catOptions.find((o) => o.id === id)?.name ?? id} ×</button>)}
+          {loader && (!caps || caps.loaders) && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setLoader("")}>Loader : {loader} ×</button>}
+          {contentType && (!caps || caps.contentTypes) && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setContentType("")}>Type : {contentType} ×</button>}
+          {!!Number(minDownloads) && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setMinDownloads("")}>≥ {minDownloads} téléch. ×</button>}
+          {freshness !== "0" && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setFreshness("0")}>Depuis {freshness} j ×</button>}
+          {!sortDesc && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setSortDesc(true)}>Tri croissant ×</button>}
+          <button className="btn btn-ghost btn-sm h-7" onClick={resetAll}>Réinitialiser</button>
+        </div>
+      )}
       {/* Ligne d'etat + actions groupees */}
       <div className="flex items-center gap-3 min-h-[32px] flex-wrap">
         {checked.size > 0 ? (
@@ -328,7 +623,15 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
         </div>
       )}
 
-      {catalog && shown.length === 0 && (
+      {catalog?.needsKey && (
+        <div className="card">
+          <EmptyState pose={2} title={`Clé API ${activeSource === "nexus" ? "Nexus Mods" : "CurseForge"} requise`} text={catalog.message}>
+            <button className="btn btn-primary" onClick={() => props.onOpenSettings?.()}>Ouvrir les réglages</button>
+          </EmptyState>
+        </div>
+      )}
+
+      {catalog && !catalog.needsKey && shown.length === 0 && (
         <div className="card">
           <EmptyState
             pose={2}
@@ -401,6 +704,16 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
                           <ArrowUpCircle size={11} /> MAJ
                         </span>
                       )}
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPreviewMod(m);
+                        }}
+                        title="Apercu rapide sans quitter la liste"
+                      >
+                        Apercu
+                      </button>
                       {m.incompatible ? (
                         <span className="badge bg-danger/10 text-danger border border-danger/25" title={m.compatibility}>
                           <AlertTriangle size={11} /> Incompatible
@@ -427,13 +740,74 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
         </div>
       )}
 
-      {filtered.length > visible && (
+      {catalog && catalog.hasMore && (
+        <div className="flex justify-center pt-1">
+          <button className="btn" disabled={loading} onClick={() => props.onSearch?.(buildRequest((catalog.page ?? 1) + 1), true)}>
+            {loading ? "Chargement..." : "Afficher plus"}
+          </button>
+        </div>
+      )}
+      {(!catalog || !catalog.hasMore) && filtered.length > visible && (
         <div className="flex justify-center pt-1">
           <button className="btn" onClick={() => setVisible((v) => v + 60)}>
             Afficher plus ({filtered.length - visible} restants)
           </button>
         </div>
       )}
+
+      {previewMod && (() => {
+        const pm = previewMod;
+        const k = modKey(pm.sourceId, pm.id);
+        const inst = installedMap.get(k);
+        const upd = updateMap.get(k);
+        const fav = favoriteSet.has(k);
+        return (
+          <div className="fixed inset-0 z-50 flex justify-end bg-black/40 anim-fade" onClick={() => setPreviewMod(null)}>
+            <aside className="h-full w-full max-w-[420px] bg-panel border-l border-line overflow-y-auto p-5 anim-fade" data-e2e="quick-preview" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint">Apercu rapide</div>
+                <button className="btn btn-ghost btn-sm" onClick={() => setPreviewMod(null)} title="Fermer">Fermer</button>
+              </div>
+              <div className="flex items-start gap-3">
+                <ModIcon name={pm.name} iconUrl={pm.iconUrl} size={56} />
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-[16px] tracking-tight">{pm.name}</div>
+                  <div className="text-[12px] text-muted mt-0.5">par <span className="text-ink-soft font-medium">{pm.author || "?"}</span> - v{pm.version}</div>
+                  <div className="mt-1.5 flex items-center gap-2 flex-wrap">
+                    <SourceBadge sourceId={pm.sourceId} />
+                    {inst && !upd && <span className="badge bg-kiwi/12 text-kiwi border border-kiwi/25">Installe</span>}
+                    {upd && <span className="badge bg-info/12 text-info border border-info/25">MAJ {upd}</span>}
+                    {pm.incompatible && <span className="badge bg-danger/10 text-danger border border-danger/25" title={pm.compatibility}>Incompatible</span>}
+                  </div>
+                </div>
+                <StarButton active={fav} onClick={() => onToggleFavorite(pm.sourceId, pm.id)} />
+              </div>
+              <p className="text-[13px] text-ink-soft leading-relaxed mt-4 whitespace-pre-line">{pm.summary || "Aucune description."}</p>
+              <div className="grid grid-cols-2 gap-2 mt-4 text-[12px]">
+                <div className="card p-2.5"><div className="text-faint text-[11px]">Telechargements</div><div className="font-semibold">{fmtNum(pm.downloads)}</div></div>
+                <div className="card p-2.5"><div className="text-faint text-[11px]">Mis a jour</div><div className="font-semibold">{fmtDate(pm.updated)}</div></div>
+                <div className="card p-2.5"><div className="text-faint text-[11px]">Taille</div><div className="font-semibold">{pm.fileSize ? fmtSize(pm.fileSize) : "-"}</div></div>
+                <div className="card p-2.5"><div className="text-faint text-[11px]">Categories</div><div className="font-semibold truncate">{pm.categories.join(", ") || "-"}</div></div>
+              </div>
+              {pm.gameVersions.length > 0 && (
+                <div className="mt-4">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-faint mb-1.5">Versions de jeu</div>
+                  <div className="flex flex-wrap gap-1.5">{pm.gameVersions.slice(0, 12).map((v) => <span key={v} className="badge bg-white/[0.05] text-muted border border-line">{v}</span>)}</div>
+                </div>
+              )}
+              <div className="flex items-center gap-2 mt-5 flex-wrap">
+                {!pm.incompatible && (
+                  <button className={cn("btn btn-sm", inst ? "" : "btn-primary")} disabled={installing} onClick={() => void onInstall(pm.sourceId, [pm.id])}>
+                    {inst ? "Reinstaller" : "Installer"}
+                  </button>
+                )}
+                <button className="btn btn-sm" onClick={() => { const m = pm; setPreviewMod(null); onSelect(m); }}>Fiche complete</button>
+                {pm.pageUrl && <button className="btn btn-ghost btn-sm" onClick={() => external.open(pm.pageUrl)}>Ouvrir la page <ExternalLink size={12} /></button>}
+              </div>
+            </aside>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -448,6 +822,9 @@ function ModDetail(props: CatalogPageProps & { mod: CatalogItem; onBack: () => v
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"desc" | "images" | "versions">("desc");
+  const noteKey = `kiwihub.modNotes.${mod.sourceId}.${mod.id}`;
+  const [note, setNote] = useState(() => { try { return localStorage.getItem(noteKey) || ""; } catch { return ""; } });
+  useEffect(() => { try { setNote(localStorage.getItem(noteKey) || ""); } catch { setNote(""); } }, [noteKey]);
   const [lightbox, setLightbox] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -556,7 +933,17 @@ function ModDetail(props: CatalogPageProps & { mod: CatalogItem; onBack: () => v
                   <ExternalLink size={15} />
                 </button>
               )}
+              {mod.sourceId === "nexus" && mod.pageUrl && (
+                <button className="btn h-9 px-3" title="Ouvrir la page du mod sur Nexus Mods" onClick={() => external.open(mod.pageUrl)}>
+                  <ExternalLink size={14} /> Ouvrir sur Nexus
+                </button>
+              )}
             </div>
+            {mod.sourceId === "nexus" && (
+              <div className="text-[11px] text-faint text-right max-w-[230px] leading-snug">
+                Téléchargement direct essayé d'abord ; si 403, utilise « Ouvrir sur Nexus » puis « Télécharger avec le gestionnaire de mods » (nxm://).
+              </div>
+            )}
             {incompatible ? (
               <span className="badge bg-danger/10 text-danger border border-danger/25 h-9 px-3 text-[12px]">
                 <AlertTriangle size={13} /> Incompatible
@@ -733,6 +1120,11 @@ function ModDetail(props: CatalogPageProps & { mod: CatalogItem; onBack: () => v
             <div className="text-[11.5px] text-faint mt-3 leading-relaxed">Les dépendances sont installées automatiquement avec le mod.</div>
           </div>
 
+          <div className="card p-4">
+            <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-2">Note personnelle</div>
+            <textarea className="input min-h-[84px] text-[12.5px] resize-y" placeholder="Pense-bête local (ex. cause des crashs)…" value={note} onChange={(e) => { const v = e.target.value; setNote(v); try { if (v.trim()) localStorage.setItem(noteKey, v); else localStorage.removeItem(noteKey); } catch { } }} />
+            <div className="text-[11px] text-faint mt-1.5">Enregistrée uniquement sur ce PC.</div>
+          </div>
           {mod.gameVersions.length > 0 && (
             <div className="card p-4">
               <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-2.5">Versions de jeu</div>

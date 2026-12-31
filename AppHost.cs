@@ -1,5 +1,7 @@
 using System.Drawing;
+using System.IO.Pipes;
 using System.Reflection;
+using System.Text;
 using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -14,8 +16,9 @@ public sealed class AppHost : Form, IBridgeHost
     private readonly AppBridge _bridge;
     private readonly Dictionary<string, string> _resources = new(StringComparer.OrdinalIgnoreCase);
     private readonly int? _debugPort;
+    private readonly CancellationTokenSource _nxmPipeCts = new();
 
-    public AppHost(AppSettings settings, int? debugPort = null)
+    public AppHost(AppSettings settings, int? debugPort = null, string? initialNxm = null)
     {
         _debugPort = debugPort;
         Text = "KiwiHub";
@@ -34,7 +37,47 @@ public sealed class AppHost : Form, IBridgeHost
         _web.AllowExternalDrop = true;
         Controls.Add(_web);
         HandleCreated += (_, _) => DarkTitleBar(Handle);
-        Load += async (_, _) => await InitWebViewAsync();
+        if (!string.IsNullOrWhiteSpace(initialNxm)) _bridge.QueueNexusNxm(initialNxm);
+        Load += async (_, _) =>
+        {
+            StartNxmPipeServer();
+            await InitWebViewAsync();
+        };
+    }
+
+    private void StartNxmPipeServer()
+    {
+        var ct = _nxmPipeCts.Token;
+        _ = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await using var server = new NamedPipeServerStream(NexusIpc.PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    await server.WaitForConnectionAsync(ct);
+                    using var reader = new StreamReader(server, Encoding.UTF8);
+                    var line = await reader.ReadLineAsync();
+                    if (!string.IsNullOrWhiteSpace(line))
+                    {
+                        if (IsDisposed) break;
+                        try { BeginInvoke(new Action(() => _bridge.QueueNexusNxm(line))); } catch { }
+                    }
+                }
+                catch (OperationCanceledException) { break; }
+                catch (Exception ex)
+                {
+                    if (!ct.IsCancellationRequested) AppPaths.Log("Pipe nxm : " + ex.Message);
+                    try { await Task.Delay(250, ct); } catch { break; }
+                }
+            }
+        });
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        try { _nxmPipeCts.Cancel(); } catch { }
+        base.OnFormClosed(e);
     }
 
     private void BuildResources()
@@ -256,6 +299,13 @@ public sealed class AppHost : Form, IBridgeHost
                   + "Nouveau : " + newExe + "\n\n"
                   + "KiwiHub lancera ce programme avec les arguments du jeu. Confirmer ce changement ?";
         return MessageBox.Show(this, msg, "KiwiHub - Confirmer l'exécutable", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    public bool ConfirmNxmTakeover(string currentHandler)
+    {
+        var msg = "Le protocole nxm:// est déjà utilisé par un autre gestionnaire :\n\n" + currentHandler
+                  + "\n\nRemplacer ce gestionnaire par KiwiHub pour les liens nxm:// ?\n(Modification dans HKCU uniquement, sans droits administrateur.)";
+        return MessageBox.Show(this, msg, "KiwiHub - Protocole nxm://", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
     }
 
     public bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs)

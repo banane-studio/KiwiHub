@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -28,7 +28,7 @@ import {
   UserRound
 } from "lucide-react";
 import { call, hasHost, on } from "./bridge";
-import type { AppState, CatalogPayload, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
+import type { AppState, CatalogPayload, CatalogSearchRequest, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmResult, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
 import CatalogPage from "./CatalogPage";
 import GameConsole from "./GameConsole";
 import GuidePage from "./GuidePage";
@@ -37,6 +37,18 @@ import { GlobalSearchModal, WorldsModal } from "./ToolModals";
 import { CommandPalette, ConfirmModal, GameEditModal, ProgressCard, PromptModal, ScanModal, Toasts, type PaletteItem, type ScanUiState, type ToastItem } from "./Dialogs";
 import { EmptyState, Modal, PoseImg, Spinner, cn, external, fmtNum, modKey } from "./lib";
 
+function applyAppearance() {
+  try {
+    const a = JSON.parse(localStorage.getItem("kiwihub.appearance") || "{}");
+    const root = document.documentElement;
+    root.dataset.theme = a.theme === "light" ? "light" : "dark";
+    root.dataset.font = a.fontSize || "normal";
+    root.dataset.density = a.density || "normal";
+    root.style.fontSize = a.fontSize === "small" ? "12.5px" : a.fontSize === "large" ? "15px" : "13.5px";
+  } catch { }
+}
+applyAppearance();
+window.addEventListener("kiwihub-appearance", applyAppearance);
 external.open = (url: string) => {
   void call("openUrl", { url }).catch(() => {});
 };
@@ -125,6 +137,7 @@ function fullFields(g: GameInfo): GameFields {
     minecraftJavaPath: g.minecraftJavaPath ?? "",
     minecraftJvmArgs: g.minecraftJvmArgs ?? "",
     modrinthProjectType: g.modrinthProjectType,
+    nexusGameDomain: g.nexusGameDomain ?? "",
     curseForgeGameId: g.curseForgeGameId,
     curseForgeClassId: g.curseForgeClassId,
     steamAppId: g.steamAppId,
@@ -184,7 +197,7 @@ export default function App() {
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [prompt, setPrompt] = useState<{ title: string; label: string; initial?: string; hint?: string; confirmLabel?: string; onSubmit: (v: string) => Promise<void> } | null>(null);
   const [scan, setScan] = useState<ScanUiState>({ running: false, progress: null, result: null, error: null, open: false });
-  const [gameEdit, setGameEdit] = useState<{ game: GameInfo | null; prefill?: { name: string; community: string } | null } | null>(null);
+  const [gameEdit, setGameEdit] = useState<{ game: GameInfo | null; prefill?: { name: string; community: string } | null; focusNexus?: boolean } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [progress, setProgress] = useState<InstallProgress | null>(null);
   const [updatesProgress, setUpdatesProgress] = useState<{ active: boolean; text?: string } | null>(null);
@@ -271,14 +284,20 @@ export default function App() {
     return game.sources.some((s) => s.id === sourceIdCmd) ? sourceIdCmd : game.sources[0].id;
   }, [game, sourceIdCmd]);
 
-  const loadCatalog = useCallback(async (force: boolean, key: string, src: string) => {
+  const loadCatalog = useCallback(async (force: boolean, key: string, src: string, search?: CatalogSearchRequest, append = false) => {
     const req = ++catalogReq.current;
     setCatalogLoading(true);
     setCatalogError(null);
     try {
-      const payload = await call<CatalogPayload>("loadCatalog", { sourceId: src, force });
+      const payload = await call<CatalogPayload>("loadCatalog", { sourceId: src, force, search: search ? JSON.stringify(search) : "" });
       if (req !== catalogReq.current) return;
-      setCatalog(payload);
+      if (append && !force) {
+        setCatalog((prev) => {
+          if (!prev || prev.sourceId !== src) return payload;
+          const seen = new Set(prev.mods.map((m) => m.id));
+          return { ...payload, mods: [...prev.mods, ...payload.mods.filter((m) => !seen.has(m.id))] };
+        });
+      } else setCatalog(payload);
     } catch (e: any) {
       if (req !== catalogReq.current) return;
       const msg = e?.message ?? "Erreur";
@@ -380,6 +399,7 @@ export default function App() {
             }
           })
           .catch(() => {});
+        void call("nexusUiReady").catch(() => {});
       })
       .catch((e) => {
         if (!cancelled) setBootError(e?.message ?? String(e));
@@ -424,6 +444,16 @@ export default function App() {
         return next.length > 2500 ? next.slice(next.length - 2500) : next;
       });
     });
+    const off7 = on("nexusNxmResult", (r: NexusNxmResult) => {
+      if (r.state) setState(r.state);
+      if (r.ok) {
+        toast("success", "Mod Nexus installé", r.message);
+        void loadInstalled(false);
+        setPage("installed");
+      } else {
+        toast("error", "Lien nxm:// refusé", r.message);
+      }
+    });
     return () => {
       cancelled = true;
       off1();
@@ -432,6 +462,7 @@ export default function App() {
       off4();
       off5();
       off6();
+      off7();
     };
   }, []);
 
@@ -1440,7 +1471,7 @@ export default function App() {
                   onCommand={(v) => void showCommand(v)}
                   onWorlds={() => setWorldsOpen(true)}
                 />
-                <CatalogHint game={game} onOpenSettings={() => setPage("settings")} />
+                <CatalogHint game={game} onOpenSettings={() => setPage("settings")} onOpenNexusEdit={() => setGameEdit({ game, focusNexus: true })} />
                 <CatalogPage
                   game={game}
                   profile={activeProfile}
@@ -1457,6 +1488,8 @@ export default function App() {
                   focusSearchSignal={searchSignal}
                   onSourceChange={(id) => setSourceIdCmd(id)}
                   onReload={(force) => game && activeSource && void loadCatalog(force, game.key, activeSource)}
+                  onSearch={(req, append) => game && activeSource && void loadCatalog(false, game.key, activeSource, req, append)}
+                  onOpenSettings={() => setPage("settings")}
                   onToggleFavorite={(src, id) => void toggleFavorite(src, id)}
                   onInstall={install}
                   onInstallVersion={installVersion}
@@ -1474,7 +1507,10 @@ export default function App() {
             <GamesCatalogPage
               configuredGames={state.games}
               onAdd={(prefill) => setGameEdit({ game: null, prefill })}
-              onOpen={(key) => void selectGame(key)}
+              onEdit={(key) => {
+                const g = state.games.find((x) => x.key === key);
+                if (g) setGameEdit({ game: g });
+              }}
             />
           )}
 
@@ -1636,6 +1672,7 @@ export default function App() {
         <GameEditModal
           existing={gameEdit.game}
           prefill={gameEdit.prefill}
+          focusNexus={gameEdit.focusNexus}
           onClose={() => setGameEdit(null)}
           onToast={toast}
           onSaved={(s, name, isNew) => {
@@ -1848,17 +1885,33 @@ function OnboardingModal({
   );
 }
 
-function CatalogHint({ game, onOpenSettings }: { game: GameInfo; onOpenSettings: () => void }) {
-  if (game.sources.length > 0) return null;
+function CatalogHint({ game, onOpenSettings, onOpenNexusEdit }: { game: GameInfo; onOpenSettings: () => void; onOpenNexusEdit: () => void }) {
+  const noCatalog = game.sources.length === 0;
+  const nexusLinked = !!game.nexusGameDomain.trim() || game.sources.some((s) => s.id === "nexus");
+  if (!noCatalog && nexusLinked) return null;
   return (
-    <div className="mb-4 rounded-[13px] border border-warn/25 bg-warn/[0.06] px-4 py-3 flex items-center gap-3">
-      <Sparkles size={16} className="text-warn shrink-0" />
-      <div className="text-[12.5px] text-ink-soft flex-1">
-        Aucun catalogue associé à <span className="font-semibold">{game.name}</span> : ajoute la communauté Thunderstore du jeu pour voir ses mods ici.
-      </div>
-      <button className="btn btn-sm" onClick={onOpenSettings}>
-        Réglages du jeu
-      </button>
+    <div className="mb-4 flex flex-col gap-2">
+      {noCatalog && (
+        <div className="rounded-[13px] border border-warn/25 bg-warn/[0.06] px-4 py-3 flex items-center gap-3">
+          <Sparkles size={16} className="text-warn shrink-0" />
+          <div className="text-[12.5px] text-ink-soft flex-1">
+            Aucun catalogue associé à <span className="font-semibold">{game.name}</span> : ajoute la communauté Thunderstore du jeu pour voir ses mods ici.
+          </div>
+          <button className="btn btn-sm" onClick={onOpenSettings}>
+            Réglages du jeu
+          </button>
+        </div>
+      )}
+      {!nexusLinked && (
+        <div className="rounded-[12px] border border-line bg-white/[0.02] px-4 py-2.5 flex items-center gap-3" data-hint="nexus-link">
+          <div className="text-[12px] text-muted flex-1">
+            Nexus n'est pas disponible pour ce jeu. Ajoute son domaine Nexus pour voir aussi ses mods ici.
+          </div>
+          <button className="btn btn-sm" onClick={onOpenNexusEdit}>
+            Relier à Nexus
+          </button>
+        </div>
+      )}
     </div>
   );
 }

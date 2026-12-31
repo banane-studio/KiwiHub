@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -162,6 +162,15 @@ public static class SettingsStore
                 g.Loader = Loaders.MinecraftMods.Id;
                 changed = true;
             }
+            // Sons Of The Forest existe sur Nexus Mods : liaison automatique si aucun domaine n'est configure.
+            if (string.IsNullOrWhiteSpace(g.NexusGameDomain)
+                && (g.Key.Equals("sotf", StringComparison.OrdinalIgnoreCase)
+                    || (g.Community ?? "").Equals("sons-of-the-forest", StringComparison.OrdinalIgnoreCase)
+                    || (g.Name ?? "").Equals("Sons Of The Forest", StringComparison.OrdinalIgnoreCase)))
+            {
+                g.NexusGameDomain = "sonsoftheforest";
+                changed = true;
+            }
         }
 
         // Jeux ajoutes automatiquement une seule fois s'ils sont presents sur la machine (jamais dupliques).
@@ -220,6 +229,7 @@ public static class SettingsStore
                 @"C:\Program Files (x86)\Steam\steamapps\common\Sons Of The Forest\SonsOfTheForest.exe"
             }),
             Community = "sons-of-the-forest",
+            NexusGameDomain = "sonsoftheforest",
             Loader = Loaders.BepInExIL2CPP.Id,
             SteamAppId = 1326470,
             LaunchModdedArgs = "--doorstop-enabled true --doorstop-target-assembly \"{profile}\\BepInEx\\core\\BepInEx.Unity.IL2CPP.dll\"",
@@ -1612,12 +1622,30 @@ public static class SelfTest
         public string? PickOpenShare() => NextOpenShare;
         public void OpenFolder(string path) => LastOpenedFolder = path;
         public void OpenUrl(string url) => LastOpenedUrl = url;
-        public bool NextConfirmExe = false, NextConfirmArgs = false;
-        public int ConfirmExeCalls, ConfirmArgsCalls;
+        public bool NextConfirmExe = false, NextConfirmArgs = false, NextConfirmNxm = false;
+        public int ConfirmExeCalls, ConfirmArgsCalls, ConfirmNxmCalls;
         public bool ConfirmExecutableChange(string? previousExe, string newExe) { ConfirmExeCalls++; return NextConfirmExe; }
         public bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs) { ConfirmArgsCalls++; return NextConfirmArgs; }
+        public bool ConfirmNxmTakeover(string currentHandler) { ConfirmNxmCalls++; return NextConfirmNxm; }
         public int WebView2Clears;
         public Task<bool> ClearWebView2CacheAsync() { WebView2Clears++; return Task.FromResult(true); }
+    }
+
+    private sealed class FailingNexusSource : IModSource
+    {
+        public string Id => "nexus";
+        public string DisplayName => "Nexus Mods";
+        public bool Supports(GameConfig game) => true;
+        public CatalogSearchCapabilities Capabilities => new();
+        public Task<CatalogResult> SearchAsync(GameConfig game, CatalogSearchRequest request, CancellationToken ct = default) => GetCatalogAsync(game, false, ct);
+        public Task<CatalogResult> GetCatalogAsync(GameConfig game, bool force, CancellationToken ct = default) => Task.FromResult(new CatalogResult());
+        public Task<List<CatalogVersion>> GetVersionsAsync(GameConfig game, CatalogMod mod, CancellationToken ct = default) => Task.FromResult(new List<CatalogVersion>());
+        public Task<CatalogMod?> GetModAsync(GameConfig game, string id, CancellationToken ct = default) => Task.FromResult<CatalogMod?>(null);
+        public string? ResolveDependencyId(List<CatalogMod> catalog, string dependency) => dependency;
+        public Task<ModDetails> GetDetailsAsync(GameConfig game, CatalogMod mod, CatalogVersion? version, CancellationToken ct = default) => Task.FromResult(new ModDetails());
+        public Task<string> DownloadAsync(CatalogVersion version, string fileName, long expectedSize, IProgress<double>? progress = null, CancellationToken ct = default) => throw new InvalidOperationException("telechargement Nexus simule en echec");
+        public string? CompatibilityError(GameConfig game, CatalogMod mod, CatalogVersion? version) => null;
+        public Task<CatalogVersion?> GetLatestVersionAsync(GameConfig game, CatalogMod mod, CancellationToken ct = default) => Task.FromResult<CatalogVersion?>(null);
     }
 
     /// <summary>Selftest du pont UI (AppBridge) : etat, profils persistants, catalogue, details, installation, actions en lot, lancement (sans lancer de jeu), edition de jeux.</summary>
@@ -1682,7 +1710,7 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.15.0, 1 jeu, aucun profil", Str(st, "version") == "0.15.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.16.0, 1 jeu, aucun profil", Str(st, "version") == "0.16.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
 
@@ -2875,6 +2903,419 @@ public static class SelfTest
                     $"refusExe={exeRefusedAsFolder} dossier={dirAcceptedAsFolder} jeu={host.LastOpenedFolder} data={dataFolderOk}");
             }
 
+            // ---- Tache Nexus : client simule, sans reseau ----
+            {
+                HttpResponseMessage NResp(string json, HttpStatusCode code = HttpStatusCode.OK, Action<HttpResponseMessage>? headers = null)
+                {
+                    var r = new HttpResponseMessage(code) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+                    headers?.Invoke(r);
+                    return r;
+                }
+                var nxGame = new GameConfig { Key = "bridge-test", Name = "Skyrim test", NexusGameDomain = "skyrimspecialedition" };
+                const string searchJson = """{"data":{"mods":[{"id":"7318624273618","game_scoped_id":"12604","game":{"id":"1704","domain_name":"skyrimspecialedition","name":"Skyrim Special Edition"},"name":"Test Mod","summary":"Resume Nexus","version":"1.2","author":{"id":"42","name":"Auteur Nexus"},"category":{"id":"7","name":"Gameplay"},"thumbnail_url":"https://staticdelivery.nexusmods.com/mods/1/images/a.jpg","downloads":42,"unique_downloads":30,"file_size_kilobytes":12,"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-02-03T04:05:06Z","adult":false,"supports_vortex":true}]},"meta":{"type":"cursor","page_size":50,"next_cursor":null,"total_count":1}}""";
+                const string modDetailJson = """{"data":{"id":"7318624273618","game_scoped_id":"12604","game_id":"1704","name":"Test Mod","description":"[b]Gras[/b] [url=https://example.com/page]lien[/url] [url=javascript:alert(1)]bad[/url] [img]https://staticdelivery.nexusmods.com/mods/1/images/a.jpg[/img] [img]https://evil.example/x.jpg[/img] <script>alert(1)</script>","version":"1.2","author":"Auteur Nexus","adult_content":false,"uploader":{"id":"42","name":"Auteur Nexus"},"category":{"id":"7","name":"Gameplay"},"stats":{"downloads":42,"unique_downloads":30,"views":100,"endorsements":5},"tags":[],"primary_image":{"url":"https://staticdelivery.nexusmods.com/mods/1/images/a.jpg"},"gallery_images":[{"url":"https://evil.example/gal.jpg","caption":"evil"},{"url":"https://staticdelivery.nexusmods.com/mods/1/images/b.jpg","caption":"bonne"}],"main_file_version":{"id":"vid-555","game_scoped_id":"555","is_primary":true,"supports_mod_managers":true,"count":1}}}""";
+                const string version555Json = """{"data":{"id":"vid-555","file":{"id":"777","name":"testmod-1.2.zip"},"position":"1","game_scoped_id":"555","name":"Test Mod 1.2","version":"1.2","category":"main","uploaded_at":"2026-02-03T04:05:06Z","manifest_url":null,"is_primary":true,"supports_mod_managers":true,"security_scan_status":"cleared","size_in_bytes":1234}}""";
+                const string versionsJson = """{"data":{"versions":[{"id":"vid-555","file":{"id":"777","name":"testmod-1.2.zip"},"position":"1","game_scoped_id":"555","name":"Test Mod 1.2","version":"1.2","category":"main","uploaded_at":"2026-02-03T04:05:06Z","manifest_url":null,"supports_mod_managers":true,"security_scan_status":"cleared","size_in_bytes":1234,"stats":{},"description":"ok"},{"id":"vid-556","file":{"id":"777","name":"testmod-1.1.zip"},"position":"2","game_scoped_id":"556","name":"Test Mod 1.1","version":"1.1","category":"old_version","uploaded_at":"2026-01-01T00:00:00Z","manifest_url":null,"supports_mod_managers":true,"security_scan_status":"quarantined","size_in_bytes":1000,"stats":{},"description":"bad"}]}}""";
+                const string filesJson = """{"data":{"mod_files":[{"id":"777","name":"testmod-1.2.zip","is_active":true,"versions_count":1}]}}""";
+                const string linkJson = """{"data":{"links":[{"name":"CDN","short_name":"cdn","url":"https://files.nexus-cdn.com/signed/testmod-1.2.zip"}],"expires_at":"2026-12-31T23:00:00Z"}}""";
+                const string gamesGqlJson = """{"data":{"games":{"totalCount":1,"nodes":[{"id":"1704","domainName":"skyrimspecialedition","name":"Skyrim Special Edition"}]}}}""";
+
+                var seen = new List<(string Method, string Url, string? Key, string? AppName, string? AppVersion, string? Ua, string? Body)>();
+                Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> sender = async (req, ct) =>
+                {
+                    var path = req.RequestUri!.AbsolutePath;
+                    string? body = req.Content != null ? await req.Content.ReadAsStringAsync(ct) : null;
+                    string? H(string n) => req.Headers.TryGetValues(n, out var vals) ? vals.FirstOrDefault() : null;
+                    seen.Add((req.Method.Method, req.RequestUri.ToString(), H("apikey"), H("Application-Name"), H("Application-Version"), H("User-Agent"), body));
+                    if (path == "/v3/content-settings") return NResp("""{"data":{"adult":false}}""");
+                    if (path == "/v3/games/skyrimspecialedition/trending-mods") return NResp("""{"data":{"mods":[{"name":"Test Mod","mod_page_url":"https://www.nexusmods.com/skyrimspecialedition/mods/12604"}]}}""");
+                    if (path == "/v3/mods/search") return NResp(searchJson);
+                    if (path == "/v3/games/skyrimspecialedition/mods/12604") return NResp(modDetailJson);
+                    if (path == "/v3/games/skyrimspecialedition/mod-file-versions/555") return NResp(version555Json);
+                    if (path == "/v3/mod-files/777/versions") return NResp(versionsJson);
+                    if (path == "/v3/mods/7318624273618/files") return NResp(filesJson);
+                    if (path == "/v3/games/skyrimspecialedition/mod-file-versions/555/download-link") return NResp(linkJson);
+                    if (path == "/v2/graphql") return NResp(gamesGqlJson);
+                    return NResp("""{"title":"Not Found","detail":"absent"}""", HttpStatusCode.NotFound);
+                };
+                var delays = new List<TimeSpan>();
+                var nx = new NexusSource(sender, () => "cle-simulee", (ts, _) => { delays.Add(ts); return Task.CompletedTask; });
+
+                // Parsing nxm://
+                var nxValid = NexusNxmLink.TryParse("nxm://SkyrimSpecialEdition/mods/12604/files/555?key=abc%2B123&expires=4102444800&user_id=42", out var nxLink, out var nxErr);
+                bool nxLinkOk = nxValid && nxLink != null && nxLink.GameDomain == "skyrimspecialedition" && nxLink.ModId == "12604" && nxLink.FileId == "555"
+                                && nxLink.Key == "abc+123" && nxLink.UserId == "42" && !nxLink.IsExpired(DateTimeOffset.FromUnixTimeSeconds(1700000000)) && !nxLink.ToString().Contains("abc");
+                bool nxBad = !NexusNxmLink.TryParse("https://skyrimspecialedition/mods/12604/files/555?key=k&expires=1", out _, out _)
+                             && !NexusNxmLink.TryParse("nxm://skyrimspecialedition/mods/abc/files/555?key=k&expires=9999999999", out _, out _)
+                             && !NexusNxmLink.TryParse("nxm://skyrimspecialedition/mods/12604/files/555?expires=9999999999", out _, out _);
+                bool nxExpired = NexusNxmLink.TryParse("nxm://skyrimspecialedition/mods/12604/files/555?key=k&expires=1", out var nxOld, out _) && nxOld != null && nxOld.IsExpired(DateTimeOffset.FromUnixTimeSeconds(1700000000));
+                Check(sb, ref errors, "Nexus nxm : parsing valide, rejet schema/format/key absente, expiration detectee", nxLinkOk && nxBad && nxExpired, nxErr);
+
+                // DPAPI key storage (fichier chiffre, jamais en clair)
+                NexusKeyStore.ResetCacheForTests();
+                const string nxSecret = "nexus-secret-key-xyz";
+                NexusKeyStore.Save(nxSecret);
+                var nxKeyFile = Path.Combine(AppPaths.Root, "secrets", "nexus.dpapi");
+                bool nxEncrypted = File.Exists(nxKeyFile) && !Encoding.UTF8.GetString(File.ReadAllBytes(nxKeyFile)).Contains(nxSecret);
+                NexusKeyStore.ResetCacheForTests();
+                bool nxRoundTrip = NexusKeyStore.GetKey() == nxSecret && !File.ReadAllText(AppPaths.LogFile).Contains(nxSecret);
+                NexusKeyStore.Delete(); NexusKeyStore.ResetCacheForTests();
+                Check(sb, ref errors, "Nexus cle API : stockage DPAPI chiffre, aller-retour, jamais en clair dans le fichier ni les logs", nxEncrypted && nxRoundTrip && NexusKeyStore.GetKey() == null);
+
+                // Cle + catalogue + details + versions + credits + images Nexus uniquement + BBCode assaini
+                seen.Clear();
+                var keyCheck = await nx.VerifyKeyAsync("cle-simulee");
+                var nxCatRes = await nx.GetCatalogAsync(nxGame, true);
+                var nxCatMod = nxCatRes.Mods.FirstOrDefault();
+                var nxVersions = nxCatMod != null ? await nx.GetVersionsAsync(nxGame, nxCatMod) : new List<CatalogVersion>();
+                var nxDet = nxCatMod != null ? await nx.GetDetailsAsync(nxGame, nxCatMod, nxVersions.FirstOrDefault()) : new ModDetails();
+                bool creditOk = keyCheck.Ok && nxCatRes.Mods.Count == 1 && nxCatMod != null && nxCatMod.Author == "Auteur Nexus"
+                                && nxCatMod.PageUrl == "https://www.nexusmods.com/skyrimspecialedition/mods/12604"
+                                && nxCatMod.IconUrl == "https://staticdelivery.nexusmods.com/mods/1/images/a.jpg"
+                                && nxVersions.Count == 1 && nxVersions[0].FileId == "555" && nxVersions[0].FileName == "testmod-1.2.zip" && nxVersions[0].GameDomain == "skyrimspecialedition"
+                                && nxDet.Images.Count == 2 && nxDet.Images.All(i => NexusContent.IsNexusImageUrl(i.Url))
+                                && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
+                                && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
+                                && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.16.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.16"));
+                Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
+                    $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
+
+                // 451 contenu adulte + 401 cle invalide
+                var nx451 = new NexusSource((req, ct) => Task.FromResult(NResp("""{"title":"Unavailable For Legal Reasons","detail":"age verification required"}""", (HttpStatusCode)451)), () => "cle-simulee");
+                string err451 = "";
+                try { await nx451.GetModAsync(nxGame, "12604"); } catch (Exception ex) { err451 = ex.Message; }
+                var nx401 = new NexusSource((req, ct) => Task.FromResult(NResp("""{"title":"Unauthorized","detail":"invalid key"}""", HttpStatusCode.Unauthorized)), () => "super-secret-key");
+                var chk401 = await nx401.VerifyKeyAsync("super-secret-key");
+                bool adultOk = err451.Contains("Contenu adulte") && err451.Contains("451") && !chk401.Ok && chk401.Message.Contains("invalide") && !chk401.Message.Contains("super-secret-key");
+                Check(sb, ref errors, "Nexus : 451 contenu adulte et 401 cle invalide -> messages clairs sans fuite de cle", adultOk, err451 + " | " + chk401.Message);
+
+                // Direct 200 vs 403 -> nxm (pas de libelle Premium)
+                var nxDirect = new NexusSource((req, ct) => Task.FromResult(NResp(linkJson)), () => "cle-simulee");
+                var direct = await nxDirect.ProbeDirectDownloadAsync("skyrimspecialedition", "555");
+                var nxNxmOnly = new NexusSource((req, ct) => Task.FromResult(NResp("""{"title":"Forbidden"}""", HttpStatusCode.Forbidden)), () => "cle-simulee");
+                var freeProbe = await nxNxmOnly.ProbeDirectDownloadAsync("skyrimspecialedition", "555");
+                string nxmRequiredMsg = "";
+                try { await nxNxmOnly.DownloadAsync(new CatalogVersion { Version = "1.2", FileId = "555", GameDomain = "skyrimspecialedition", ManualUrl = "https://www.nexusmods.com/skyrimspecialedition/mods/12604" }, "x.zip", 10); } catch (Exception ex) { nxmRequiredMsg = ex.Message; }
+                Check(sb, ref errors, "Nexus : 200 sans cle = direct ; 403 = bascule nxm:// (aucun statut Premium affirme)", direct.Direct && direct.Url.Contains("files.nexus-cdn.com") && freeProbe.RequiresNxm && !freeProbe.Direct && nxmRequiredMsg.Contains("nxm://") && nxmRequiredMsg.Contains("gestionnaire de mods"),
+                    $"direct={direct.Direct} nxm={freeProbe.RequiresNxm} msg={nxmRequiredMsg}");
+
+                // Liste blanche CDN Nexus : hote exact, HTTPS, refus des redirects, aucun parametre signe dans les messages
+                async Task<string> RefusLienNexus(string url)
+                {
+                    var json = "{\"data\":{\"links\":[{\"url\":\"" + url + "\"}],\"expires_at\":\"2027-01-01T00:00:00Z\"}}";
+                    var src = new NexusSource((req, ct) => Task.FromResult(NResp(json)), () => "cle-simulee");
+                    try { await src.ProbeDirectDownloadAsync("skyrimspecialedition", "555"); return "ACCEPTE"; }
+                    catch (Exception ex) { return ex.Message; }
+                }
+                var refusAutre = await RefusLienNexus("https://evil.example/files.nexus-cdn.com/test.zip?key=secret&expires=1&user_id=42");
+                var refusHttp = await RefusLienNexus("http://files.nexus-cdn.com/test.zip?key=secret");
+                var refusIp = await RefusLienNexus("https://203.0.113.7/test.zip");
+                var refusSousDomaine = await RefusLienNexus("https://cdn.files.nexus-cdn.com/test.zip");
+                var refusChemin = await RefusLienNexus("https://evil.example/files.nexus-cdn.com/test.zip");
+                string refusRedirect = "";
+                try
+                {
+                    using var redir = new HttpResponseMessage(HttpStatusCode.Found) { RequestMessage = new HttpRequestMessage(HttpMethod.Get, "https://files.nexus-cdn.com/start") };
+                    redir.Headers.Location = new Uri("https://evil.example/next?key=secret&expires=1");
+                    await HttpDownloader.SendNoRedirectAsync(new Uri("https://files.nexus-cdn.com/start?key=secret"), NexusSource.DownloadHosts, CancellationToken.None,
+                        (req, ct) => Task.FromResult(redir));
+                    refusRedirect = "ACCEPTE";
+                }
+                catch (Exception ex) { refusRedirect = ex.Message; }
+                bool cdnOk = direct.Direct && direct.Url.StartsWith("https://files.nexus-cdn.com/", StringComparison.Ordinal)
+                    && refusAutre.Contains("non autoris") && refusAutre.Contains("evil.example") && !refusAutre.Contains("secret")
+                    && refusHttp.Contains("HTTPS") && refusIp.Contains("non autoris")
+                    && refusSousDomaine.Contains("non autoris") && refusChemin.Contains("non autoris")
+                    && refusRedirect.Contains("non autoris") && refusRedirect.Contains("evil.example") && !refusRedirect.Contains("secret");
+                Check(sb, ref errors, "Nexus CDN : seul files.nexus-cdn.com en HTTPS est accepte ; autre hote, http, IP, sous-domaine, domaine dans le chemin et redirection refuses sans parametre signe", cdnOk,
+                    $"direct={direct.Direct} autre={refusAutre} http={refusHttp} ip={refusIp} sous={refusSousDomaine} chemin={refusChemin} redirect={refusRedirect}");
+
+                // Quotas 429 + retry/backoff, quota long sans attente, headers X-RL
+                int rlCalls = 0;
+                var nxRetry = new NexusSource((req, ct) =>
+                {
+                    rlCalls++;
+                    if (rlCalls == 1)
+                    {
+                        return Task.FromResult(NResp("""{"title":"Rate limit"}""", HttpStatusCode.TooManyRequests, r =>
+                        {
+                            r.Headers.TryAddWithoutValidation("Retry-After", "1");
+                            r.Headers.TryAddWithoutValidation("X-RL-Daily-Remaining", "10");
+                            r.Headers.TryAddWithoutValidation("X-RL-Hourly-Remaining", "2");
+                        }));
+                    }
+                    return Task.FromResult(NResp("""{"data":{}}"""));
+                }, () => "cle-simulee", (ts, _) => { delays.Add(ts); return Task.CompletedTask; });
+                delays.Clear();
+                var chkRetry = await nxRetry.VerifyKeyAsync("cle-simulee");
+                bool retryOk = chkRetry.Ok && rlCalls == 2 && delays.Count == 1 && delays[0].TotalSeconds >= 1 && nxRetry.LastQuota.DailyRemaining == 10 && nxRetry.LastQuota.HourlyRemaining == 2;
+                var nxQuotaLong = new NexusSource((req, ct) => Task.FromResult(NResp("""{"title":"Rate limit"}""", HttpStatusCode.TooManyRequests, r =>
+                {
+                    r.Headers.TryAddWithoutValidation("Retry-After", "120");
+                    r.Headers.TryAddWithoutValidation("X-RL-Daily-Remaining", "0");
+                })), () => "cle-simulee", (ts, _) => { delays.Add(ts); return Task.CompletedTask; });
+                string quotaMsg = "";
+                try { await nxQuotaLong.VerifyKeyAsync("cle-simulee"); } catch (Exception ex) { quotaMsg = ex.Message; }
+                bool quotaOk = quotaMsg.Contains("Limite de requêtes Nexus") && quotaMsg.Contains("429") && quotaMsg.Contains("requêtes/jour restantes : 0") && quotaMsg.Contains("120 s");
+                Check(sb, ref errors, "Nexus : 429 quota -> retry avec backoff si court, message clair + headers X-RL si long", retryOk && quotaOk, $"retry={retryOk} calls={rlCalls} delays={delays.Count} quota={quotaMsg}");
+
+                // Resolution nxm : correspondance mod/fichier verifiee, requete avec key+expires, rejet si fichier d'un autre mod
+                var nxmGood = new NexusSource(sender, () => "cle-simulee");
+                seen.Clear();
+                var (nxmMod, nxmVer) = await nxmGood.ResolveNxmAsync(nxGame, nxLink!);
+                bool nxmQueryOk = seen.Any(s => s.Url.Contains("/v3/games/skyrimspecialedition/mod-file-versions/555/download-link") && s.Url.Contains("key=abc%2B123") && s.Url.Contains("expires=4102444800") && s.Key == "cle-simulee");
+                bool nxmResolveOk = nxmMod.Id == "12604" && nxmVer.FileId == "555" && nxmVer.Version == "1.2" && nxmQueryOk;
+                var nxmWrong = new NexusSource((req, ct) =>
+                {
+                    var path = req.RequestUri!.AbsolutePath;
+                    if (path == "/v3/games/skyrimspecialedition/mod-file-versions/555") return Task.FromResult(NResp(version555Json));
+                    if (path == "/v3/games/skyrimspecialedition/mods/12604") return Task.FromResult(NResp(modDetailJson));
+                    if (path == "/v3/mods/7318624273618/files") return Task.FromResult(NResp("""{"data":{"mod_files":[{"id":"999","name":"autre.zip"}]}}"""));
+                    if (path.EndsWith("/download-link")) return Task.FromResult(NResp(linkJson));
+                    return Task.FromResult(NResp("""{"title":"Not Found"}""", HttpStatusCode.NotFound));
+                }, () => "cle-simulee");
+                string nxmMismatch = "";
+                try { await nxmWrong.ResolveNxmAsync(nxGame, nxLink!); } catch (Exception ex) { nxmMismatch = ex.Message; }
+                var nxm410 = new NexusSource((req, ct) =>
+                {
+                    var path = req.RequestUri!.AbsolutePath;
+                    if (path == "/v3/games/skyrimspecialedition/mod-file-versions/555") return Task.FromResult(NResp(version555Json));
+                    if (path == "/v3/games/skyrimspecialedition/mods/12604") return Task.FromResult(NResp(modDetailJson));
+                    if (path == "/v3/mods/7318624273618/files") return Task.FromResult(NResp(filesJson));
+                    return Task.FromResult(NResp("""{"title":"Gone","detail":"expired"}""", HttpStatusCode.Gone));
+                }, () => "cle-simulee");
+                string err410 = "";
+                try { await nxm410.ResolveNxmAsync(nxGame, nxLink!); } catch (Exception ex) { err410 = ex.Message; }
+                bool nxmErrorsOk = nxmMismatch.Contains("n'appartient pas") && err410.Contains("expiré") && err410.Contains("410");
+                Check(sb, ref errors, "Nexus nxm : fichier verifie comme appartenant au mod, key+expires transmis, erreurs claires si autre mod / lien expire (410)", nxmResolveOk && nxmErrorsOk,
+                    $"resolve={nxmResolveOk} mismatch={nxmMismatch} 410={err410}");
+
+                // GraphQL games + fallback saisie manuelle (erreur explicite)
+                var nxGqlErr = new NexusSource((req, ct) => Task.FromResult(NResp("""{"errors":[{"message":"boom"}]}""")), () => "cle-simulee");
+                string gqlErr = "";
+                try { await nxGqlErr.ListGamesAsync(true); } catch (Exception ex) { gqlErr = ex.Message; }
+                var nxGql = new NexusSource((req, ct) => Task.FromResult(NResp(gamesGqlJson)), () => "cle-simulee");
+                var gamesList = await nxGql.ListGamesAsync(true);
+                Check(sb, ref errors, "Nexus GraphQL games : liste lue, erreur explicite avec repli saisie manuelle du game_domain", gamesList.Count == 1 && gamesList[0].DomainName == "skyrimspecialedition" && gamesList[0].Name == "Skyrim Special Edition" && gqlErr.Contains("game_domain") && gqlErr.Contains("main"),
+                    $"games={gamesList.Count} err={gqlErr}");
+                int nxGqlCalls = 0;
+                string nxGqlQuery = "";
+                var nxBig = new NexusSource((req, ct) =>
+                {
+                    Interlocked.Increment(ref nxGqlCalls);
+                    nxGqlQuery = req.Content == null ? "" : req.Content.ReadAsStringAsync(ct).GetAwaiter().GetResult();
+                    return Task.FromResult(NResp("""{"data":{"games":{"nodes":[{"id":"1704","domainName":"skyrimspecialedition","name":"Skyrim Special Edition"}],"totalCount":6100}}}"""));
+                }, () => "cle-simulee");
+                var bigList = await nxBig.ListGamesAsync(true);
+                Check(sb, ref errors, "Nexus GraphQL games : une seule page (1 appel API) meme si totalCount=6100, tri telechargements",
+                    nxGqlCalls == 1 && bigList.Count == 1 && nxGqlQuery.Contains("downloads") && nxGqlQuery.Contains("\"count\":100"),
+                    $"calls={nxGqlCalls} games={bigList.Count}");
+
+                // saveGame accepte le game_domain manuel et rejette un domaine invalide
+                var nxManual = await Call("saveGame", new { originalKey = (string?)null, game = new { name = "Jeu Nexus Manuel", kind = "thunderstore", loaderId = Loaders.BepInExMono.Id, exe = fakeExe, community = "raft", minecraftLoader = "Fabric", minecraftVersion = "", modrinthProjectType = "mod", nexusGameDomain = "SkyrimSpecialEdition", curseForgeGameId = (int?)432, curseForgeClassId = (int?)6, steamAppId = (int?)null, steamMode = 2, launchModdedArgs = "", launchVanillaArgs = "", profileRoot = profilesRoot, origin = "", engine = "", antiCheat = "" } });
+                var nxManualKey = Str(nxManual, "activeGameKey");
+                var nxManualGame = nxManual.GetProperty("games").EnumerateArray().FirstOrDefault(g => Str(g, "key") == nxManualKey);
+                bool manualOk = nxManualGame.ValueKind == JsonValueKind.Object && Str(nxManualGame, "nexusGameDomain") == "skyrimspecialedition"
+                                && nxManualGame.GetProperty("sources").EnumerateArray().Any(s => Str(s, "id") == "nexus");
+                var errNxDomain = await CallError("saveGame", new { originalKey = (string?)null, game = new { name = "Jeu Nexus Invalide", kind = "thunderstore", loaderId = Loaders.BepInExMono.Id, exe = fakeExe, community = "raft", minecraftLoader = "Fabric", minecraftVersion = "", modrinthProjectType = "mod", nexusGameDomain = "bad domain!", curseForgeGameId = (int?)432, curseForgeClassId = (int?)6, steamAppId = (int?)null, steamMode = 2, launchModdedArgs = "", launchVanillaArgs = "", profileRoot = profilesRoot, origin = "", engine = "", antiCheat = "" } });
+                if (nxManualKey.Length > 0) await Call("removeGame", new { key = nxManualKey });
+                Check(sb, ref errors, "Nexus : game_domain manuel normalise et source Nexus ajoutee ; domaine invalide refuse", manualOk && errNxDomain.Contains("Nexus"), $"key={nxManualKey} err={errNxDomain}");
+
+                // Backup TrashStore + rollback uniquement pour Nexus
+                var rbDir = Path.Combine(profilesRoot, "RollbackNexus");
+                Directory.CreateDirectory(Path.Combine(rbDir, "mods"));
+                File.WriteAllText(Path.Combine(rbDir, "mods", "old.jar"), "old-nx");
+                InstalledStore.Save(rbDir, new List<InstalledMod> { new() { Source = "nexus", ProjectId = "m1", Name = "Old Nexus", VersionNumber = "1.0", FileId = "1", Files = new List<string> { "mods\\old.jar" }, Enabled = true } });
+                var rbGame = new GameConfig { Key = "bridge-test", Name = "Raft (test pont)", Exe = fakeExe, ProfileRoot = profilesRoot };
+                var rbMod = new CatalogMod { SourceId = "nexus", Id = "m1", Name = "Old Nexus" };
+                var rbVer = new CatalogVersion { Version = "2.0", FileId = "2", FileName = "new.zip", FileSize = 10, GameDomain = "skyrimspecialedition" };
+                bool rbThrew = false;
+                try { await ModManager.InstallOneAsync(rbGame, rbDir, new FailingNexusSource(), rbMod, rbVer, injectGameDir: false); }
+                catch { rbThrew = true; }
+                var rbMods = InstalledStore.Load(rbDir);
+                bool rbOk = rbThrew && File.Exists(Path.Combine(rbDir, "mods", "old.jar")) && File.ReadAllText(Path.Combine(rbDir, "mods", "old.jar")) == "old-nx"
+                            && rbMods.Any(m => m.VersionNumber == "1.0" && m.FileId == "1") && !rbMods.Any(m => m.VersionNumber == "2.0");
+                Check(sb, ref errors, "Nexus : backup TrashStore avant remplacement + rollback restaure l'ancienne version si le telechargement echoue", rbOk, $"threw={rbThrew} mods={rbMods.Count}");
+
+                // ---- Recherche serveur, filtres et tri par source (simules, sans reseau) ----
+                var mcMrGame = new GameConfig { Key = "mc-search-test", Name = "Minecraft test", Kind = "minecraft", Loader = Loaders.MinecraftMods.Id, MinecraftLoader = "Fabric", MinecraftVersion = "1.20.1", ModrinthProjectType = "mod" };
+                var mcCfGame = new GameConfig { Key = "mc-search-test", Name = "Minecraft test", Kind = "minecraft", Loader = Loaders.MinecraftMods.Id, MinecraftLoader = "Forge", MinecraftVersion = "1.19.2", ModrinthProjectType = "mod", CurseForgeGameId = 432, CurseForgeClassId = 6 };
+                {
+                    var mrUrls = new List<string>();
+                    Task<HttpResponseMessage> MrSender(HttpRequestMessage req, CancellationToken _) { mrUrls.Add(req.RequestUri!.AbsoluteUri); return Task.FromResult(NResp("""{"hits":[{"project_id":"p1","slug":"s1","title":"Sodium","description":"d","author":"a","icon_url":"","downloads":10,"date_created":"2026-01-01T00:00:00Z","date_modified":"2026-02-01T00:00:00Z","categories":["fabric"],"versions":["1.20.1"],"project_type":"mod"}],"total_hits":30,"offset":10,"limit":10}""")); }
+                    var mr = new ModrinthSource(MrSender);
+                    var mrRes = await mr.SearchAsync(mcMrGame, new CatalogSearchRequest { Query = "sodium", Sort = "updated", Descending = false, Categories = new() { "optimization" }, ExcludeCategories = new() { "cursed" }, Loaders = new() { "fabric" }, ContentTypes = new() { "shader" }, MinDownloads = 50, UpdatedWithinDays = 30, Page = 2, PageSize = 10 });
+                    var mrUrl = Uri.UnescapeDataString(mrUrls.LastOrDefault() ?? "");
+                    bool mrOk = mrRes.Mods.Count == 1 && mrRes.TotalHits == 30 && mrRes.Page == 2 && mrRes.PageSize == 10 && mrRes.HasMore
+                        && mrUrl.Contains("query=sodium") && mrUrl.Contains("index=updated") && mrUrl.Contains("offset=10") && mrUrl.Contains("limit=10")
+                        && mrUrl.Contains("categories:optimization") && mrUrl.Contains("categories!=cursed") && mrUrl.Contains("downloads\\u003E=50") && mrUrl.Contains("modified_timestamp\\u003E=") && mrUrl.Contains("project_type:shader") && mrUrl.Contains("categories:fabric");
+                    Check(sb, ref errors, "Modrinth : recherche serveur (facets categories/loaders/type/seuil/fraicheur, tri, pagination)", mrOk, mrUrl);
+
+                    var mrErrMessages = new Dictionary<HttpStatusCode, string>();
+                    foreach (var code in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden, HttpStatusCode.TooManyRequests })
+                    {
+                        var mrBad = new ModrinthSource((req, _) => Task.FromResult(NResp("{}", code)));
+                        try { await mrBad.SearchAsync(mcMrGame, new CatalogSearchRequest { Query = "zzz" }); mrErrMessages[code] = "ACCEPTE"; }
+                        catch (Exception ex) { mrErrMessages[code] = ex.Message; }
+                    }
+                    var mrEmpty = new ModrinthSource((req, _) => Task.FromResult(NResp("""{"hits":[],"total_hits":0}""")));
+                    var mrEmptyRes = await mrEmpty.SearchAsync(mcMrGame, new CatalogSearchRequest { Query = "introuvable" });
+                    bool mrErrOk = mrErrMessages[HttpStatusCode.Unauthorized].Contains("401") && mrErrMessages[HttpStatusCode.Unauthorized].Contains("refusee")
+                        && mrErrMessages[HttpStatusCode.Forbidden].Contains("403") && mrErrMessages[HttpStatusCode.TooManyRequests].Contains("429") && mrErrMessages[HttpStatusCode.TooManyRequests].Contains("Limite")
+                        && mrEmptyRes.Mods.Count == 0 && !mrEmptyRes.HasMore && mrEmptyRes.TotalHits == 0;
+                    Check(sb, ref errors, "Modrinth : 401/403/429 -> messages clairs ; resultats vides geres", mrErrOk, string.Join(" | ", mrErrMessages.Values));
+                }
+                {
+                    bool hadCfKey = CurseForgeSource.HasApiKey;
+                    string savedCfKey = copy.CurseForgeApiKey ?? "";
+                    CurseForgeSource.SetApiKey("");
+                    string cfNoKey = "";
+                    try { await new CurseForgeSource((req, _) => Task.FromResult(NResp("{}"))).SearchAsync(mcCfGame, new CatalogSearchRequest { Query = "jei" }); } catch (Exception ex) { cfNoKey = ex.Message; }
+                    Check(sb, ref errors, "CurseForge : cle absente -> message clair sans appel API", cfNoKey.Contains("absente"), cfNoKey);
+                    {
+                        CurseForgeSource.SetApiKey("cle-simulee");
+                        try
+                        {
+                            var cfUrls = new List<string>();
+                            Task<HttpResponseMessage> CfSender(HttpRequestMessage req, CancellationToken _)
+                            {
+                                var u = req.RequestUri!.AbsoluteUri;
+                                cfUrls.Add(u);
+                                if (u.Contains("/categories")) return Task.FromResult(NResp("""{"data":[{"id":101,"name":"API"},{"id":102,"name":"Magic"}]}"""));
+                                return Task.FromResult(NResp("""{"data":[{"id":238222,"name":"JEI","slug":"jei","summary":"s","downloadCount":500,"dateCreated":"2026-01-01T00:00:00Z","dateModified":"2026-02-01T00:00:00Z","categories":[{"name":"API"}],"authors":[{"name":"mezz"}],"latestFilesIndexes":[{"gameVersion":"1.19.2"}],"links":{"websiteUrl":"https://www.curseforge.com/minecraft/mc-mods/jei"}}],"pagination":{"totalCount":30}}"""));
+                            }
+                            var cf = new CurseForgeSource(CfSender);
+                            var cfRes = await cf.SearchAsync(mcCfGame, new CatalogSearchRequest { Query = "jei", Sort = "rating", Descending = false, Categories = new() { "101", "102" }, ExcludeCategories = new() { "ignored" }, Loaders = new() { "forge" }, ContentTypes = new() { "mod" }, MinDownloads = 100, UpdatedWithinDays = 30, Page = 2, PageSize = 10 });
+                            var cfUrl = cfUrls.FirstOrDefault(u => u.Contains("/mods/search")) ?? "";
+                            bool cfOk = cfRes.Mods.Count == 1 && cfRes.Mods[0].Name == "JEI" && cfRes.TotalHits == 30 && cfRes.Page == 2 && cfRes.HasMore
+                                && cfUrl.Contains("index=10") && cfUrl.Contains("pageSize=10") && cfUrl.Contains("sortField=12") && cfUrl.Contains("sortOrder=asc")
+                                && cfUrl.Contains("searchFilter=jei") && cfUrl.Contains("categoryIds=101%2C102") && cfUrl.Contains("modLoaderType=1") && cfUrl.Contains("gameVersion=1.19.2")
+                                && cfRes.CategoryOptions.Count == 2 && !cfUrls.Any(u => u.Contains("ignored"));
+                            Check(sb, ref errors, "CurseForge : recherche serveur (tri, sens, categories max, loader, type, pagination, options categories)", cfOk, cfUrl);
+
+                            CurseForgeSource.SetApiKey("cle-simulee-2");
+                            var cfErrMessages = new Dictionary<HttpStatusCode, string>();
+                            foreach (var code in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden, HttpStatusCode.TooManyRequests })
+                            {
+                                var cfBad = new CurseForgeSource((req, _) => Task.FromResult(NResp("{}", code)));
+                                try { await cfBad.SearchAsync(mcCfGame, new CatalogSearchRequest { Query = "jei2", Page = 1 }); cfErrMessages[code] = "ACCEPTE"; }
+                                catch (Exception ex) { cfErrMessages[code] = ex.Message; }
+                            }
+                            var cfEmpty = new CurseForgeSource((req, _) =>
+                            {
+                                if (req.RequestUri!.AbsoluteUri.Contains("/categories")) return Task.FromResult(NResp("""{"data":[]}"""));
+                                return Task.FromResult(NResp("""{"data":[],"pagination":{"totalCount":0}}"""));
+                            });
+                            var cfEmptyRes = await cfEmpty.SearchAsync(mcCfGame, new CatalogSearchRequest { Query = "introuvable", Page = 1 });
+                            bool cfErrOk = cfErrMessages[HttpStatusCode.Unauthorized].Contains("401") && cfErrMessages[HttpStatusCode.Unauthorized].Contains("refusee")
+                                && cfErrMessages[HttpStatusCode.Forbidden].Contains("403") && cfErrMessages[HttpStatusCode.TooManyRequests].Contains("429") && cfErrMessages[HttpStatusCode.TooManyRequests].Contains("Limite")
+                                && cfEmptyRes.Mods.Count == 0 && !cfEmptyRes.HasMore && !cfErrMessages.Values.Any(m => m.Contains("cle-simulee-2"));
+                            Check(sb, ref errors, "CurseForge : 401/403/429 -> messages clairs sans cle ; resultats vides geres", cfErrOk, string.Join(" | ", cfErrMessages.Values));
+                        }
+                        finally { CurseForgeSource.SetApiKey(hadCfKey ? savedCfKey : ""); }
+                    }
+                }
+                {
+                    var nxSearchBodies = new List<string>();
+                    Task<HttpResponseMessage> NxSearchSender(HttpRequestMessage req, CancellationToken _)
+                    {
+                        nxSearchBodies.Add(req.Content == null ? "" : req.Content.ReadAsStringAsync(_).GetAwaiter().GetResult());
+                        return Task.FromResult(NResp(searchJson));
+                    }
+                    var nxSearch = new NexusSource(NxSearchSender, () => "cle-simulee");
+                    var nxSearchRes = await nxSearch.SearchAsync(nxGame, new CatalogSearchRequest { Query = "dragon", Sort = "endorsements", Descending = false, MinDownloads = 10, UpdatedWithinDays = 30, Page = 2, PageSize = 5 });
+                    var nxBody = nxSearchBodies.LastOrDefault() ?? "";
+                    bool nxSearchOk = nxSearchRes.Mods.Count == 1 && nxSearchRes.Page == 2 && nxSearchRes.PageSize == 5
+                        && nxBody.Contains("\"field\":\"endorsements\"") && nxBody.Contains("\"direction\":\"asc\"") && nxBody.Contains("\"type\":\"page\"") && nxBody.Contains("\"page\":2") && nxBody.Contains("\"page_size\":5")
+                        && nxBody.Contains("download_count") && nxBody.Contains("updated_at") && nxBody.Contains("\"query\":\"dragon\"");
+                    Check(sb, ref errors, "Nexus : recherche serveur (tri, sens, seuil telechargements, fraicheur, pagination page)", nxSearchOk, nxBody);
+
+                    int nxShortCalls = 0;
+                    var nxShort = new NexusSource((req, _) => { nxShortCalls++; return Task.FromResult(NResp(searchJson)); }, () => "cle-simulee");
+                    var nxShortRes = await nxShort.SearchAsync(nxGame, new CatalogSearchRequest { Query = "a" });
+                    string nxNoKey = "";
+                    try { await new NexusSource((req, _) => Task.FromResult(NResp(searchJson)), () => "").SearchAsync(nxGame, new CatalogSearchRequest { Query = "dragon" }); } catch (Exception ex) { nxNoKey = ex.Message; }
+                    Check(sb, ref errors, "Nexus : requete d'un caractere -> message sans appel API ; cle absente -> message clair", nxShortCalls == 0 && nxShortRes.Mods.Count == 0 && nxShortRes.Message.Contains("2 caracteres") && nxNoKey.Contains("absente"), $"calls={nxShortCalls} msg={nxShortRes.Message} key={nxNoKey}");
+
+                    var nxErrMessages = new Dictionary<HttpStatusCode, string>();
+                    foreach (var code in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden, HttpStatusCode.TooManyRequests })
+                    {
+                        var nxSearchBad = new NexusSource((req, _) => Task.FromResult(NResp("""{"title":"err"}""", code, r => { if (code == HttpStatusCode.TooManyRequests) r.Headers.TryAddWithoutValidation("Retry-After", "120"); })), () => "cle-simulee", (ts, _) => Task.CompletedTask);
+                        try { await nxSearchBad.SearchAsync(nxGame, new CatalogSearchRequest { Query = "dragon2", Page = 1 }); nxErrMessages[code] = "ACCEPTE"; }
+                        catch (Exception ex) { nxErrMessages[code] = ex.Message; }
+                    }
+                    var nxEmpty = new NexusSource((req, _) => Task.FromResult(NResp("""{"data":{"mods":[]},"meta":{"total_count":0}}""")), () => "cle-simulee");
+                    var nxEmptyRes = await nxEmpty.SearchAsync(nxGame, new CatalogSearchRequest { Query = "introuvable", Page = 1 });
+                    bool nxErrOk = nxErrMessages[HttpStatusCode.Unauthorized].Contains("401") && nxErrMessages[HttpStatusCode.Forbidden].Contains("403")
+                        && nxErrMessages[HttpStatusCode.TooManyRequests].Contains("429") && nxErrMessages[HttpStatusCode.TooManyRequests].Contains("Limite")
+                        && nxEmptyRes.Mods.Count == 0 && !nxEmptyRes.HasMore;
+                    Check(sb, ref errors, "Nexus : 401/403/429 -> messages clairs ; resultats vides geres", nxErrOk, string.Join(" | ", nxErrMessages.Values));
+                }
+                {
+                    var tsCache = ThunderstoreSource.CatalogCacheFile("testcom");
+                    Directory.CreateDirectory(Path.GetDirectoryName(tsCache)!);
+                    File.WriteAllText(tsCache, """[{"name":"Alpha","full_name":"Owner-Alpha","owner":"Owner","package_url":"https://thunderstore.io/c/testcom/p/Owner/Alpha/","description":"alpha tool","date_updated":"2026-12-01T00:00:00Z","versions":[{"version_number":"1.0.0","download_url":"https://thunderstore.io/package/download/Owner/Alpha/1.0.0/","dependencies":[],"description":"a","icon":"","downloads":100,"date_created":"2026-11-01T00:00:00Z","file_size":100,"is_active":true,"website_url":""}],"has_nsfw_content":false,"categories":["Tools"]},{"name":"Beta","full_name":"Owner-Beta","owner":"Owner","package_url":"https://thunderstore.io/c/testcom/p/Owner/Beta/","description":"beta mod","date_updated":"2026-12-20T00:00:00Z","versions":[{"version_number":"2.0.0","download_url":"https://thunderstore.io/package/download/Owner/Beta/2.0.0/","dependencies":[],"description":"b","icon":"","downloads":500,"date_created":"2026-12-01T00:00:00Z","file_size":200,"is_active":true,"website_url":""}],"has_nsfw_content":false,"categories":["Mods"]}]""", Encoding.UTF8);
+                    var tsGame = new GameConfig { Key = "ts-search-test", Name = "Jeu Thunderstore", Community = "testcom" };
+                    var ts = new ThunderstoreSource();
+                    var ts1 = await ts.SearchAsync(tsGame, new CatalogSearchRequest { Query = "beta", MinDownloads = 100, Page = 1, PageSize = 24 });
+                    var ts2 = await ts.SearchAsync(tsGame, new CatalogSearchRequest { Sort = "name", Descending = true, Page = 1, PageSize = 1 });
+                    var ts3 = await ts.SearchAsync(tsGame, new CatalogSearchRequest { ExcludeCategories = new() { "Mods" }, UpdatedWithinDays = 60, Page = 1, PageSize = 24 });
+                    bool tsOk = ts1.Mods.Count == 1 && ts1.Mods[0].Name == "Beta" && ts2.Mods.Count == 1 && ts2.Mods[0].Name == "Beta" && ts2.HasMore && ts2.TotalHits == 2
+                        && ts3.Mods.Count == 1 && ts3.Mods[0].Name == "Alpha" && ts1.CategoryOptions.Count == 2;
+                    Check(sb, ref errors, "Thunderstore : recherche locale (texte, seuil, categories exclues, fraicheur, tri, pagination)", tsOk, $"q={ts1.Mods.Count} tri={ts2.Mods.FirstOrDefault()?.Name} excl={ts3.Mods.Count}");
+                }
+                {
+                    // Recherche universelle : une source en erreur ou sans cle n'empeche pas les autres groupes (simule, sans reseau)
+                    bool previousCf = CurseForgeSource.HasApiKey;
+                    string previousCfKey = copy.CurseForgeApiKey ?? "";
+                    {
+                        var mcKey = "";
+                        try
+                        {
+                            var added = await Call("saveGame", new { originalKey = (string?)null, game = new { name = "Minecraft Recherche Test", kind = "minecraft", loaderId = Loaders.MinecraftMods.Id, exe = fakeExe, community = "", minecraftLoader = "Fabric", minecraftVersion = "1.20.1", modrinthProjectType = "mod", nexusGameDomain = "skyrimspecialedition", curseForgeGameId = (int?)432, curseForgeClassId = (int?)6, steamAppId = (int?)null, steamMode = 2, launchModdedArgs = "", launchVanillaArgs = "", profileRoot = profilesRoot, origin = "", engine = "", antiCheat = "" } });
+                            mcKey = Str(added, "activeGameKey");
+                            CurseForgeSource.SetApiKey("cle-simulee");
+                            HttpDownloader.TestSenderOverride = (req, _) =>
+                            {
+                                var host = req.RequestUri!.Host.ToLowerInvariant();
+                                if (host == "api.modrinth.com") return Task.FromResult(NResp("""{"hits":[{"project_id":"p9","slug":"s9","title":"Sodium Plus","description":"d","author":"a","icon_url":"","downloads":1,"date_created":"2026-01-01T00:00:00Z","date_modified":"2026-02-01T00:00:00Z","categories":["fabric"],"versions":["1.20.1"],"project_type":"mod"}],"total_hits":1}"""));
+                                return Task.FromResult(NResp("""{"title":"boom"}""", HttpStatusCode.InternalServerError));
+                            };
+                            var gs = await Call("globalSearch", new { q = "sodium" });
+                            bool gsHasModrinth = gs.TryGetProperty("groups", out var gg) && gg.ValueKind == JsonValueKind.Array && gg.EnumerateArray().Any(g => Str(g, "label").StartsWith("Modrinth"));
+                            bool gsHasCfError = gs.TryGetProperty("errors", out var ee) && ee.ValueKind == JsonValueKind.Array && ee.EnumerateArray().Any(e => e.GetString()!.Contains("CurseForge"));
+                            Check(sb, ref errors, "Recherche universelle : source en erreur (CurseForge 500) -> avertissement dans Errors, groupe Modrinth conserve", gsHasModrinth && gsHasCfError, gs.ToString());
+                        }
+                        catch (Exception ex) { Check(sb, ref errors, "Recherche universelle : source en erreur -> avertissement sans bloquer les autres", false, ex.Message); }
+                        finally { HttpDownloader.TestSenderOverride = null; CurseForgeSource.SetApiKey(previousCf ? previousCfKey : ""); if (mcKey.Length > 0) await Call("removeGame", new { key = mcKey }); }
+                    }
+                }
+                {
+                    // Retour a la version precedente : sauvegarde corbeille, version actuelle retiree, ancienne restauree
+                    var rbGame2 = copy.Games[0];
+                    var rbName = "RollbackLocal";
+                    var rbDir2 = Path.Combine(profilesRoot, rbName);
+                    Directory.CreateDirectory(Path.Combine(rbDir2, "mods"));
+                    File.WriteAllText(Path.Combine(rbDir2, "mods", "a.txt"), "old-local");
+                    var oldMod = new InstalledMod { Source = "local", FullName = "local-a", ProjectId = "local-a", Name = "Mod Local", VersionNumber = "1.0", Files = new List<string> { "mods\\a.txt" }, Enabled = true };
+                    var saved = TrashStore.AddMod(rbGame2, rbName, rbDir2, oldMod);
+                    ModManager.Uninstall(rbDir2, oldMod);
+                    Directory.CreateDirectory(Path.Combine(rbDir2, "mods"));
+                    File.WriteAllText(Path.Combine(rbDir2, "mods", "b.txt"), "new-local");
+                    InstalledStore.Save(rbDir2, new List<InstalledMod> { new() { Source = "local", FullName = "local-a", ProjectId = "local-a", Name = "Mod Local", VersionNumber = "2.0", Files = new List<string> { "mods\\b.txt" }, Enabled = true } });
+                    var hist = TrashStore.ListModHistory(rbGame2.Key, rbName);
+                    string restoreMsg = "";
+                    if (hist.Count > 0) restoreMsg = TrashStore.Restore(hist[0].Entry, new AppSettings { Games = new List<GameConfig> { rbGame2 } }).Message;
+                    var afterRollback = InstalledStore.Load(rbDir2);
+                    bool rollbackOk = saved != null && hist.Count == 1 && hist[0].Mod.VersionNumber == "1.0"
+                        && File.Exists(Path.Combine(rbDir2, "mods", "a.txt")) && File.ReadAllText(Path.Combine(rbDir2, "mods", "a.txt")) == "old-local"
+                        && !File.Exists(Path.Combine(rbDir2, "mods", "b.txt"))
+                        && afterRollback.Count == 1 && afterRollback[0].VersionNumber == "1.0";
+                    Check(sb, ref errors, "Retour version precedente : corbeille listee, version actuelle retiree, ancienne version restauree", rollbackOk, $"hist={hist.Count} mods={afterRollback.Count} msg={restoreMsg}");
+                }
+            }
+
             // Refus : chemins hors profil (installed.json, corbeille)
             {
                 var secRoot = Path.Combine(testRoot, "securite");
@@ -2917,6 +3358,30 @@ public static class SelfTest
                 int trashBefore = TrashStore.List().Count;
                 var trashEntry = TrashStore.AddMod(copy.Games[0], "test", secProfile, new InstalledMod { Source = "local", FullName = "evil3", ProjectId = "evil3", Name = "evil3", VersionNumber = "1", Files = new List<string> { "..\\outside.txt" } });
                 Check(sb, ref errors, "TrashStore.AddMod ignore les chemins hors profil", trashEntry == null && TrashStore.List().Count == trashBefore && File.Exists(outside));
+            }
+
+            // Liaison Nexus de Sons Of The Forest + capacites de filtres utilisees par l'UI
+            {
+                var previousRoot = AppPaths.RootOverride;
+                var migrateRoot = Path.Combine(testRoot, "migration-nexus");
+                AppPaths.RootOverride = migrateRoot;
+                Directory.CreateDirectory(migrateRoot);
+                var sotfConfig = new GameConfig { Key = "sotf", Name = "Sons Of The Forest", Community = "sons-of-the-forest", Loader = Loaders.BepInExIL2CPP.Id };
+                SettingsStore.Save(new AppSettings { Games = new List<GameConfig> { sotfConfig } });
+                var migrated = SettingsStore.Load();
+                var sotf = migrated.Games.FirstOrDefault(g => g.Key == "sotf");
+                bool sotfDomain = sotf != null && sotf.NexusGameDomain == "sonsoftheforest";
+                bool sotfSources = sotf != null && ModSources.ForGame(sotf).Any(s => s.Id == "nexus") && ModSources.ForGame(sotf).Any(s => s.Id == "thunderstore");
+                var raftConfig = new GameConfig { Key = "raft", Name = "Raft", Community = "raft" };
+                bool raftUnlinked = !ModSources.ForGame(raftConfig).Any(s => s.Id == "nexus");
+                var tsCaps = ModSources.Thunderstore.Capabilities;
+                var mrCaps = ModSources.Modrinth.Capabilities;
+                var nxCaps = ModSources.Nexus.Capabilities;
+                bool capsOk = !tsCaps.Loaders && !tsCaps.ContentTypes && !nxCaps.Loaders && !nxCaps.ContentTypes && mrCaps.Loaders && mrCaps.ContentTypes;
+                Check(sb, ref errors, "Nexus : liaison auto Sons Of The Forest (sonsoftheforest) ; Raft sans Nexus ; filtres charges seulement si la source les gere",
+                    sotfDomain && sotfSources && raftUnlinked && capsOk,
+                    $"sotf={sotf?.NexusGameDomain} sources={sotfSources} raftNexus={!raftUnlinked} caps={capsOk}");
+                AppPaths.RootOverride = previousRoot;
             }
 
             // Restauration injection dossier jeu factice

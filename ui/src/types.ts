@@ -1,4 +1,4 @@
-export interface ProfileInfo {
+﻿export interface ProfileInfo {
   name: string;
   mods: number;
   enabled: number;
@@ -34,6 +34,7 @@ export interface GameInfo {
   minecraftJavaPath: string;
   minecraftJvmArgs: string;
   modrinthProjectType: string;
+  nexusGameDomain: string;
   curseForgeGameId: number | null;
   curseForgeClassId: number | null;
   launchModdedArgs: string;
@@ -51,6 +52,9 @@ export interface SettingsInfo {
   autoScan: boolean;
   autoCheckUpdates: boolean;
   cfKeySet: boolean;
+  nexusKeySet: boolean;
+  nexusKeyState: string;
+  nexusDownloadMode: string;
   version: string;
   dataRoot: string;
   logFile: string;
@@ -101,8 +105,20 @@ export interface CatalogPayload {
   offline: boolean;
   fromCache: boolean;
   stale: boolean;
+  page?: number;
+  pageSize?: number;
+  totalHits?: number;
+  hasMore?: boolean;
+  needsKey?: boolean;
+  settingsTarget?: string;
+  capabilities?: CatalogCapabilities;
+  categoryOptions?: CatalogCategoryOption[];
   mods: CatalogItem[];
 }
+
+export interface CatalogCategoryOption { id: string; name: string }
+export interface CatalogCapabilities { serverSearch: boolean; sortFields: string[]; sortDirection: boolean; categories: boolean; excludeCategories: boolean; loaders: boolean; contentTypes: boolean; minDownloads: boolean; freshness: boolean; maxCategories: number }
+export interface CatalogSearchRequest { query?: string; sort?: string; descending?: boolean; categories?: string[]; excludeCategories?: string[]; loaders?: string[]; contentTypes?: string[]; minDownloads?: number; updatedWithinDays?: number; page?: number; pageSize?: number }
 
 export interface ModVersionInfo {
   version: string;
@@ -139,6 +155,9 @@ export interface InstalledItem {
   source: string;
   sourceName: string;
   version: string;
+  fileId?: string;
+  author?: string;
+  pageUrl?: string;
   enabled: boolean;
   pinned: boolean;
   files: string[];
@@ -216,6 +235,15 @@ export interface TrashEntry {
 export interface TrashList {
   entries: TrashEntry[];
   totalBytes: number;
+}
+
+export interface TrashModHistoryItem {
+  id: string;
+  source: string;
+  projectId: string;
+  name: string;
+  version: string;
+  createdAtUtc: string;
 }
 
 export interface TrashRestoreResult {
@@ -621,6 +649,57 @@ export interface UpdatesPayload {
   errors: string[];
 }
 
+export interface NexusProtocolStatus {
+  registered: boolean;
+  isOurs: boolean;
+  handler: string;
+  command: string;
+}
+
+export interface NexusQuotaStatus {
+  hourlyRemaining: number | null;
+  hourlyLimit: number | null;
+  dailyRemaining: number | null;
+  dailyLimit: number | null;
+  hourlyReset: string;
+  dailyReset: string;
+  updatedAtUtc: string;
+}
+
+export interface NexusStatus {
+  keySet: boolean;
+  keyValid: boolean;
+  keyState: string;
+  downloadMode: string;
+  message: string;
+  protocol: NexusProtocolStatus;
+  quota: NexusQuotaStatus;
+}
+
+export interface NexusGame {
+  id: string;
+  domainName: string;
+  name: string;
+  matchedGameKey: string;
+  matchedGameName: string;
+}
+
+export interface NexusGamesPayload {
+  ok: boolean;
+  error: string;
+  games: NexusGame[];
+}
+
+export interface NexusNxmResult {
+  ok: boolean;
+  message: string;
+  modName: string;
+  version: string;
+  gameKey: string;
+  profile: string;
+  state?: AppState;
+}
+
 export interface DetectedGameInfo {
   name: string;
   exe: string;
@@ -693,6 +772,7 @@ export interface GameFields {
   minecraftJavaPath: string;
   minecraftJvmArgs: string;
   modrinthProjectType: string;
+  nexusGameDomain: string;
   curseForgeGameId: number | null;
   curseForgeClassId: number | null;
   steamAppId: number | null;
