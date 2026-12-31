@@ -319,14 +319,18 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
 
   const catOptions = useMemo(() => catalog?.categoryOptions?.length ? catalog.categoryOptions : categories.map((n) => ({ id: n, name: n })), [catalog, categories]);
   const caps = catalog?.capabilities;
+  useEffect(() => {
+    if (caps && !caps.loaders) setLoader("");
+    if (caps && !caps.contentTypes) setContentType("");
+  }, [caps?.loaders, caps?.contentTypes]);
   const buildRequest = (page = 1): CatalogSearchRequest => {
     const vals = multiCats.map((id) => catOptions.find((o) => o.id === id)?.name ?? id);
     return {
       query: q.trim(), sort, descending: sortDesc,
       categories: excludeCats ? [] : (activeSource === "curseforge" ? multiCats : vals),
       excludeCategories: excludeCats ? vals : [],
-      loaders: loader ? [loader] : [],
-      contentTypes: contentType ? [contentType] : [],
+      loaders: loader && (!caps || caps.loaders) ? [loader] : [],
+      contentTypes: contentType && (!caps || caps.contentTypes) ? [contentType] : [],
       minDownloads: Number(minDownloads) > 0 ? Number(minDownloads) : 0,
       updatedWithinDays: Number(freshness) || 0,
       page, pageSize: 24
@@ -502,17 +506,21 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
         <button className={cn("btn btn-sm h-8", sortDesc && "btn-primary")} disabled={caps ? !caps.sortDirection : false} title={caps && !caps.sortDirection ? "Sens du tri non pris en charge par cette source" : (sortDesc ? "Tri décroissant" : "Tri croissant")} onClick={() => setSortDesc((v) => !v)}>
           {sortDesc ? "Décroissant" : "Croissant"}
         </button>
-        <select className={cn(selectClass, "w-[128px]")} value={loader} disabled={caps ? !caps.loaders : false} title={caps && !caps.loaders ? "Filtre loader non pris en charge par cette source" : "Loader"} onChange={(e) => setLoader(e.target.value)}>
-          <option value="">Tous loaders</option>
-          {["fabric", "forge", "neoforge", "quilt", "bepinex", "melonloader"].map((l) => <option key={l} value={l}>{l}</option>)}
-        </select>
-        <select className={cn(selectClass, "w-[126px]")} value={contentType} disabled={caps ? !caps.contentTypes : false} title={caps && !caps.contentTypes ? "Type de contenu non pris en charge par cette source" : "Type de contenu"} onChange={(e) => setContentType(e.target.value)}>
-          <option value="">Tous types</option>
-          <option value="mod">Mod</option>
-          <option value="modpack">Modpack</option>
-          <option value="shader">Shader</option>
-          <option value="resourcepack">Resource pack</option>
-        </select>
+        {(!caps || caps.loaders) && (
+          <select className={cn(selectClass, "w-[128px]")} value={loader} title="Loader" onChange={(e) => setLoader(e.target.value)}>
+            <option value="">Tous loaders</option>
+            {["fabric", "forge", "neoforge", "quilt", "bepinex", "melonloader"].map((l) => <option key={l} value={l}>{l}</option>)}
+          </select>
+        )}
+        {(!caps || caps.contentTypes) && (
+          <select className={cn(selectClass, "w-[126px]")} value={contentType} title="Type de contenu" onChange={(e) => setContentType(e.target.value)}>
+            <option value="">Tous types</option>
+            <option value="mod">Mod</option>
+            <option value="modpack">Modpack</option>
+            <option value="shader">Shader</option>
+            <option value="resourcepack">Resource pack</option>
+          </select>
+        )}
         <input className={cn("input h-8 text-[12.5px] w-[108px]")} type="number" min={0} placeholder="Min. téléch." disabled={caps ? !caps.minDownloads : false} title={caps && !caps.minDownloads ? "Seuil de popularité non pris en charge par cette source" : "Téléchargements minimum"} value={minDownloads} onChange={(e) => setMinDownloads(e.target.value)} />
         <select className={cn(selectClass, "w-[136px]")} value={freshness} disabled={caps ? !caps.freshness : false} title={caps && !caps.freshness ? "Fraîcheur non prise en charge par cette source" : "Mis à jour depuis"} onChange={(e) => setFreshness(e.target.value)}>
           <option value="0">Toute ancienneté</option>
@@ -544,12 +552,12 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
         </div>
       </div>
 
-      {(q || sort !== "downloads" || multiCats.length > 0 || loader || contentType || minDownloads || freshness !== "0" || category !== "all" || version !== "all" || author !== "all" || status !== "all" || !hideDeprecated || !hideNsfw || !hideIncompat || onlyServer || !sortDesc) && (
+      {(q || sort !== "downloads" || multiCats.length > 0 || (loader && (!caps || caps.loaders)) || (contentType && (!caps || caps.contentTypes)) || minDownloads || freshness !== "0" || category !== "all" || version !== "all" || author !== "all" || status !== "all" || !hideDeprecated || !hideNsfw || !hideIncompat || onlyServer || !sortDesc) && (
         <div className="flex items-center gap-1.5 flex-wrap">
           {q && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setQ("")} title="Retirer ce filtre">Recherche : {q} ×</button>}
           {multiCats.map((id) => <button key={id} className="chip chip-on h-7 text-[11.5px]" onClick={() => setMultiCats((prev) => prev.filter((x) => x !== id))} title="Retirer ce filtre">{excludeCats ? "Sans " : ""}{catOptions.find((o) => o.id === id)?.name ?? id} ×</button>)}
-          {loader && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setLoader("")}>Loader : {loader} ×</button>}
-          {contentType && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setContentType("")}>Type : {contentType} ×</button>}
+          {loader && (!caps || caps.loaders) && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setLoader("")}>Loader : {loader} ×</button>}
+          {contentType && (!caps || caps.contentTypes) && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setContentType("")}>Type : {contentType} ×</button>}
           {!!Number(minDownloads) && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setMinDownloads("")}>≥ {minDownloads} téléch. ×</button>}
           {freshness !== "0" && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setFreshness("0")}>Depuis {freshness} j ×</button>}
           {!sortDesc && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setSortDesc(true)}>Tri croissant ×</button>}
