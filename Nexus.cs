@@ -427,6 +427,10 @@ public sealed class NexusSource : IModSource
     private const string ApiBase = "https://api.nexusmods.com/v3";
     private const string GraphQlUrl = "https://api.nexusmods.com/v2/graphql";
     private const long MaxApiBytes = 16L * 1024 * 1024;
+    public static readonly IReadOnlySet<string> DownloadHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "files.nexus-cdn.com"
+    };
     private static readonly TimeSpan CatalogTtl = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan DetailsTtl = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan GamesTtl = TimeSpan.FromHours(1);
@@ -1236,8 +1240,8 @@ public sealed class NexusSource : IModSource
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             throw new NexusApiException("Lien de téléchargement Nexus refuse : URL invalide.", 0);
-        if (!HttpDownloader.IsAllowedHttpsUri(uri, null, out var why))
-            throw new NexusApiException("Lien de téléchargement Nexus refuse : " + why + ".", 0);
+        if (!HttpDownloader.IsAllowedHttpsUri(uri, DownloadHosts, out var why))
+            throw new NexusApiException("Lien de téléchargement Nexus refuse : " + why + ". Seul l'hôte officiel files.nexus-cdn.com est autorisé.", 0);
         LogCdnHostOnce(uri.Host);
         return url;
     }
@@ -1291,7 +1295,7 @@ public sealed class NexusSource : IModSource
     {
         ValidateSignedDownloadUrl(url);
         if (version.FileSize <= 0 && expectedSize > 0) version.FileSize = expectedSize;
-        var path = await HttpDownloader.DownloadPublishedWithoutHashesAsync(url, fileName, expectedSize, null, progress, ct);
+        var path = await HttpDownloader.DownloadPublishedWithoutHashesAsync(url, fileName, expectedSize, DownloadHosts, progress, ct);
         version.DownloadUrl = ""; // jamais de lien signe persiste dans installed.json
         return path;
     }

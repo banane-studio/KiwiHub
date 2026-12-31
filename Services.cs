@@ -2905,7 +2905,7 @@ public static class SelfTest
                 const string version555Json = """{"data":{"id":"vid-555","file":{"id":"777","name":"testmod-1.2.zip"},"position":"1","game_scoped_id":"555","name":"Test Mod 1.2","version":"1.2","category":"main","uploaded_at":"2026-02-03T04:05:06Z","manifest_url":null,"is_primary":true,"supports_mod_managers":true,"security_scan_status":"cleared","size_in_bytes":1234}}""";
                 const string versionsJson = """{"data":{"versions":[{"id":"vid-555","file":{"id":"777","name":"testmod-1.2.zip"},"position":"1","game_scoped_id":"555","name":"Test Mod 1.2","version":"1.2","category":"main","uploaded_at":"2026-02-03T04:05:06Z","manifest_url":null,"supports_mod_managers":true,"security_scan_status":"cleared","size_in_bytes":1234,"stats":{},"description":"ok"},{"id":"vid-556","file":{"id":"777","name":"testmod-1.1.zip"},"position":"2","game_scoped_id":"556","name":"Test Mod 1.1","version":"1.1","category":"old_version","uploaded_at":"2026-01-01T00:00:00Z","manifest_url":null,"supports_mod_managers":true,"security_scan_status":"quarantined","size_in_bytes":1000,"stats":{},"description":"bad"}]}}""";
                 const string filesJson = """{"data":{"mod_files":[{"id":"777","name":"testmod-1.2.zip","is_active":true,"versions_count":1}]}}""";
-                const string linkJson = """{"data":{"links":[{"name":"CDN","short_name":"cdn","url":"https://cdn.example.test/signed/testmod-1.2.zip"}],"expires_at":"2026-12-31T23:00:00Z"}}""";
+                const string linkJson = """{"data":{"links":[{"name":"CDN","short_name":"cdn","url":"https://files.nexus-cdn.com/signed/testmod-1.2.zip"}],"expires_at":"2026-12-31T23:00:00Z"}}""";
                 const string gamesGqlJson = """{"data":{"games":{"totalCount":1,"nodes":[{"id":"1704","domainName":"skyrimspecialedition","name":"Skyrim Special Edition"}]}}}""";
 
                 var seen = new List<(string Method, string Url, string? Key, string? AppName, string? AppVersion, string? Ua, string? Body)>();
@@ -2985,8 +2985,39 @@ public static class SelfTest
                 var freeProbe = await nxNxmOnly.ProbeDirectDownloadAsync("skyrimspecialedition", "555");
                 string nxmRequiredMsg = "";
                 try { await nxNxmOnly.DownloadAsync(new CatalogVersion { Version = "1.2", FileId = "555", GameDomain = "skyrimspecialedition", ManualUrl = "https://www.nexusmods.com/skyrimspecialedition/mods/12604" }, "x.zip", 10); } catch (Exception ex) { nxmRequiredMsg = ex.Message; }
-                Check(sb, ref errors, "Nexus : 200 sans cle = direct ; 403 = bascule nxm:// (aucun statut Premium affirme)", direct.Direct && direct.Url.Contains("cdn.example.test") && freeProbe.RequiresNxm && !freeProbe.Direct && nxmRequiredMsg.Contains("nxm://") && nxmRequiredMsg.Contains("gestionnaire de mods"),
+                Check(sb, ref errors, "Nexus : 200 sans cle = direct ; 403 = bascule nxm:// (aucun statut Premium affirme)", direct.Direct && direct.Url.Contains("files.nexus-cdn.com") && freeProbe.RequiresNxm && !freeProbe.Direct && nxmRequiredMsg.Contains("nxm://") && nxmRequiredMsg.Contains("gestionnaire de mods"),
                     $"direct={direct.Direct} nxm={freeProbe.RequiresNxm} msg={nxmRequiredMsg}");
+
+                // Liste blanche CDN Nexus : hote exact, HTTPS, refus des redirects, aucun parametre signe dans les messages
+                async Task<string> RefusLienNexus(string url)
+                {
+                    var json = "{\"data\":{\"links\":[{\"url\":\"" + url + "\"}],\"expires_at\":\"2027-01-01T00:00:00Z\"}}";
+                    var src = new NexusSource((req, ct) => Task.FromResult(NResp(json)), () => "test-key");
+                    try { await src.ProbeDirectDownloadAsync("skyrimspecialedition", "555"); return "ACCEPTE"; }
+                    catch (Exception ex) { return ex.Message; }
+                }
+                var refusAutre = await RefusLienNexus("https://evil.example/files.nexus-cdn.com/test.zip?key=secret&expires=1&user_id=42");
+                var refusHttp = await RefusLienNexus("http://files.nexus-cdn.com/test.zip?key=secret");
+                var refusIp = await RefusLienNexus("https://203.0.113.7/test.zip");
+                var refusSousDomaine = await RefusLienNexus("https://cdn.files.nexus-cdn.com/test.zip");
+                var refusChemin = await RefusLienNexus("https://evil.example/files.nexus-cdn.com/test.zip");
+                string refusRedirect = "";
+                try
+                {
+                    using var redir = new HttpResponseMessage(HttpStatusCode.Found) { RequestMessage = new HttpRequestMessage(HttpMethod.Get, "https://files.nexus-cdn.com/start") };
+                    redir.Headers.Location = new Uri("https://evil.example/next?key=secret&expires=1");
+                    await HttpDownloader.SendNoRedirectAsync(new Uri("https://files.nexus-cdn.com/start?key=secret"), NexusSource.DownloadHosts, CancellationToken.None,
+                        (req, ct) => Task.FromResult(redir));
+                    refusRedirect = "ACCEPTE";
+                }
+                catch (Exception ex) { refusRedirect = ex.Message; }
+                bool cdnOk = direct.Direct && direct.Url.StartsWith("https://files.nexus-cdn.com/", StringComparison.Ordinal)
+                    && refusAutre.Contains("non autoris") && refusAutre.Contains("evil.example") && !refusAutre.Contains("secret")
+                    && refusHttp.Contains("HTTPS") && refusIp.Contains("non autoris")
+                    && refusSousDomaine.Contains("non autoris") && refusChemin.Contains("non autoris")
+                    && refusRedirect.Contains("non autoris") && refusRedirect.Contains("evil.example") && !refusRedirect.Contains("secret");
+                Check(sb, ref errors, "Nexus CDN : seul files.nexus-cdn.com en HTTPS est accepte ; autre hote, http, IP, sous-domaine, domaine dans le chemin et redirection refuses sans parametre signe", cdnOk,
+                    $"direct={direct.Direct} autre={refusAutre} http={refusHttp} ip={refusIp} sous={refusSousDomaine} chemin={refusChemin} redirect={refusRedirect}");
 
                 // Quotas 429 + retry/backoff, quota long sans attente, headers X-RL
                 int rlCalls = 0;
