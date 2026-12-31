@@ -35,6 +35,11 @@ public sealed class AppSettings
 
     // v0.18+ : modules internes actifs/desactives (absent = valeur par defaut du module livre)
     public Dictionary<string, bool>? Modules { get; set; } = new();
+
+    // v0.19+ : confidentialite du module Web et favoris de jeux (epingles dans l'onglet Web)
+    public string WebTrackingLevel { get; set; } = "balanced";
+    public bool WebAdBlockEnabled { get; set; } = true;
+    public List<string> WebFavoriteGames { get; set; } = new();
 }
 
 public sealed class ModCollection
