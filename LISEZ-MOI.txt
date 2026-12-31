@@ -1,4 +1,4 @@
-﻿KiwiHub 0.18 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
+﻿KiwiHub 0.19 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -12,31 +12,33 @@ WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
 Module Web : profil WebView2 separe dans %LOCALAPPDATA%\KiwiHub\WebView2Modules\web (cookies de session conserves pour rester connecte a Nexus Mods ; mots de passe et remplissage automatique desactives).
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
 
-Nouveautes 0.18
+Nouveautes 0.19
 ---------------
-- Cadre de modules internes : chaque module est decrit par un fichier Modules\<id>\module.json embarque dans l'executable
-  (schemaVersion, id, name, version, description, permissions, entry, menu{id,label,icon,order}). Champs : voir la section
-  « Modules » du Guide integre. Seuls les modules livres avec KiwiHub existent : aucun module externe n'est decouvert,
-  telecharge ou charge. Valeur par defaut sure : un module livre est actif, sauf desactivation explicite dans
-  Reglages > Modules (enregistree dans settings.json, champ Modules). Un module desactive ne charge rien.
-- Premier module : Web (onglet dans le menu de gauche). Page d'accueil avec cartes de liens par jeu configure
-  (Nexus Mods avec le domaine du jeu s'il est renseigne, Thunderstore avec la communaute, Modrinth, CurseForge) et liens
-  fixes utiles. Navigateur integre avec adresse, precedent, suivant, recharger, accueil et « Ouvrir dans le navigateur
-  par defaut ».
-- Securite du module Web : second WebView2 totalement separe du pont AppBridge (aucun message, aucun objet hote, aucun
-  script injecte, profil dedie) ; cookies de session conserves dans ce profil separe, enregistrement des mots de passe et
-  autofill desactives, pas de devtools ni menu contextuel, popups rediriges, telechargements et permissions refuses.
-  Domaines autorises dans le navigateur integre (HTTPS uniquement, domaine exact ou sous-domaine precede d'un point) :
-  nexusmods.com, thunderstore.io, modrinth.com, curseforge.com et leurs sous-domaines officiels. La connexion Nexus
-  (users.nexusmods.com, OAuth users.nexusmods.com/oauth) est couverte par *.nexusmods.com ; aucun domaine tiers
-  (Google, Discord, Steam) n'est autorise. Les autres liens http/https s'ouvrent via OpenUrl dans le navigateur par
-  defaut ; les IP, identifiants dans l'URL, ports non standard et schemas inconnus sont refuses. La liste blanche est
-  reverifiee a chaque navigation et redirection.
-- Liens nxm:// : un clic dans le navigateur integre est transmis tel quel au flux nxm:// existant (sans modification) ;
-  les cles et parametres nxm ne sont ni logges, ni conserves dans l'historique, ni affiches dans les erreurs.
-- Tests : auto-test --selftest-bridge etendu (liste blanche de domaines, module desactive sans chargement, transmission
-  nxm:// sans fuite de cle) ; les 9 auto-tests existants restent disponibles.
-- Version 0.18.0.
+- Onglet Web : la page d'accueil devient une grille de jeux. Chaque carte affiche l'image du jeu (icone de
+  l'executable, jaquette locale si disponible, sinon initiale et couleur stable), le nom, le nombre de mods
+  installes, le loader et le profil actif. Le jeu actif est place en premier ; un champ de recherche filtre les jeux.
+- Profils de jeux : un clic sur une carte ouvre la page profil du jeu (bandeau avec image et informations, puis
+  boutons Nexus Mods, Thunderstore, Modrinth et CurseForge). Si le domaine Nexus du jeu n'est pas renseigne, le
+  bouton devient « Configurer le domaine » et ouvre Reglages > Jeu sur le champ Nexus. Bouton retour a la grille.
+- Favoris : les jeux peuvent etre epingles par une etoile ; les favoris sont conserves dans les reglages
+  (settings.json, champ WebFavoriteGames) et affiches en tete de la grille.
+- Confidentialite du module Web (Reglages > Modules > Web) : niveau de protection contre les traqueurs
+  Desactivee / Basique / Equilibree (defaut) / Stricte via PreferredTrackingPreventionLevel, avec
+  EnableTrackingPrevention active a la creation de l'environnement WebView2.
+- Bloqueur de publicites et de traqueurs optionnel (interrupteur, active par defaut) via WebResourceRequested :
+  liste courte embarquee dans le code (domaines publicitaires et traqueurs connus, avec commentaire de
+  provenance). Les quatre domaines autorises (nexusmods.com, thunderstore.io, modrinth.com, curseforge.com), la
+  connexion Nexus (users.nexusmods.com et OAuth) et les CDN indispensables ne sont jamais bloques.
+- Compteur discret « X requetes bloquees » sur la page Web, sans journaliser d'URL complete.
+- Les reglages de confidentialite sont lus a la creation ou au rechargement de la WebView2 du module ; un
+  changement s'applique apres rechargement de l'onglet Web. Desactiver le module detruit toujours la WebView2.
+- Cadre de modules (0.18) inchange : descripteurs embarques, modules livres uniquement, activation et
+  desactivation dans Reglages > Modules ; un module desactive ne charge rien. Securite du module Web inchangee :
+  second WebView2 separe du pont AppBridge, mots de passe et autofill desactives, liste blanche HTTPS stricte.
+  Flux nxm:// inchange (transmission sans journalisation des cles).
+- Tests : --selftest-bridge etendu (bloqueur de publicites, liste blanche et connexion Nexus jamais bloquees,
+  niveaux de protection mappes, favoris persistes, absence de fuite de cle) ; les 9 auto-tests restent disponibles.
+- Version 0.19.0.
 
 Nouveautes 0.17
 ----------------

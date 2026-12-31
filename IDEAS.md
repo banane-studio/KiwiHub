@@ -7,3 +7,6 @@
 - Signature des modules : vérification d'une signature ed25519 (ou équivalent) de l'auteur avant toute activation, empreinte du paquet affichée dans Réglages > Modules, refus des modules modifiés ou non signés.
 - Permissions granulaires : consentement explicite à l'installation/activation pour chaque permission déclarée (browser, external-open, nxm-handoff), révocation, journal des permissions utilisées, et politique de liste blanche de domaines propre à chaque module plutôt qu'une liste codée en dur.
 - Cadre générique : descripteur de module avec icône/ordre de menu déjà en place, à étendre plus tard à des pages et commandes fournies par des modules externes sans jamais exposer le pont AppBridge au contenu web d'un module.
+
+- Confidentialité Web : extension uBlock Origin Lite via `CoreWebView2.AddBrowserExtensionAsync` envisagée pour remplacer la liste courte embarquée ; licence GPL à vérifier avant toute intégration. Non implémentée.
+- Coffre-fort de mots de passe : écarté volontairement, non implémenté ; l'enregistrement des mots de passe et l'autofill restent désactivés dans le module Web.
