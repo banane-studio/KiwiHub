@@ -20,6 +20,16 @@ public interface IBridgeHost
     bool ConfirmExecutableChange(string? previousExe, string newExe);
     bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs);
     bool ConfirmNxmTakeover(string currentHandler);
+
+    // Module Web (navigateur isole, sans pont vers l'UI)
+    Task<WebStateDto> WebOpenAsync(string url);
+    WebStateDto WebBack();
+    WebStateDto WebForward();
+    WebStateDto WebReload();
+    void WebSetBounds(double x, double y, double width, double height, double scale);
+    WebStateDto WebHide();
+    void WebDisable();
+    WebStateDto WebGetState();
 }
 
 // ---------------------------------------------------------------------------
@@ -107,6 +117,7 @@ public sealed class AppStateDto
     public string? ActiveProfile { get; set; }
     public List<string> Favorites { get; set; } = new();
     public SettingsInfoDto Settings { get; set; } = new();
+    public List<ModuleInfoDto> Modules { get; set; } = new();
 }
 
 public sealed class CatalogItemDto
@@ -343,7 +354,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.16.0";
+    public const string AppVersion = "0.18.0";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -1198,6 +1209,7 @@ public sealed partial class AppBridge
             }
 
             default:
+                if (IsWebCommand(cmd)) return await DispatchWebAsync(cmd, a);
                 throw new InvalidOperationException("Commande inconnue : " + cmd);
         }
     }
@@ -1275,7 +1287,8 @@ public sealed partial class AppBridge
             ActiveGameKey = active?.Key,
             ActiveProfile = active == null ? null : games.First(x => x.Key == active.Key).ActiveProfile,
             Favorites = _settings.Favorites.ToList(),
-            Settings = BuildSettings()
+            Settings = BuildSettings(),
+            Modules = BuildModules()
         };
     }
 

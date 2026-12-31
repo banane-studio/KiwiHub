@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "web",
+  "name": "Web",
+  "version": "0.18.0",
+  "description": "Navigateur integre pour les sites de mods (Nexus Mods, Thunderstore, Modrinth, CurseForge) et raccourcis utiles.",
+  "permissions": ["browser", "external-open", "nxm-handoff"],
+  "entry": "web",
+  "menu": {
+    "id": "web",
+    "label": "Web",
+    "icon": "globe",
+    "order": 15
+  }
+}

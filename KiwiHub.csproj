@@ -11,7 +11,7 @@
     <Product>KiwiHub</Product>
     <AssemblyTitle>KiwiHub</AssemblyTitle>
     <Company>KiwiHub</Company>
-    <Version>0.17.0</Version>
+    <Version>0.18.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>assets\mascotte\app.ico</ApplicationIcon>
     <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
@@ -39,6 +39,11 @@
 
   <ItemGroup>
     <EmbeddedResource Include="assets\mascotte\app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+
+  <!-- Modules internes : seul le fichier de description embarque est decouvert. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Modules\**\module.json" LogicalName="modules/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

@@ -124,6 +124,7 @@ public static class SettingsStore
         if (s.ScanIgnored == null) { s.ScanIgnored = new(); changed = true; }
         if (s.ScanCache == null) { s.ScanCache = new(); changed = true; }
         if (s.Favorites == null) { s.Favorites = new(); changed = true; }
+        if (s.Modules == null) { s.Modules = new(); changed = true; }
 
         foreach (var g in s.Games)
         {
@@ -225,7 +226,7 @@ public static class SettingsStore
             Name = "Sons Of The Forest",
             Exe = DetectExe(new[]
             {
-                @"F:\jeux crack\Sons Of The Forest (Build 03102025)\Sons Of The Forest (Build 03102025)\SonsOfTheForest.exe",
+                @"C:\Jeux\Sons Of The Forest\SonsOfTheForest.exe",
                 @"C:\Program Files (x86)\Steam\steamapps\common\Sons Of The Forest\SonsOfTheForest.exe"
             }),
             Community = "sons-of-the-forest",
@@ -260,7 +261,7 @@ public static class SettingsStore
         {
             Key = "content-warning",
             Name = "Content Warning",
-            Exe = DetectExe(new[] { @"F:\jeux crack\Content Warning (v1.24.0)\Content Warning (v1.24.0)\Content Warning.exe" }),
+            Exe = DetectExe(new[] { @"C:\Jeux\Content Warning\Content Warning.exe" }),
             Community = "content-warning",
             Loader = Loaders.BepInExMono.Id,
             SteamAppId = null,
@@ -277,7 +278,7 @@ public static class SettingsStore
     {
         Key = "schedule-i",
         Name = "Schedule I",
-        Exe = DetectExe(new[] { @"F:\jeux crack\Schedule I (v0.4.6f13)\Schedule I.exe" }),
+        Exe = DetectExe(new[] { @"C:\Jeux\Schedule I\Schedule I.exe" }),
         Community = "schedule-i",
         Loader = Loaders.MelonLoader.Id,
         SteamAppId = null,
@@ -291,7 +292,7 @@ public static class SettingsStore
     {
         Key = "gang-beasts",
         Name = "Gang Beasts",
-        Exe = DetectExe(new[] { @"F:\jeux crack\Gang.Beasts.Build.15116041\Gang Beasts.exe" }),
+        Exe = DetectExe(new[] { @"C:\Jeux\Gang Beasts\Gang Beasts.exe" }),
         Community = "gang-beasts",
         Loader = Loaders.MelonLoader.Id,
         SteamAppId = null,
@@ -305,7 +306,7 @@ public static class SettingsStore
     {
         Key = "raft",
         Name = "Raft",
-        Exe = DetectExe(new[] { @"F:\jeux crack\Raft\Raft\Raft v1.09 By STG GEGE\Raft.exe" }),
+        Exe = DetectExe(new[] { @"C:\Jeux\Raft\Raft.exe" }),
         Community = "raft",
         Loader = Loaders.BepInExMono.Id,
         SteamAppId = 648800,
@@ -319,7 +320,7 @@ public static class SettingsStore
     {
         Key = "how-to-fish",
         Name = "How to Fish",
-        Exe = DetectExe(new[] { @"F:\jeux crack\How to Fish (v1.0.10)\How to Fish.exe" }),
+        Exe = DetectExe(new[] { @"C:\Jeux\How to Fish\How to Fish.exe" }),
         Community = "how-to-fish",
         Loader = Loaders.BepInExMono.Id,
         SteamAppId = null,
@@ -1556,20 +1557,20 @@ public static class SelfTest
                 Check(sb, ref errors, "machine : jeux Steam detectes", fast.Any(g => g.Source == "steam"), $"{fast.Count(g => g.Source == "steam")} Steam");
             foreach (var g in fast) sb.AppendLine($"  machine: {g.Name} [{g.Source}] {g.Exe}");
 
-            var crackRoot = @"F:\jeux crack";
-            if (Directory.Exists(crackRoot))
+            var jeuxRoot = @"C:\Jeux";
+            if (Directory.Exists(jeuxRoot))
             {
                 var sw = Stopwatch.StartNew();
-                var realRaw = GameScanner.ScanDeep(new[] { crackRoot }, null, out var crackDirs);
+                var realRaw = GameScanner.ScanDeep(new[] { jeuxRoot }, null, out var jeuxDirs);
                 sw.Stop();
                 var realFound = GameScanner.Merge(realRaw);
                 foreach (var g in realFound) GameScanner.Enrich(g);
-                Check(sb, ref errors, "reel : scan de F:\\jeux crack", realFound.Count >= 10, $"{realFound.Count} jeu(x) en {sw.Elapsed.TotalSeconds:0.0}s ({crackDirs} dossiers)");
+                Check(sb, ref errors, "reel : scan de C:\\Jeux", realFound.Count >= 10, $"{realFound.Count} jeu(x) en {sw.Elapsed.TotalSeconds:0.0}s ({jeuxDirs} dossiers)");
                 Check(sb, ref errors, "reel : moteurs Unity et Unreal presents",
                     realFound.Any(g => g.Engine == "Unity") && realFound.Any(g => g.Engine == "Unreal"),
                     string.Join(", ", realFound.GroupBy(g => g.Engine).Select(g => $"{g.Key}:{g.Count()}")));
                 Check(sb, ref errors, "reel : Schedule I, Raft, Gang Beasts trouves",
-                    realFound.Any(g => g.Exe.EndsWith(@"\Schedule I (v0.4.6f13)\Schedule I.exe", StringComparison.OrdinalIgnoreCase))
+                    realFound.Any(g => g.Exe.EndsWith(@"\Schedule I\Schedule I.exe", StringComparison.OrdinalIgnoreCase))
                     && realFound.Any(g => g.Name.Equals("Raft", StringComparison.OrdinalIgnoreCase))
                     && realFound.Any(g => g.Name.Equals("Gang Beasts", StringComparison.OrdinalIgnoreCase)),
                     string.Join(" | ", realFound.Select(g => g.Name).Take(30)));
@@ -1595,7 +1596,7 @@ public static class SelfTest
             }
             else
             {
-                sb.AppendLine("  (F:\\jeux crack absent : scan reel ignore)");
+                sb.AppendLine("  (C:\\Jeux absent : scan reel ignore)");
             }
         }
         catch (Exception ex)
@@ -1629,6 +1630,25 @@ public static class SelfTest
         public bool ConfirmNxmTakeover(string currentHandler) { ConfirmNxmCalls++; return NextConfirmNxm; }
         public int WebView2Clears;
         public Task<bool> ClearWebView2CacheAsync() { WebView2Clears++; return Task.FromResult(true); }
+
+        // Module Web : compteurs pour verifier qu'aucun chargement n'a lieu quand le module est desactive.
+        public string LastWebOpenedUrl = "";
+        public int WebOpenCalls, WebBackCalls, WebForwardCalls, WebReloadCalls, WebBoundsCalls, WebHideCalls, WebDisableCalls;
+        public WebStateDto SimulatedWebState = new();
+        public Task<WebStateDto> WebOpenAsync(string url)
+        {
+            WebOpenCalls++;
+            LastWebOpenedUrl = url;
+            SimulatedWebState = new WebStateDto { Enabled = true, Created = true, Visible = true, Url = url };
+            return Task.FromResult(SimulatedWebState);
+        }
+        public WebStateDto WebBack() { WebBackCalls++; return SimulatedWebState; }
+        public WebStateDto WebForward() { WebForwardCalls++; return SimulatedWebState; }
+        public WebStateDto WebReload() { WebReloadCalls++; return SimulatedWebState; }
+        public void WebSetBounds(double x, double y, double width, double height, double scale) { WebBoundsCalls++; }
+        public WebStateDto WebHide() { WebHideCalls++; SimulatedWebState.Visible = false; return SimulatedWebState; }
+        public void WebDisable() { WebDisableCalls++; SimulatedWebState = new WebStateDto(); }
+        public WebStateDto WebGetState() => SimulatedWebState;
     }
 
     private sealed class FailingNexusSource : IModSource
@@ -1710,9 +1730,131 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.16.0, 1 jeu, aucun profil", Str(st, "version") == "0.16.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.18.0, 1 jeu, aucun profil", Str(st, "version") == "0.18.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
+
+            // --- Cadre de modules + module Web (testes sans WebView2 reel) ---
+            var webModule = st.GetProperty("modules").EnumerateArray().FirstOrDefault(m => Str(m, "id") == "web");
+            var webPerms = webModule.ValueKind == JsonValueKind.Object && webModule.TryGetProperty("permissions", out var wpEl) && wpEl.ValueKind == JsonValueKind.Array
+                ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
+            Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
+                webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.18.0" && Str(webModule, "entry") == "web" &&
+                webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
+                webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
+                webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
+            var modList = await Call("modulesList");
+            Check(sb, ref errors, "modulesList : seul le module embarque Web existe", Len(modList, "modules") == 1 && Str(modList.GetProperty("modules")[0], "id") == "web");
+            Check(sb, ref errors, "registre : aucun module externe ou inconnu", ModuleRegistry.Find("web") != null && ModuleRegistry.Find("inconnu") == null && ModuleRegistry.All.Count == 1);
+
+            var wState = await Call("webState");
+            Check(sb, ref errors, "webState initial : actif, aucune WebView2 creee, aucune requete", Bool(wState, "enabled") && !Bool(wState, "created") && !Bool(wState, "visible") && host.WebOpenCalls == 0 && host.LastOpenedUrl == null);
+
+            // Politique de liste blanche : domaine exact ou sous-domaine precede d'un point, HTTPS uniquement.
+            var allowedUrls = new[]
+            {
+                "https://nexusmods.com/", "https://www.nexusmods.com/raft", "https://users.nexusmods.com/auth/login",
+                "https://thunderstore.io/c/raft/", "https://modrinth.com/mod/fabric-api", "https://www.curseforge.com/minecraft"
+            };
+            Check(sb, ref errors, "liste blanche : domaines officiels et sous-domaines acceptes", allowedUrls.All(u => ModuleWebPolicy.Classify(u, out _, out _) == WebUrlKind.Allowed), string.Join(" | ", allowedUrls.Where(u => !ModuleWebPolicy.IsAllowed(u))));
+            // Pieges de liste blanche : jamais Allowed (http:// et domaines externes passent par OpenUrl, pas le WebView2).
+            var notAllowedUrls = new[]
+            {
+                "https://evilnexusmods.com/", "https://nexusmods.com.autre.site/", "https://nexusmods.com.evil.example/",
+                "http://nexusmods.com/", "http://www.nexusmods.com/", "http://nexusmods.com.evil.example/"
+            };
+            var leakedAllowed = notAllowedUrls.Where(u => ModuleWebPolicy.Classify(u, out _, out _) == WebUrlKind.Allowed).ToList();
+            Check(sb, ref errors, "liste blanche : evilnexusmods, suffixe .autre.site et http:// refuses (jamais Allowed)", leakedAllowed.Count == 0, string.Join(" | ", leakedAllowed));
+            Check(sb, ref errors, "http:// refuse dans le navigateur integre (jamais Allowed)", ModuleWebPolicy.Classify("http://nexusmods.com/", out _, out _) == WebUrlKind.External && ModuleWebPolicy.Classify("http://127.0.0.1/", out _, out _) == WebUrlKind.Blocked);
+            var blockedUrls = new[]
+            {
+                "https://user@nexusmods.com/", "https://user:pass@nexusmods.com/", "https://nexusmods.com@evil.com/",
+                "https://127.0.0.1/", "https://[::1]/", "https://192.168.1.10/", "https://2130706433/",
+                "ftp://nexusmods.com/", "javascript:alert(1)", "file:///C:/Windows/win.ini", "data:text/html,x", "//nexusmods.com/x",
+                "https://nexusmods.com:8443/", "https://nexusmods.com./", "https://nexusmods.com%2eevil.com/", "https://localhost/",
+                "https://nexusmods.com/\nsecret"
+            };
+            var leakedBlocked = blockedUrls.Where(u => ModuleWebPolicy.Classify(u, out _, out _) != WebUrlKind.Blocked).ToList();
+            Check(sb, ref errors, "liste blanche : userinfo, IP, ports, schemas inconnus refuses (Blocked)", leakedBlocked.Count == 0, string.Join(" | ", leakedBlocked));
+            Check(sb, ref errors, "domaines externes https/http -> External (OpenUrl)", ModuleWebPolicy.Classify("https://example.com/page", out _, out _) == WebUrlKind.External && ModuleWebPolicy.Classify("http://example.com/page", out _, out _) == WebUrlKind.External);
+
+            // Navigation autorisee -> WebView2 du module (mock), evenement webState.
+            var rawOpen = await RawCall("webOpen", new { url = "https://www.nexusmods.com/raft" });
+            Check(sb, ref errors, "webOpen autorise : WebView2 module demandee + webState emis",
+                rawOpen.Contains("\"ok\":true", StringComparison.Ordinal) && host.WebOpenCalls == 1 && host.LastWebOpenedUrl == "https://www.nexusmods.com/raft" && HasEvent("webState"), rawOpen);
+            var wOpened = await Call("webState");
+            Check(sb, ref errors, "webState apres ouverture : URL autorisee exposee", Bool(wOpened, "created") && Bool(wOpened, "visible") && Str(wOpened, "url") == "https://www.nexusmods.com/raft", Str(wOpened, "url"));
+            var wNav = await Call("webNavigate", new { url = "www.modrinth.com/mod/sodium" });
+            Check(sb, ref errors, "webNavigate : saisie sans schema completee en https", host.WebOpenCalls == 2 && host.LastWebOpenedUrl == "https://www.modrinth.com/mod/sodium" && Str(wNav, "url") == "https://www.modrinth.com/mod/sodium", host.LastWebOpenedUrl);
+
+            // URL externe -> OpenUrl, jamais dans le WebView2 du module.
+            var beforeOpenCalls = host.WebOpenCalls;
+            var wExt = await Call("webOpen", new { url = "https://example.com/telechargement" });
+            Check(sb, ref errors, "webOpen externe : OpenUrl appele, pas de WebView2 module", host.LastOpenedUrl == "https://example.com/telechargement" && host.WebOpenCalls == beforeOpenCalls && Str(wExt, "url") == "https://www.modrinth.com/mod/sodium", $"{host.LastOpenedUrl}");
+            // evilnexusmods.com : jamais dans le WebView2, redirige vers le navigateur par defaut (OpenUrl).
+            var wEvil = await Call("webNavigate", new { url = "evilnexusmods.com/secret?x=1" });
+            Check(sb, ref errors, "evilnexusmods : refuse dans le WebView2, ouvert via OpenUrl", host.LastOpenedUrl == "https://evilnexusmods.com/secret?x=1" && host.WebOpenCalls == beforeOpenCalls && Str(wEvil, "url") == "https://www.modrinth.com/mod/sodium", $"{host.LastOpenedUrl}");
+            var beforeOpenUrl = host.LastOpenedUrl;
+            var blockedErr = await CallError("webNavigate", new { url = "https://127.0.0.1/secret?x=1" });
+            Check(sb, ref errors, "webNavigate bloque : erreur generique sans URL brute", blockedErr.Length > 0 && !blockedErr.Contains("127.0.0.1", StringComparison.Ordinal) && !blockedErr.Contains("secret", StringComparison.Ordinal) && host.WebOpenCalls == beforeOpenCalls && host.LastOpenedUrl == beforeOpenUrl, blockedErr);
+            var blockedHost = await CallError("webOpen", new { url = "https://user:pass@nexusmods.com/" });
+            Check(sb, ref errors, "webOpen userinfo refuse sans appel hote", blockedHost.Length > 0 && host.LastOpenedUrl == beforeOpenUrl && host.WebOpenCalls == beforeOpenCalls, blockedHost);
+
+            // nxm:// : transmis brut au flux existant, jamais logue ni expose.
+            _ = await Call("nexusUiReady");
+            const string secretKey = "SECRET-NXM-KEY-123";
+            const string nxmUrl = "nxm://domaine-absent-test/mods/42/files/99?key=" + secretKey + "&expires=1999999999&user_id=7";
+            int beforeNxmOpen = host.WebOpenCalls;
+            string? beforeNxmExt = host.LastOpenedUrl;
+            lock (sent) sent.Clear();
+            var nxmRaw = await RawCall("webOpen", new { url = nxmUrl });
+            for (int i = 0; i < 30; i++)
+            {
+                bool done; lock (sent) done = sent.Any(m => m.Contains("\"event\":\"nexusNxmResult\"", StringComparison.Ordinal));
+                if (done) break;
+                await Task.Delay(20);
+            }
+            string sentJoined; lock (sent) sentJoined = string.Join("\n", sent);
+            string logText = "";
+            try { if (File.Exists(AppPaths.LogFile)) logText = File.ReadAllText(AppPaths.LogFile); } catch { }
+            Check(sb, ref errors, "nxm:// : transmis au flux existant sans WebView2 ni OpenUrl",
+                host.WebOpenCalls == beforeNxmOpen && host.LastOpenedUrl == beforeNxmExt && sentJoined.Contains("\"event\":\"nexusNxmResult\"", StringComparison.Ordinal),
+                $"open={host.WebOpenCalls} ext={host.LastOpenedUrl} result={sentJoined.Contains("nexusNxmResult", StringComparison.Ordinal)}");
+            Check(sb, ref errors, "nxm:// : cle et parametres absents des evenements, erreurs, etat et journal",
+                !sentJoined.Contains(secretKey, StringComparison.Ordinal) && !sentJoined.Contains("expires=", StringComparison.Ordinal) && !sentJoined.Contains("user_id=", StringComparison.Ordinal) &&
+                !sentJoined.Contains(nxmUrl, StringComparison.Ordinal) && !logText.Contains(secretKey, StringComparison.Ordinal) && !logText.Contains("expires=", StringComparison.Ordinal) && !logText.Contains("nxm://", StringComparison.Ordinal),
+                "fuite nxm detectee");
+            var wAfterNxm = await Call("webState");
+            Check(sb, ref errors, "nxm:// : jamais expose comme URL courante", !Str(wAfterNxm, "url").StartsWith("nxm", StringComparison.OrdinalIgnoreCase) && !wAfterNxm.ToString().Contains(secretKey, StringComparison.Ordinal));
+
+            // Desactivation : aucune commande Web, aucune WebView2, aucune requete.
+            var stDisabled = await Call("setModuleEnabled", new { id = "web", enabled = false });
+            var webDisabled = stDisabled.GetProperty("modules").EnumerateArray().FirstOrDefault(m => Str(m, "id") == "web");
+            Check(sb, ref errors, "desactivation module Web : etat mis a jour + WebView2 detruite", webDisabled.ValueKind == JsonValueKind.Object && !Bool(webDisabled, "enabled") && host.WebDisableCalls == 1 && copy.Modules != null && copy.Modules.TryGetValue("web", out var savedOn) && !savedOn);
+            int callsBeforeDisabled = host.WebOpenCalls, backBefore = host.WebBackCalls, fwdBefore = host.WebForwardCalls, reloadBefore = host.WebReloadCalls, hideBefore = host.WebHideCalls;
+            var errDisabledOpen = await CallError("webOpen", new { url = "https://www.nexusmods.com/" });
+            var errDisabledNav = await CallError("webNavigate", new { url = "https://modrinth.com/" });
+            var errDisabledBack = await CallError("webBack");
+            var errDisabledForward = await CallError("webForward");
+            var errDisabledReload = await CallError("webReload");
+            var errDisabledState = await CallError("webState");
+            var disabledHide = await Call("webHide");
+            _ = await Call("webSetBounds", new { x = 0, y = 0, width = 10, height = 10, scale = 1 });
+            Check(sb, ref errors, "module Web desactive : toutes les commandes refusees, aucun chargement",
+                errDisabledOpen.Contains("desactive", StringComparison.Ordinal) && errDisabledNav.Length > 0 && errDisabledBack.Length > 0 && errDisabledForward.Length > 0 && errDisabledReload.Length > 0 && errDisabledState.Length > 0 &&
+                !Bool(disabledHide, "enabled") && host.WebOpenCalls == callsBeforeDisabled && host.WebBackCalls == backBefore && host.WebForwardCalls == fwdBefore && host.WebReloadCalls == reloadBefore && host.WebHideCalls == hideBefore,
+                $"open={errDisabledOpen} nav={errDisabledNav} back={errDisabledBack}");
+            var stRe = await Call("init");
+            var reModule = stRe.GetProperty("modules").EnumerateArray().FirstOrDefault(m => Str(m, "id") == "web");
+            Check(sb, ref errors, "module Web desactive : init le montre inactif", reModule.ValueKind == JsonValueKind.Object && !Bool(reModule, "enabled"));
+            _ = await Call("setModuleEnabled", new { id = "web", enabled = true });
+            var afterRe = await Call("webOpen", new { url = "https://thunderstore.io/" });
+            Check(sb, ref errors, "reactivation module Web : navigation a nouveau possible", host.WebOpenCalls == callsBeforeDisabled + 1 && host.LastWebOpenedUrl == "https://thunderstore.io/" && Str(afterRe, "url") == "https://thunderstore.io/");
+            var unknownModuleErr = await CallError("setModuleEnabled", new { id = "module-externe", enabled = false });
+            Check(sb, ref errors, "module inconnu refuse", unknownModuleErr.Length > 0, unknownModuleErr);
+            var stReset = await Call("setModuleEnabled", new { id = "web", enabled = true });
+            _ = stReset;
 
             st = await Call("createProfile", new { name = "test" });
             Check(sb, ref errors, "creation de profil -> actif", Str(st, "activeProfile") == "test" && Directory.Exists(Path.Combine(profilesRoot, "test")), Str(st, "activeProfile"));
@@ -2977,7 +3119,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.16.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.16"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.18.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.18"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 

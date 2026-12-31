@@ -32,6 +32,9 @@ public sealed class AppSettings
 
     // v0.15+ : verification silencieuse des mises a jour au demarrage (desactivee par defaut)
     public bool AutoCheckUpdates { get; set; } = false;
+
+    // v0.18+ : modules internes actifs/desactives (absent = valeur par defaut du module livre)
+    public Dictionary<string, bool>? Modules { get; set; } = new();
 }
 
 public sealed class ModCollection

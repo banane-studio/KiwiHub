@@ -18,6 +18,15 @@ public sealed class AppHost : Form, IBridgeHost
     private readonly int? _debugPort;
     private readonly CancellationTokenSource _nxmPipeCts = new();
 
+    // Module Web : second WebView2 totalement separe du pont UI (profil et processus distincts).
+    private WebView2? _moduleWeb;
+    private readonly SemaphoreSlim _moduleWebGate = new(1, 1);
+    private Rectangle _moduleWebBounds = new(0, 0, 0, 0);
+    private bool _moduleWebVisible;
+    private bool _moduleWebLoading;
+    private string _moduleWebSafeUrl = "";
+    private string _moduleWebError = "";
+
     public AppHost(AppSettings settings, int? debugPort = null, string? initialNxm = null)
     {
         _debugPort = debugPort;
@@ -77,6 +86,7 @@ public sealed class AppHost : Form, IBridgeHost
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         try { _nxmPipeCts.Cancel(); } catch { }
+        try { DisposeModuleWeb(); } catch { }
         base.OnFormClosed(e);
     }
 
@@ -223,6 +233,386 @@ public sealed class AppHost : Form, IBridgeHost
             if (core != null) core.PostWebMessageAsJson(json);
         }
         catch { }
+    }
+
+    // ---- Module Web : WebView2 isole, sans pont, sans message ni objet hote ----
+
+    private void NotifyModuleWebState()
+    {
+        try
+        {
+            if (!IsDisposed) _bridge.NotifyWebState(BuildModuleWebState());
+        }
+        catch { }
+    }
+
+    private WebStateDto BuildModuleWebState()
+    {
+        var core = _moduleWeb?.CoreWebView2;
+        var created = core != null;
+        string title = "";
+        if (created)
+        {
+            try { title = core!.DocumentTitle ?? ""; } catch { title = ""; }
+        }
+        return new WebStateDto
+        {
+            Enabled = _bridge.IsModuleEnabled(ModuleRegistry.WebId),
+            Created = created,
+            Visible = created && _moduleWebVisible,
+            Url = created && ModuleWebPolicy.IsAllowed(_moduleWebSafeUrl) ? _moduleWebSafeUrl : "",
+            Title = title,
+            CanGoBack = core?.CanGoBack == true,
+            CanGoForward = core?.CanGoForward == true,
+            Loading = _moduleWebLoading,
+            Error = _moduleWebError
+        };
+    }
+
+    private void DisposeModuleWeb(bool resetError = true, bool resetUi = true)
+    {
+        var web = _moduleWeb;
+        _moduleWeb = null;
+        if (resetUi)
+        {
+            _moduleWebVisible = false;
+            _moduleWebLoading = false;
+            _moduleWebSafeUrl = "";
+        }
+        if (resetError) _moduleWebError = "";
+        if (web != null)
+        {
+            try
+            {
+                web.Visible = false;
+                if (Controls.Contains(web)) Controls.Remove(web);
+                web.Dispose();
+            }
+            catch { }
+        }
+    }
+
+    private async Task<CoreWebView2?> EnsureModuleWebCoreAsync()
+    {
+        if (IsDisposed || !_bridge.IsModuleEnabled(ModuleRegistry.WebId)) return null;
+        await _moduleWebGate.WaitAsync();
+        try
+        {
+            if (IsDisposed || !_bridge.IsModuleEnabled(ModuleRegistry.WebId)) return null;
+            if (_moduleWeb?.CoreWebView2 is { } existing) return existing;
+            DisposeModuleWeb(resetError: false, resetUi: false);
+            var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KiwiHub", "WebView2Modules", "web");
+            Directory.CreateDirectory(userData);
+            var options = new CoreWebView2EnvironmentOptions();
+            var env = await CoreWebView2Environment.CreateAsync(null, userData, options);
+            if (IsDisposed || !_bridge.IsModuleEnabled(ModuleRegistry.WebId)) return null;
+            var web = new WebView2
+            {
+                DefaultBackgroundColor = Color.FromArgb(9, 11, 16),
+                AllowExternalDrop = false,
+                Visible = false,
+                Bounds = _moduleWebBounds
+            };
+            _moduleWeb = web;
+            Controls.Add(web);
+            try
+            {
+                await web.EnsureCoreWebView2Async(env);
+            }
+            catch
+            {
+                if (ReferenceEquals(_moduleWeb, web)) DisposeModuleWeb();
+                throw;
+            }
+            if (IsDisposed || !_bridge.IsModuleEnabled(ModuleRegistry.WebId) || !ReferenceEquals(_moduleWeb, web))
+            {
+                if (!IsDisposed)
+                {
+                    try { Controls.Remove(web); web.Dispose(); } catch { }
+                }
+                if (ReferenceEquals(_moduleWeb, web)) _moduleWeb = null;
+                return null;
+            }
+            var core = web.CoreWebView2;
+            var s = core.Settings;
+            // Meme en mode debug : pas de devtools, menu contextuel ni raccourcis navigateur.
+            s.AreDefaultContextMenusEnabled = false;
+            s.AreDevToolsEnabled = false;
+            s.AreBrowserAcceleratorKeysEnabled = false;
+            s.IsStatusBarEnabled = false;
+            s.IsZoomControlEnabled = false;
+            s.IsSwipeNavigationEnabled = false;
+            // Cookies de session conserves dans le profil separe ; mots de passe et autofill desactives.
+            s.IsPasswordAutosaveEnabled = false;
+            s.IsGeneralAutofillEnabled = false;
+            s.IsBuiltInErrorPageEnabled = false;
+            s.IsWebMessageEnabled = false;
+            s.AreHostObjectsAllowed = false;
+            core.DownloadStarting += OnModuleDownloadStarting;
+            core.PermissionRequested += OnModulePermissionRequested;
+            core.NavigationStarting += OnModuleNavigationStarting;
+            core.SourceChanged += OnModuleSourceChanged;
+            core.NavigationCompleted += OnModuleNavigationCompleted;
+            core.NewWindowRequested += OnModuleNewWindowRequested;
+            core.FrameNavigationStarting += OnModuleFrameNavigationStarting;
+            core.LaunchingExternalUriScheme += OnModuleLaunchingExternalUriScheme;
+            core.ProcessFailed += OnModuleProcessFailed;
+            return core;
+        }
+        catch (Exception ex)
+        {
+            AppPaths.Log("Module Web WebView2 : " + ex.Message);
+            _moduleWebError = "Impossible d'initialiser le navigateur integre.";
+            _moduleWebLoading = false;
+            DisposeModuleWeb(false);
+            NotifyModuleWebState();
+            return null;
+        }
+        finally { _moduleWebGate.Release(); }
+    }
+
+    private void PositionModuleWeb()
+    {
+        if (_moduleWeb == null) return;
+        if (_moduleWebVisible)
+        {
+            if (_moduleWebBounds.Width > 0 && _moduleWebBounds.Height > 0) _moduleWeb.Bounds = _moduleWebBounds;
+            _moduleWeb.Visible = true;
+            _moduleWeb.BringToFront();
+        }
+        else
+        {
+            _moduleWeb.Visible = false;
+        }
+    }
+
+    private static bool IsAllowedModuleUrl(string? raw) => ModuleWebPolicy.IsAllowed(raw);
+
+    private void OnModuleNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        var kind = ModuleWebPolicy.Classify(e.Uri, out _, out _);
+        if (kind == WebUrlKind.Allowed)
+        {
+            _moduleWebSafeUrl = e.Uri;
+            _moduleWebLoading = true;
+            _moduleWebError = "";
+            NotifyModuleWebState();
+            return;
+        }
+        e.Cancel = true;
+        _bridge.RouteModuleWebUri(e.Uri);
+    }
+
+    private void OnModuleSourceChanged(object? sender, CoreWebView2SourceChangedEventArgs e)
+    {
+        var source = _moduleWeb?.CoreWebView2?.Source ?? "";
+        if (!IsAllowedModuleUrl(source)) return;
+        _moduleWebSafeUrl = source;
+        NotifyModuleWebState();
+    }
+
+    private void OnModuleNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        _moduleWebLoading = false;
+        if (e.IsSuccess) _moduleWebError = "";
+        else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled && string.IsNullOrEmpty(_moduleWebError))
+            _moduleWebError = "Chargement impossible.";
+        NotifyModuleWebState();
+    }
+
+    private void OnModuleNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        e.Handled = true;
+        var kind = ModuleWebPolicy.Classify(e.Uri, out var uri, out _);
+        if (kind == WebUrlKind.Allowed && uri != null && _moduleWeb?.CoreWebView2 is { } core)
+        {
+            _moduleWebSafeUrl = e.Uri;
+            _moduleWebLoading = true;
+            _moduleWebError = "";
+            NotifyModuleWebState();
+            core.Navigate(uri.AbsoluteUri);
+            return;
+        }
+        _bridge.RouteModuleWebUri(e.Uri);
+    }
+
+    private void OnModuleFrameNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        try
+        {
+            var scheme = new Uri(e.Uri).Scheme.ToLowerInvariant();
+            if (scheme == "nxm")
+            {
+                e.Cancel = true;
+                _bridge.RouteModuleWebUri(e.Uri);
+                return;
+            }
+            if (scheme is "http" or "https" or "about" or "blob" or "data") return;
+            e.Cancel = true;
+        }
+        catch { e.Cancel = true; }
+    }
+
+    private void OnModuleLaunchingExternalUriScheme(object? sender, CoreWebView2LaunchingExternalUriSchemeEventArgs e)
+    {
+        e.Cancel = true;
+        _bridge.RouteModuleWebUri(e.Uri);
+    }
+
+    private void OnModulePermissionRequested(object? sender, CoreWebView2PermissionRequestedEventArgs e)
+    {
+        e.State = CoreWebView2PermissionState.Deny;
+    }
+
+    private void OnModuleDownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs e)
+    {
+        e.Cancel = true;
+        e.Handled = true;
+        AppPaths.Log("Module Web : telechargement bloque.");
+    }
+
+    private void OnModuleProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        AppPaths.Log("Module Web : processus navigateur interrompu (" + e.ProcessFailedKind + ").");
+        _moduleWebLoading = false;
+        _moduleWebError = "Le navigateur integre s'est arrete.";
+        NotifyModuleWebState();
+    }
+
+    public async Task<WebStateDto> WebOpenAsync(string url)
+    {
+        if (InvokeRequired)
+            return await (Task<WebStateDto>)Invoke(new Func<Task<WebStateDto>>(() => WebOpenAsync(url)));
+        if (!_bridge.IsModuleEnabled(ModuleRegistry.WebId)) throw new InvalidOperationException("Module Web desactive.");
+        if (!ModuleWebPolicy.IsAllowed(url)) throw new InvalidOperationException("URL non autorisee dans le navigateur integre.");
+        _moduleWebError = "";
+        _moduleWebLoading = true;
+        _moduleWebSafeUrl = url;
+        _moduleWebVisible = true;
+        NotifyModuleWebState();
+        var core = await EnsureModuleWebCoreAsync();
+        if (core == null || IsDisposed)
+        {
+            _moduleWebLoading = false;
+            return BuildModuleWebState();
+        }
+        if (!_bridge.IsModuleEnabled(ModuleRegistry.WebId))
+        {
+            DisposeModuleWeb();
+            return BuildModuleWebState();
+        }
+        if (!_moduleWebVisible)
+        {
+            _moduleWebLoading = false;
+            return BuildModuleWebState();
+        }
+        PositionModuleWeb();
+        core.Navigate(url);
+        return BuildModuleWebState();
+    }
+
+    public WebStateDto WebBack()
+    {
+        if (IsDisposed) return new WebStateDto();
+        if (InvokeRequired)
+        {
+            try { return (WebStateDto)Invoke(new Func<WebStateDto>(WebBack))!; }
+            catch { return new WebStateDto(); }
+        }
+        var core = _moduleWeb?.CoreWebView2;
+        if (core?.CanGoBack == true) core.GoBack();
+        return BuildModuleWebState();
+    }
+
+    public WebStateDto WebForward()
+    {
+        if (IsDisposed) return new WebStateDto();
+        if (InvokeRequired)
+        {
+            try { return (WebStateDto)Invoke(new Func<WebStateDto>(WebForward))!; }
+            catch { return new WebStateDto(); }
+        }
+        var core = _moduleWeb?.CoreWebView2;
+        if (core?.CanGoForward == true) core.GoForward();
+        return BuildModuleWebState();
+    }
+
+    public WebStateDto WebReload()
+    {
+        if (IsDisposed) return new WebStateDto();
+        if (InvokeRequired)
+        {
+            try { return (WebStateDto)Invoke(new Func<WebStateDto>(WebReload))!; }
+            catch { return new WebStateDto(); }
+        }
+        var core = _moduleWeb?.CoreWebView2;
+        if (core != null)
+        {
+            _moduleWebLoading = true;
+            _moduleWebError = "";
+            core.Reload();
+        }
+        return BuildModuleWebState();
+    }
+
+    public void WebSetBounds(double x, double y, double width, double height, double scale)
+    {
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(() => WebSetBounds(x, y, width, height, scale))); } catch { }
+            return;
+        }
+        if (IsDisposed) return;
+        if (!(scale > 0) || double.IsNaN(scale) || double.IsInfinity(scale)) scale = 1;
+        if (double.IsNaN(x) || double.IsNaN(y) || double.IsNaN(width) || double.IsNaN(height)) return;
+        x = Math.Max(0, x);
+        y = Math.Max(0, y);
+        width = Math.Max(0, width);
+        height = Math.Max(0, height);
+        _moduleWebBounds = new Rectangle(
+            (int)Math.Round(x * scale),
+            (int)Math.Round(y * scale),
+            (int)Math.Round(width * scale),
+            (int)Math.Round(height * scale));
+        if (_moduleWeb != null && _moduleWebVisible) _moduleWeb.Bounds = _moduleWebBounds;
+    }
+
+    public WebStateDto WebHide()
+    {
+        if (IsDisposed) return new WebStateDto();
+        if (InvokeRequired)
+        {
+            try { return (WebStateDto)Invoke(new Func<WebStateDto>(WebHide))!; }
+            catch { return new WebStateDto(); }
+        }
+        _moduleWebVisible = false;
+        if (_moduleWeb != null)
+        {
+            try { _moduleWeb.Visible = false; } catch { }
+        }
+        return BuildModuleWebState();
+    }
+
+    public void WebDisable()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(WebDisable)); } catch { }
+            return;
+        }
+        DisposeModuleWeb();
+    }
+
+    public WebStateDto WebGetState()
+    {
+        if (IsDisposed) return new WebStateDto();
+        if (InvokeRequired)
+        {
+            try { return (WebStateDto)Invoke(new Func<WebStateDto>(WebGetState))!; }
+            catch { return new WebStateDto(); }
+        }
+        return BuildModuleWebState();
     }
 
     // ---- IBridgeHost ----
