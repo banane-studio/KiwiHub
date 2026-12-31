@@ -1473,7 +1473,7 @@ public sealed partial class AppBridge
         _catalogCts?.Dispose();
         _catalogCts = new CancellationTokenSource();
         var ct = _catalogCts.Token;
-        var result = await chosen.SearchAsync(game, req, ct);
+        var result = search == null ? await chosen.GetCatalogAsync(game, force, ct) : await chosen.SearchAsync(game, req, ct);
         lock (_sync)
         {
             _catalogGameKey = game.Key;
