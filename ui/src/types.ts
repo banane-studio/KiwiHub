@@ -1,4 +1,4 @@
-export interface ProfileInfo {
+﻿export interface ProfileInfo {
   name: string;
   mods: number;
   enabled: number;
@@ -105,8 +105,20 @@ export interface CatalogPayload {
   offline: boolean;
   fromCache: boolean;
   stale: boolean;
+  page?: number;
+  pageSize?: number;
+  totalHits?: number;
+  hasMore?: boolean;
+  needsKey?: boolean;
+  settingsTarget?: string;
+  capabilities?: CatalogCapabilities;
+  categoryOptions?: CatalogCategoryOption[];
   mods: CatalogItem[];
 }
+
+export interface CatalogCategoryOption { id: string; name: string }
+export interface CatalogCapabilities { serverSearch: boolean; sortFields: string[]; sortDirection: boolean; categories: boolean; excludeCategories: boolean; loaders: boolean; contentTypes: boolean; minDownloads: boolean; freshness: boolean; maxCategories: number }
+export interface CatalogSearchRequest { query?: string; sort?: string; descending?: boolean; categories?: string[]; excludeCategories?: string[]; loaders?: string[]; contentTypes?: string[]; minDownloads?: number; updatedWithinDays?: number; page?: number; pageSize?: number }
 
 export interface ModVersionInfo {
   version: string;

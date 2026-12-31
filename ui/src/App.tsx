@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -28,7 +28,7 @@ import {
   UserRound
 } from "lucide-react";
 import { call, hasHost, on } from "./bridge";
-import type { AppState, CatalogPayload, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmResult, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
+import type { AppState, CatalogPayload, CatalogSearchRequest, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmResult, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
 import CatalogPage from "./CatalogPage";
 import GameConsole from "./GameConsole";
 import GuidePage from "./GuidePage";
@@ -37,6 +37,18 @@ import { GlobalSearchModal, WorldsModal } from "./ToolModals";
 import { CommandPalette, ConfirmModal, GameEditModal, ProgressCard, PromptModal, ScanModal, Toasts, type PaletteItem, type ScanUiState, type ToastItem } from "./Dialogs";
 import { EmptyState, Modal, PoseImg, Spinner, cn, external, fmtNum, modKey } from "./lib";
 
+function applyAppearance() {
+  try {
+    const a = JSON.parse(localStorage.getItem("kiwihub.appearance") || "{}");
+    const root = document.documentElement;
+    root.dataset.theme = a.theme === "light" ? "light" : "dark";
+    root.dataset.font = a.fontSize || "normal";
+    root.dataset.density = a.density || "normal";
+    root.style.fontSize = a.fontSize === "small" ? "12.5px" : a.fontSize === "large" ? "15px" : "13.5px";
+  } catch { }
+}
+applyAppearance();
+window.addEventListener("kiwihub-appearance", applyAppearance);
 external.open = (url: string) => {
   void call("openUrl", { url }).catch(() => {});
 };
@@ -272,12 +284,12 @@ export default function App() {
     return game.sources.some((s) => s.id === sourceIdCmd) ? sourceIdCmd : game.sources[0].id;
   }, [game, sourceIdCmd]);
 
-  const loadCatalog = useCallback(async (force: boolean, key: string, src: string) => {
+  const loadCatalog = useCallback(async (force: boolean, key: string, src: string, search?: CatalogSearchRequest) => {
     const req = ++catalogReq.current;
     setCatalogLoading(true);
     setCatalogError(null);
     try {
-      const payload = await call<CatalogPayload>("loadCatalog", { sourceId: src, force });
+      const payload = await call<CatalogPayload>("loadCatalog", { sourceId: src, force, search: search ? JSON.stringify(search) : "" });
       if (req !== catalogReq.current) return;
       setCatalog(payload);
     } catch (e: any) {
@@ -1470,6 +1482,8 @@ export default function App() {
                   focusSearchSignal={searchSignal}
                   onSourceChange={(id) => setSourceIdCmd(id)}
                   onReload={(force) => game && activeSource && void loadCatalog(force, game.key, activeSource)}
+                  onSearch={(req) => game && activeSource && void loadCatalog(false, game.key, activeSource, req)}
+                  onOpenSettings={() => setPage("settings")}
                   onToggleFavorite={(src, id) => void toggleFavorite(src, id)}
                   onInstall={install}
                   onInstallVersion={installVersion}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArchiveRestore,
@@ -1536,6 +1536,8 @@ export function SettingsPage(props: {
   const [showNexusKey, setShowNexusKey] = useState(false);
   const [nexusBusy, setNexusBusy] = useState<string | null>(null);
   const [nexusStatus, setNexusStatus] = useState<NexusStatus | null>(null);
+  const [appearance, setAppearance] = useState(() => { try { return JSON.parse(localStorage.getItem("kiwihub.appearance") || "{}"); } catch { return {}; } });
+  const setApp = (patch: any) => { const next = { theme: "dark", fontSize: "normal", density: "normal", ...appearance, ...patch }; setAppearance(next); try { localStorage.setItem("kiwihub.appearance", JSON.stringify(next)); } catch { } window.dispatchEvent(new Event("kiwihub-appearance")); };
 
   const [mcInfo, setMcInfo] = useState<MinecraftVersionsDto | null>(null);
   const [mcError, setMcError] = useState<string | null>(null);
@@ -2017,6 +2019,27 @@ export function SettingsPage(props: {
         </div>
 
         <div className="flex flex-col gap-4">
+          {/* Apparence */}
+          <div className="card p-5" data-setting="appearance">
+            <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-3.5">Apparence</div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12.5px]">
+              <label className="flex flex-col gap-1">Thème
+                <select className="input h-8" value={appearance.theme || "dark"} onChange={(e) => setApp({ theme: e.target.value })}>
+                  <option value="dark">Sombre</option><option value="light">Clair</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">Taille du texte
+                <select className="input h-8" value={appearance.fontSize || "normal"} onChange={(e) => setApp({ fontSize: e.target.value })}>
+                  <option value="small">Petite</option><option value="normal">Normale</option><option value="large">Grande</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">Densité de liste
+                <select className="input h-8" value={appearance.density || "normal"} onChange={(e) => setApp({ density: e.target.value })}>
+                  <option value="normal">Normale</option><option value="compact">Compacte</option>
+                </select>
+              </label>
+            </div>
+          </div>
           {/* General */}
           <div className="card p-5">
             <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-3.5">Général</div>

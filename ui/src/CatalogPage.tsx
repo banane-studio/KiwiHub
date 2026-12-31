@@ -17,7 +17,7 @@ import {
   X
 } from "lucide-react";
 import { call } from "./bridge";
-import type { CatalogItem, CatalogPayload, GameInfo, InstalledItem, ModDetailsPayload, UpdateInfo } from "./types";
+import type { CatalogItem, CatalogPayload, CatalogSearchRequest, GameInfo, InstalledItem, ModDetailsPayload, UpdateInfo } from "./types";
 import { Checkbox, EmptyState, Markdown, ModIcon, SourceBadge, Spinner, StarButton, cn, external, fmtDate, fmtDateShort, fmtNum, fmtSize, modKey, Fold } from "./lib";
 
 export interface CatalogPageProps {
@@ -43,6 +43,8 @@ export interface CatalogPageProps {
   onPreload: (modIds: string[]) => void;
   onOpenGameEdit: () => void;
   onGoInstalled: () => void;
+  onSearch?: (req: CatalogSearchRequest) => void;
+  onOpenSettings?: () => void;
 }
 
 export default function CatalogPage(props: CatalogPageProps) {
@@ -95,6 +97,17 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
   const [hideIncompat, setHideIncompat] = useState(true);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [visible, setVisible] = useState(60);
+  const [sortDesc, setSortDesc] = useState(true);
+  const [multiCats, setMultiCats] = useState<string[]>([]);
+  const [excludeCats, setExcludeCats] = useState(false);
+  const [loader, setLoader] = useState("");
+  const [contentType, setContentType] = useState("");
+  const [minDownloads, setMinDownloads] = useState("");
+  const [freshness, setFreshness] = useState("0");
+  const [presetName, setPresetName] = useState("");
+  const [presets, setPresets] = useState<Record<string, CatalogSearchRequest>>(() => { try { return JSON.parse(localStorage.getItem("kiwihub.discover.presets") || "{}"); } catch { return {}; } });
+  const searchInit = useRef(false);
+  const lastReq = useRef("");
 
   const mods = useMemo(() => catalog?.mods ?? [], [catalog]);
   const installedKeys = useMemo(() => new Set(installed.map((i) => modKey(i.source, i.projectId))), [installed]);
@@ -114,6 +127,41 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
     setVisible(60);
   }, [q, sort, category, version, author, status, hideDeprecated, hideNsfw, hideIncompat, onlyServer, sourceId, game.key]);
 
+  const catOptions = useMemo(() => catalog?.categoryOptions?.length ? catalog.categoryOptions : categories.map((n) => ({ id: n, name: n })), [catalog, categories]);
+  const caps = catalog?.capabilities;
+  const buildRequest = (page = 1): CatalogSearchRequest => {
+    const vals = multiCats.map((id) => catOptions.find((o) => o.id === id)?.name ?? id);
+    return {
+      query: q.trim(), sort, descending: sortDesc,
+      categories: excludeCats ? [] : (activeSource === "curseforge" ? multiCats : vals),
+      excludeCategories: excludeCats ? vals : [],
+      loaders: loader ? [loader] : [],
+      contentTypes: contentType ? [contentType] : [],
+      minDownloads: Number(minDownloads) > 0 ? Number(minDownloads) : 0,
+      updatedWithinDays: Number(freshness) || 0,
+      page, pageSize: 24
+    };
+  };
+
+  useEffect(() => {
+    const req = buildRequest(1);
+    const sig = JSON.stringify(req);
+    if (!searchInit.current) { searchInit.current = true; lastReq.current = sig; return; }
+    if (sig === lastReq.current) return;
+    lastReq.current = sig;
+    try {
+      const key = `kiwihub.discover.last.${game.key}.${activeSource}`;
+      localStorage.setItem(key, sig);
+    } catch { }
+    const t = window.setTimeout(() => props.onSearch?.(req), q ? 350 : 160);
+    return () => window.clearTimeout(t);
+  }, [q, sort, sortDesc, multiCats, excludeCats, loader, contentType, minDownloads, freshness, sourceId, game.key]);
+
+  const resetAll = () => {
+    setQ(""); setSort("downloads"); setSortDesc(true); setCategory("all"); setVersion("all"); setAuthor("all"); setStatus("all");
+    setHideDeprecated(true); setHideNsfw(true); setHideIncompat(true); setOnlyServer(false);
+    setMultiCats([]); setExcludeCats(false); setLoader(""); setContentType(""); setMinDownloads(""); setFreshness("0");
+  };
   const filtered = useMemo(() => {
     const terms = Fold(q).split(/\s+/).filter(Boolean);
     const list = mods.filter((m) => {
@@ -253,6 +301,33 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
           <option value="updated">Mis à jour</option>
           <option value="newest">Nouveautés</option>
         </select>
+        <button className={cn("btn btn-sm h-8", sortDesc && "btn-primary")} disabled={caps ? !caps.sortDirection : false} title={caps && !caps.sortDirection ? "Sens du tri non pris en charge par cette source" : (sortDesc ? "Tri décroissant" : "Tri croissant")} onClick={() => setSortDesc((v) => !v)}>
+          {sortDesc ? "Décroissant" : "Croissant"}
+        </button>
+        <select className={cn(selectClass, "w-[128px]")} value={loader} disabled={caps ? !caps.loaders : false} title={caps && !caps.loaders ? "Filtre loader non pris en charge par cette source" : "Loader"} onChange={(e) => setLoader(e.target.value)}>
+          <option value="">Tous loaders</option>
+          {["fabric", "forge", "neoforge", "quilt", "bepinex", "melonloader"].map((l) => <option key={l} value={l}>{l}</option>)}
+        </select>
+        <select className={cn(selectClass, "w-[126px]")} value={contentType} disabled={caps ? !caps.contentTypes : false} title={caps && !caps.contentTypes ? "Type de contenu non pris en charge par cette source" : "Type de contenu"} onChange={(e) => setContentType(e.target.value)}>
+          <option value="">Tous types</option>
+          <option value="mod">Mod</option>
+          <option value="modpack">Modpack</option>
+          <option value="shader">Shader</option>
+          <option value="resourcepack">Resource pack</option>
+        </select>
+        <input className={cn("input h-8 text-[12.5px] w-[108px]")} type="number" min={0} placeholder="Min. téléch." disabled={caps ? !caps.minDownloads : false} title={caps && !caps.minDownloads ? "Seuil de popularité non pris en charge par cette source" : "Téléchargements minimum"} value={minDownloads} onChange={(e) => setMinDownloads(e.target.value)} />
+        <select className={cn(selectClass, "w-[136px]")} value={freshness} disabled={caps ? !caps.freshness : false} title={caps && !caps.freshness ? "Fraîcheur non prise en charge par cette source" : "Mis à jour depuis"} onChange={(e) => setFreshness(e.target.value)}>
+          <option value="0">Toute ancienneté</option>
+          <option value="30">30 jours</option>
+          <option value="180">6 mois</option>
+          <option value="365">1 an</option>
+        </select>
+        <select multiple className={cn(selectClass, "w-[160px] h-[72px] py-1")} value={multiCats} disabled={caps ? !caps.categories : false} title={caps && !caps.categories ? "Catégories non prises en charge par cette source" : (caps?.maxCategories ? `Catégories (max ${caps.maxCategories})` : "Catégories")} onChange={(e) => { const vals = Array.from(e.target.selectedOptions).map((o) => o.value); setMultiCats(caps?.maxCategories ? vals.slice(0, caps.maxCategories) : vals); }}>
+          {catOptions.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+        </select>
+        <label className="text-[11.5px] text-muted inline-flex items-center gap-1" title={caps && !caps.excludeCategories ? "Exclusion non prise en charge par cette source" : "Exclure les catégories sélectionnées"}>
+          <input type="checkbox" checked={excludeCats} disabled={caps ? !caps.excludeCategories : false} onChange={(e) => setExcludeCats(e.target.checked)} /> Exclure
+        </label>
         <div className="flex items-center gap-1.5 ml-auto">
           <button className={cn("chip h-7 text-[11.5px]", hideDeprecated && "chip-on")} onClick={() => setHideDeprecated((v) => !v)}>
             Dépréciés
@@ -269,6 +344,18 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
         </div>
       </div>
 
+      {(q || multiCats.length > 0 || loader || contentType || minDownloads || freshness !== "0" || category !== "all" || version !== "all" || author !== "all" || status !== "all" || !hideDeprecated || !hideNsfw || !hideIncompat || onlyServer || !sortDesc) && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {q && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setQ("")} title="Retirer ce filtre">Recherche : {q} ×</button>}
+          {multiCats.map((id) => <button key={id} className="chip chip-on h-7 text-[11.5px]" onClick={() => setMultiCats((prev) => prev.filter((x) => x !== id))} title="Retirer ce filtre">{excludeCats ? "Sans " : ""}{catOptions.find((o) => o.id === id)?.name ?? id} ×</button>)}
+          {loader && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setLoader("")}>Loader : {loader} ×</button>}
+          {contentType && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setContentType("")}>Type : {contentType} ×</button>}
+          {!!Number(minDownloads) && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setMinDownloads("")}>≥ {minDownloads} téléch. ×</button>}
+          {freshness !== "0" && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setFreshness("0")}>Depuis {freshness} j ×</button>}
+          {!sortDesc && <button className="chip chip-on h-7 text-[11.5px]" onClick={() => setSortDesc(true)}>Tri croissant ×</button>}
+          <button className="btn btn-ghost btn-sm h-7" onClick={resetAll}>Réinitialiser</button>
+        </div>
+      )}
       {/* Ligne d'etat + actions groupees */}
       <div className="flex items-center gap-3 min-h-[32px] flex-wrap">
         {checked.size > 0 ? (
@@ -328,7 +415,15 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
         </div>
       )}
 
-      {catalog && shown.length === 0 && (
+      {catalog?.needsKey && (
+        <div className="card">
+          <EmptyState pose={2} title={`Clé API ${activeSource === "nexus" ? "Nexus Mods" : "CurseForge"} requise`} text={catalog.message}>
+            <button className="btn btn-primary" onClick={() => props.onOpenSettings?.()}>Ouvrir les réglages</button>
+          </EmptyState>
+        </div>
+      )}
+
+      {catalog && !catalog.needsKey && shown.length === 0 && (
         <div className="card">
           <EmptyState
             pose={2}
@@ -448,6 +543,9 @@ function ModDetail(props: CatalogPageProps & { mod: CatalogItem; onBack: () => v
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"desc" | "images" | "versions">("desc");
+  const noteKey = `kiwihub.modNotes.${mod.sourceId}.${mod.id}`;
+  const [note, setNote] = useState(() => { try { return localStorage.getItem(noteKey) || ""; } catch { return ""; } });
+  useEffect(() => { try { setNote(localStorage.getItem(noteKey) || ""); } catch { setNote(""); } }, [noteKey]);
   const [lightbox, setLightbox] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -743,6 +841,11 @@ function ModDetail(props: CatalogPageProps & { mod: CatalogItem; onBack: () => v
             <div className="text-[11.5px] text-faint mt-3 leading-relaxed">Les dépendances sont installées automatiquement avec le mod.</div>
           </div>
 
+          <div className="card p-4">
+            <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-2">Note personnelle</div>
+            <textarea className="input min-h-[84px] text-[12.5px] resize-y" placeholder="Pense-bête local (ex. cause des crashs)…" value={note} onChange={(e) => { const v = e.target.value; setNote(v); try { if (v.trim()) localStorage.setItem(noteKey, v); else localStorage.removeItem(noteKey); } catch { } }} />
+            <div className="text-[11px] text-faint mt-1.5">Enregistrée uniquement sur ce PC.</div>
+          </div>
           {mod.gameVersions.length > 0 && (
             <div className="card p-4">
               <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-2.5">Versions de jeu</div>

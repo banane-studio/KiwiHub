@@ -1,4 +1,4 @@
-KiwiHub 0.16 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
+﻿KiwiHub 0.17 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -10,6 +10,19 @@ Donnees : %APPDATA%\KiwiHub\ (settings.json, secrets\nexus.dpapi chiffre DPAPI, 
 Minecraft : .minecraft\kiwihub-runtimes.json retient les runtimes installes par KiwiHub ; .minecraft\runtime partage avec le launcher officiel.
 WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
+
+Nouveautes 0.17
+----------------
+- Decouvrir : recherche, tri (sens croissant/decroissant, telechargements, endorsements, taille selon la source),
+  categories multiples avec exclusion, loader, type de contenu, seuil de telechargements et fraicheur, passes
+  cote source quand l'API le permet (Modrinth, CurseForge, Nexus) ou localement (Thunderstore).
+- Filtres actifs en puces retirables, reinitialisation complete (bascules comprises), filtres non pris en charge
+  grises avec infobulle, message clair et bouton Reglages si cle API absente.
+- Recherche universelle Ctrl+K etendue a CurseForge et Nexus Mods avec avertissement discret par source et
+  historique local des recherches recentes.
+- Notes personnelles locales sur chaque mod, apercu rapide, retour a la version precedente avec sauvegarde,
+  theme clair, taille de texte et densite de liste dans Reglages.
+- Version 0.17.0.
 
 Nouveautes 0.16
 ----------------
