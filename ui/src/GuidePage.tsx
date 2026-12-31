@@ -82,7 +82,7 @@ const SECTIONS: GuideSection[] = [
           "Menu du jeu (en haut à droite) → « Rechercher les jeux » : KiwiHub inspecte Steam, Epic, Ubisoft, Xbox, Minecraft et tes disques.",
           "Coche les jeux à ajouter puis « Ajouter la sélection ». Les doublons (plusieurs copies du même jeu) sont regroupés et la version Steam est préférée.",
           "Un jeu absent du scan ? Onglet « Catalogue de jeux » → cherche-le → « Ajouter » (nom et catalogue pré-remplis), puis indique l'exécutable.",
-          "Pour modifier un jeu : Réglages → « Modifier le jeu » (nom, type, exécutable, catalogue, options)."
+          "Pour modifier un jeu : Réglages → « Modifier le jeu », ou Catalogue de jeux → « Modifier » sur la carte du jeu. Le champ « Jeu Nexus Mods » accepte le nom du jeu dans l'adresse nexusmods.com/..., par exemple sonsoftheforest."
         ]
       },
       { t: "warn", text: "Les jeux Unreal, Godot, GameMaker, les jeux sans catalogue et les jeux équipés d'un anti-triche (Easy Anti-Cheat, BattlEye…) ne sont pas proposés : le modding y est impossible ou risqué." },
@@ -218,7 +218,7 @@ const SECTIONS: GuideSection[] = [
     title: "Catalogue de jeux",
     icon: <Gamepad2 size={15} />,
     blocks: [
-      { t: "p", text: "L'onglet « Catalogue de jeux » liste tous les jeux couverts par Thunderstore. « Ajouter » ouvre l'ajout avec le nom et le catalogue pré-remplis (la communauté est vérifiée automatiquement) ; il ne reste qu'à indiquer l'exécutable. « Ouvrir » bascule sur un jeu déjà configuré." }
+      { t: "p", text: "L'onglet « Catalogue de jeux » liste tous les jeux couverts par Thunderstore. « Ajouter » ouvre l'ajout avec le nom et le catalogue pré-remplis (la communauté est vérifiée automatiquement) ; il ne reste qu'à indiquer l'exécutable. « Modifier » ouvre la modale du jeu déjà configuré (nom, exécutable, catalogue, domaine Nexus)." }
     ],
     actions: [{ label: "Catalogue de jeux", page: "games", primary: true }]
   },
@@ -297,7 +297,8 @@ const SECTIONS: GuideSection[] = [
         t: "list",
         items: [
           "**Recherche universelle** (icône radar en haut à droite ou Ctrl+K → « Recherche universelle ») : cherche dans Modrinth, dans les catalogues Thunderstore de tes jeux configurés, dans CurseForge et Nexus Mods (si leur clé API est renseignée) et dans les mods installés du profil actif ; les sources sans clé ou en erreur sont signalées sans bloquer les autres. Les recherches récentes sont conservées localement.",
-          "**Filtres avancés et tri** (Découvrir) : tri (téléchargements, nom, date, popularité…), sens, catégories, exclusions, loaders, types de contenu, seuil de téléchargements et fraîcheur selon ce que chaque source accepte ; les filtres sont envoyés à l'API de la source (ou appliqués localement pour Thunderstore), la pagination « Afficher plus » complète la liste.",
+          "**Filtres avancés et tri** (Découvrir) : tri (téléchargements, nom, date, popularité…), sens, catégories, exclusions, loaders, types de contenu, seuil de téléchargements et fraîcheur selon ce que chaque source accepte ; les filtres sont envoyés à l'API de la source (ou appliqués localement pour Thunderstore), la pagination « Afficher plus » complète la liste. Les catégories s'ouvrent dans un menu déroulant à cases à cocher (recherche rapide au-delà de 10 catégories, option claire « Exclure les catégories sélectionnées ») ; les loaders et types de contenu sont masqués quand la source ne les gère pas (Thunderstore, Nexus), les autres filtres non pris en charge restent grisés avec une infobulle.",
+          "**Nexus Mods dans Découvrir** : si le jeu n'est pas relié à Nexus, un message discret « Nexus n'est pas disponible pour ce jeu » propose « Relier à Nexus » ; ce bouton ouvre la modale du jeu sur le champ Nexus. Sons Of The Forest est relié automatiquement (domaine sonsoftheforest) quand son domaine Nexus est vide. Le flux nxm:// reste inchangé.",
           "**Aperçu rapide** : bouton « Aperçu » sur une ligne du catalogue pour voir la fiche, installer, ajouter aux favoris ou ouvrir la fiche complète sans quitter la liste.",
           "**Collections** : dans Découvrir, coche des mods → « Collection » → donne un nom. La collection apparaît dans Mods locaux → « Collections » : « Installer » réinstalle tous ses mods (dernières versions compatibles) en un clic, la corbeille la supprime.",
           "**Téléchargement hors-ligne** : coche des mods → « Hors-ligne » télécharge les mods et leurs dépendances dans le cache ; tu pourras les installer ensuite sans réseau (le cache est vérifié par empreinte).",

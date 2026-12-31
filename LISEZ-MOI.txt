@@ -16,8 +16,17 @@ Nouveautes 0.17
 - Decouvrir : recherche, tri (sens croissant/decroissant, telechargements, endorsements, taille selon la source),
   categories multiples avec exclusion, loader, type de contenu, seuil de telechargements et fraicheur, passes
   cote source quand l'API le permet (Modrinth, CurseForge, Nexus) ou localement (Thunderstore).
-- Filtres actifs en puces retirables, reinitialisation complete (bascules comprises), filtres non pris en charge
-  grises avec infobulle, message clair et bouton Reglages si cle API absente.
+- Categories : menu deroulant a cases a cocher (recherche rapide au-dela de 10 categories), option claire
+  « Exclure les categories selectionnees » ; les categories choisies restent en puces retirables.
+- Loaders et types de contenu : filtres masques quand la source active ne les gere pas (Thunderstore, Nexus) ;
+  les autres filtres non pris en charge restent grises avec une infobulle.
+- Filtres actifs en puces retirables, reinitialisation complete (bascules comprises), message clair et bouton
+  Reglages si cle API absente.
+- Nexus : message discret « Nexus n'est pas disponible pour ce jeu » dans Decouvrir avec bouton « Relier a Nexus »
+  qui ouvre la modale du jeu sur le champ Nexus ; Sons Of The Forest est relie automatiquement (domaine
+  sonsoftheforest) si son domaine Nexus est vide ; le flux nxm:// reste inchange.
+- Catalogue de jeux : le bouton « Modifier » d'une carte ouvre la modale du jeu configure ; acces direct depuis
+  Decouvrir, champ Nexus mis en evidence et phrase d'aide sous le champ.
 - Recherche universelle Ctrl+K etendue a CurseForge et Nexus Mods avec avertissement discret par source et
   historique local des recherches recentes.
 - Notes personnelles locales sur chaque mod, apercu rapide, retour a la version precedente avec sauvegarde,
@@ -274,7 +283,8 @@ Onglets
 -------
 1. Decouvrir          : lancement (Lancer modde / sans mods, Reprendre un monde, Hors-ligne), Mondes & sauvegardes
                         (bouton archive), catalogue, fiche mod, recherche universelle, filtre Compatible serveur, collection.
-2. Catalogue de jeux  : tous les jeux Thunderstore, ajout en un clic (nom + catalogue pre-remplis).
+2. Catalogue de jeux  : tous les jeux Thunderstore, ajout en un clic (nom + catalogue pre-remplis), bouton
+                        Modifier sur les jeux configures (meme modale que Reglages -> Modifier le jeu).
 3. Mods installes     : Loader du profil (Unity : installer / reparer / mettre a jour), activer / desactiver,
                         verrouiller, mettre a jour, desinstaller (corbeille), Diagnostic (Mod Doctor), Configs
                         (editeur + .bak), Crash (assistant).
