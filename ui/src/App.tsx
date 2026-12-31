@@ -9,12 +9,14 @@ import {
   Compass,
   FolderDown,
   Gamepad2,
+  Globe,
   HelpCircle,
   Layers,
   Library as LibraryIcon,
   Package,
   Play,
   Plus,
+  Puzzle,
   Radar,
   RefreshCw,
   Rocket,
@@ -32,7 +34,8 @@ import type { AppState, CatalogPayload, CatalogSearchRequest, GameFields, GameIn
 import CatalogPage from "./CatalogPage";
 import GameConsole from "./GameConsole";
 import GuidePage from "./GuidePage";
-import { GamesCatalogPage, InstalledPage, JavaPage, LocalPage, ProfilesPage, SettingsPage } from "./Panels";
+import WebPage from "./WebPage";
+import { GamesCatalogPage, InstalledPage, JavaPage, LocalPage, ModulesSettingsCard, ProfilesPage, SettingsPage } from "./Panels";
 import { GlobalSearchModal, WorldsModal } from "./ToolModals";
 import { CommandPalette, ConfirmModal, GameEditModal, ProgressCard, PromptModal, ScanModal, Toasts, type PaletteItem, type ScanUiState, type ToastItem } from "./Dialogs";
 import { EmptyState, Modal, PoseImg, Spinner, cn, external, fmtNum, modKey } from "./lib";
@@ -63,6 +66,11 @@ const PAGES: { id: PageId; label: string; icon: ReactNode }[] = [
   { id: "guides", label: "Guide", icon: <BookOpen size={17} /> },
   { id: "settings", label: "Réglages", icon: <SettingsIcon size={17} /> }
 ];
+
+function moduleIcon(name: string): ReactNode {
+  if (name === "globe") return <Globe size={17} />;
+  return <Puzzle size={17} />;
+}
 
 function Menu({ trigger, children, width = 300, align = "right" }: { trigger: (open: boolean) => ReactNode; children: (close: () => void) => ReactNode; width?: number; align?: "left" | "right" }) {
   const [open, setOpen] = useState(false);
@@ -190,6 +198,19 @@ export default function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const [page, setPage] = useState<PageId>("discover");
+  const pages = useMemo(() => {
+    const mods = (state?.modules ?? [])
+      .filter((m) => m.enabled && m.menu && m.entry && !PAGES.some((p) => p.id === m.entry))
+      .sort((a, b) => (a.menu?.order ?? 100) - (b.menu?.order ?? 100));
+    if (mods.length === 0) return PAGES;
+    const extra = mods.map((m) => ({ id: m.entry as PageId, label: m.menu?.label ?? m.name, icon: moduleIcon(m.menu?.icon ?? "globe") }));
+    const idx = PAGES.findIndex((p) => p.id === "discover");
+    return [...PAGES.slice(0, idx + 1), ...extra, ...PAGES.slice(idx + 1)];
+  }, [state?.modules]);
+  useEffect(() => {
+    if (!state) return;
+    if (!pages.some((p) => p.id === page)) setPage("discover");
+  }, [state, page, pages]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
   const [confirm, setConfirm] = useState<{ title: string; message: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean; action: () => Promise<void> | void } | null>(null);
@@ -895,6 +916,22 @@ export default function App() {
     [toast, loadInstalled]
   );
 
+  // Reglages — modules internes
+  const setModuleEnabled = useCallback(
+    async (id: string, enabled: boolean) => {
+      try {
+        const s = await call<AppState>("setModuleEnabled", { id, enabled });
+        setState(s);
+        if (enabled) toast("success", "Module activé");
+        else toast("info", "Module désactivé", "Ses fonctions ne chargent plus rien tant qu'il reste désactivé.");
+      } catch (e: any) {
+        toast("error", "Réglage du module impossible", e?.message);
+        throw e;
+      }
+    },
+    [toast]
+  );
+
   // Reglages
   const saveGeneral = useCallback(
     async (autoScan: boolean, cfKey?: string, autoCheckUpdates?: boolean) => {
@@ -1159,7 +1196,7 @@ export default function App() {
     const add = (category: string, title: string, detail: string, search: string, run: () => void, icon?: ReactNode) =>
       items.push({ id: category + "|" + title, category, title, detail, search: (category + " " + title + " " + detail + " " + search).toLowerCase(), icon, run });
 
-    for (const p of PAGES) add("Page", p.label, "", p.id, () => setPage(p.id), p.icon);
+    for (const p of pages) add("Page", p.label, "", p.id, () => setPage(p.id), p.icon);
     if (game) {
       add("Action", "Lancer moddé", game.name, "launch lancer modde", () => void doLaunch(false), <Rocket size={15} />);
       add("Action", "Lancer sans mods", game.name, "launch lancer vanilla sans mods", () => void doLaunch(true), <Play size={15} />);
@@ -1187,7 +1224,7 @@ export default function App() {
       add("Installé", m.name, `v${m.version} · ${m.sourceName}`, m.projectId + " " + m.fullName, () => setPage("installed"), <Package size={15} />);
     }
     return items;
-  }, [state, game, installed, catalog, activeProfile, doLaunch, showCommand, promptCreateProfile, selectGame, selectProfile, startScan, loadCatalog, activeSource]);
+  }, [state, game, installed, catalog, activeProfile, pages, doLaunch, showCommand, promptCreateProfile, selectGame, selectProfile, startScan, loadCatalog, activeSource]);
 
   const runPalette = (item: PaletteItem) => {
     setPaletteOpen(false);
@@ -1228,7 +1265,7 @@ export default function App() {
     );
   }
 
-  const pageTitle = PAGES.find((p) => p.id === page)?.label ?? "";
+  const pageTitle = pages.find((p) => p.id === page)?.label ?? "";
   const pageSubtitle =
     page === "discover"
       ? game
@@ -1248,7 +1285,9 @@ export default function App() {
               ? "Runtimes Java officiels Mojang, détectés et installés selon les versions de Minecraft."
               : page === "guides"
                 ? "Guide complet : prise en main, jeux, Minecraft, mods, profils, outils et dépannage."
-                : "Jeu sélectionné, lancement, général et outils.";
+                : page === "web"
+                  ? "Sites de mods dans un navigateur isolé (Nexus Mods, Thunderstore, Modrinth, CurseForge)."
+                  : "Jeu sélectionné, lancement, général et outils.";
 
   const activeProfileInfo = game?.profiles.find((p) => p.name === activeProfile);
   const installedCount = activeProfileInfo?.mods ?? 0;
@@ -1281,7 +1320,7 @@ export default function App() {
         </div>
 
         <nav className="relative px-3 pt-2 flex flex-col gap-1">
-          {PAGES.map((p) => {
+          {pages.map((p) => {
             const active = page === p.id;
             return (
               <button key={p.id} className={cn("sidebar-item", active && "sidebar-item-active")} onClick={() => setPage(p.id)}>
@@ -1583,11 +1622,15 @@ export default function App() {
 
           {page === "guides" && <GuidePage game={game} onNavigate={(p) => setPage(p as PageId)} />}
 
+          {page === "web" && <WebPage state={state} onToast={toast} />}
+
           {page === "settings" &&
             (game ? (
               <SettingsPage
                 game={game}
                 settings={state.settings}
+                modules={state.modules}
+                onSetModuleEnabled={setModuleEnabled}
                 onEditGame={() => setGameEdit({ game })}
                 onOpenGameFolder={() => void call("openGameFolder", { key: game.key }).catch(() => {})}
                 onSaveGame={saveGameAdvanced}
@@ -1602,7 +1645,10 @@ export default function App() {
                 onBrowseFolder={browseFolder}
               />
             ) : (
-              noGame
+              <div className="space-y-4">
+                {noGame}
+                <ModulesSettingsCard modules={state.modules} onSetModuleEnabled={setModuleEnabled} />
+              </div>
             ))}
         </main>
       </div>

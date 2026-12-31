@@ -67,6 +67,37 @@ export interface SettingsInfo {
   modSources: SourceInfo[];
 }
 
+export interface ModuleMenu {
+  id: string;
+  label: string;
+  icon: string;
+  order: number;
+}
+
+export interface ModuleInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  permissions: string[];
+  entry: string;
+  menu: ModuleMenu | null;
+  builtIn: boolean;
+  enabled: boolean;
+}
+
+export interface WebState {
+  enabled: boolean;
+  created: boolean;
+  visible: boolean;
+  url: string;
+  title: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  loading: boolean;
+  error: string;
+}
+
 export interface AppState {
   version: string;
   games: GameInfo[];
@@ -74,6 +105,7 @@ export interface AppState {
   activeProfile: string | null;
   favorites: string[];
   settings: SettingsInfo;
+  modules: ModuleInfo[];
 }
 
 export interface CatalogItem {
@@ -865,4 +897,4 @@ export interface GameCatalogDto {
   items: GameCatalogItem[];
 }
 
-export type PageId = "discover" | "games" | "installed" | "profiles" | "local" | "java" | "guides" | "settings";
+export type PageId = "discover" | "games" | "installed" | "profiles" | "local" | "java" | "guides" | "settings" | "web";

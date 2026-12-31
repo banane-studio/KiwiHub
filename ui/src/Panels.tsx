@@ -16,6 +16,7 @@ import {
   FolderOpen,
   FolderPlus,
   Gamepad2,
+  Globe,
   HardDrive,
   Info,
   KeyRound,
@@ -26,6 +27,7 @@ import {
   Package,
   Pencil,
   Plus,
+  Puzzle,
   RefreshCw,
   Rocket,
   RotateCcw,
@@ -45,7 +47,7 @@ import {
 import { call, on } from "./bridge";
 import { ConfirmModal } from "./Dialogs";
 import { ConfigEditorModal, CrashModal, ExternalProfilesModal, LoaderModal, MigrationModal, ProfileCompareModal, ShareProfileModal } from "./ToolModals";
-import type { AdoptResult, AppState, CollectionInfo, DoctorFixResult, DoctorPayload, GameCatalogDto, GameCatalogItem, GameFields, GameInfo, InstallResult, InstalledItem, InstalledPayload, JavaListDto, JavaMajorInfo, JavaProgress, LooseModsPayload, MinecraftVersionsDto, NexusStatus, PackImportResult, PacksList, SettingsInfo, StatsInfo, TrashList, TrashModHistoryItem, TrashRestoreResult, UnityLoaderAction, UnityLoaderStatus, UnityLoaderVersions, UpdatesPayload } from "./types";
+import type { AdoptResult, AppState, CollectionInfo, DoctorFixResult, DoctorPayload, GameCatalogDto, GameCatalogItem, GameFields, GameInfo, InstallResult, InstalledItem, InstalledPayload, JavaListDto, JavaMajorInfo, JavaProgress, LooseModsPayload, MinecraftVersionsDto, ModuleInfo, NexusStatus, PackImportResult, PacksList, SettingsInfo, StatsInfo, TrashList, TrashModHistoryItem, TrashRestoreResult, UnityLoaderAction, UnityLoaderStatus, UnityLoaderVersions, UpdatesPayload } from "./types";
 import { EmptyState, Modal, ModIcon, SourceBadge, Spinner, Toggle, cn, Fold, fmtDate, fmtSize, modKey } from "./lib";
 
 const JVM_PRESETS: { id: string; label: string; args: string; minJava?: number }[] = [
@@ -1552,9 +1554,80 @@ export function LocalPage(props: {
 // Reglages
 // ---------------------------------------------------------------------------
 
+const PERMISSION_LABELS: Record<string, string> = {
+  browser: "navigateur isolé",
+  "external-open": "ouverture navigateur par défaut",
+  "nxm-handoff": "transmission nxm://"
+};
+
+export function ModulesSettingsCard({ modules, onSetModuleEnabled }: { modules: ModuleInfo[]; onSetModuleEnabled: (id: string, enabled: boolean) => Promise<void> }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const toggle = async (id: string, enabled: boolean) => {
+    if (busy) return;
+    setBusy(id);
+    try {
+      await onSetModuleEnabled(id, enabled);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="card p-5" data-setting="modules" data-testid="modules-settings">
+      <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-3.5 flex items-center gap-2">
+        <Puzzle size={13} /> Modules
+      </div>
+      <div className="text-[11.5px] text-muted leading-relaxed mb-3.5">
+        Les modules internes ajoutent des fonctions à KiwiHub (menu, réglages, permissions déclarées). Seuls les modules livrés avec KiwiHub existent : aucun module externe n'est découvert, téléchargé ou chargé. Un module désactivé ne charge rien (ni WebView2, ni requête).
+      </div>
+      {modules.length === 0 ? (
+        <div className="text-[12.5px] text-muted">Aucun module disponible.</div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {modules.map((m) => {
+            const Icon = m.id === "web" ? Globe : Puzzle;
+            return (
+              <div key={m.id} className="rounded-[14px] border border-line bg-white/[0.02] p-3.5 flex items-start gap-3" data-module={m.id} data-module-enabled={m.enabled ? "true" : "false"}>
+                <div className="w-9 h-9 rounded-[12px] bg-kiwi/12 border border-kiwi/25 text-kiwi flex items-center justify-center shrink-0">
+                  <Icon size={17} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[13px] font-bold">{m.name}</span>
+                    <span className="badge bg-white/[0.06] text-muted border border-line text-[10px]">v{m.version}</span>
+                    <span className="badge bg-kiwi/10 text-kiwi border border-kiwi/25 text-[10px]">{m.builtIn ? "livré avec KiwiHub" : "externe"}</span>
+                  </div>
+                  <div className="text-[11.5px] text-muted mt-1 leading-relaxed">{m.description}</div>
+                  <div className="flex items-center gap-1.5 flex-wrap mt-2">
+                    <span className="text-[10.5px] text-faint">Permissions :</span>
+                    {m.permissions.length === 0 ? (
+                      <span className="text-[10.5px] text-faint">aucune</span>
+                    ) : (
+                      m.permissions.map((p) => (
+                        <span key={p} className="badge bg-white/[0.05] text-ink-soft border border-line text-[10px]" title={p}>
+                          {PERMISSION_LABELS[p] ?? p}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                  {m.id === "web" && !m.enabled && (
+                    <div className="text-[11px] text-warn mt-2">Module désactivé : aucune WebView2 ni requête n'est chargée pour le Web.</div>
+                  )}
+                </div>
+                <Toggle checked={m.enabled} disabled={busy === m.id} title={m.enabled ? "Désactiver le module" : "Activer le module"} onChange={(v) => void toggle(m.id, v)} />
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SettingsPage(props: {
   game: GameInfo;
   settings: SettingsInfo;
+  modules?: ModuleInfo[];
+  onSetModuleEnabled?: (id: string, enabled: boolean) => Promise<void>;
   onEditGame: () => void;
   onOpenGameFolder: () => void;
   onSaveGame: (fields: { launchModdedArgs: string; launchVanillaArgs: string; steamAppId: number | null; steamMode: number; profileRoot: string }) => Promise<boolean>;
@@ -2240,6 +2313,11 @@ export function SettingsPage(props: {
               Les écritures dans le dossier du jeu sont sauvegardées et réversibles via « Restaurer le dossier du jeu ». Les sauvegardes du jeu ne sont jamais touchées. Les mods et profils supprimés passent par la corbeille KiwiHub (7 jours).
             </div>
           </div>
+
+          {/* Modules */}
+          {props.modules && props.onSetModuleEnabled && (
+            <ModulesSettingsCard modules={props.modules} onSetModuleEnabled={props.onSetModuleEnabled} />
+          )}
 
           {/* Espace disque & entretien */}
           <div className="card p-5">

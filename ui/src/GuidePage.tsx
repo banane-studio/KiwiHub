@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowRight, BookOpen, Coffee, Compass, Gamepad2, Info, Lightbulb, Package, Search, Settings as SettingsIcon, ShieldCheck, Wrench, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, BookOpen, Coffee, Compass, Gamepad2, Globe, Info, Lightbulb, Package, Puzzle, Search, Settings as SettingsIcon, ShieldCheck, Wrench, X } from "lucide-react";
 import type { GameInfo, PageId } from "./types";
 import { EmptyState, Fold, cn } from "./lib";
 
@@ -410,6 +410,24 @@ const SECTIONS: GuideSection[] = [
           "**Corbeille** : espace de 7 jours pour restaurer mods et profils supprimés."
         ]
       }
+    ]
+  },
+  {
+    id: "modules",
+    title: "Modules",
+    icon: <Puzzle size={15} />,
+    intro: "KiwiHub 0.18 introduit un cadre de modules internes. Le module Web est le premier module livré : un onglet « Web » dans le menu de gauche, activable ou désactivable dans Réglages > Modules.",
+    blocks: [
+      { t: "p", text: "**Format d'un module** : un dossier `Modules/<id>/` contenant un fichier `module.json` embarqué dans l'exécutable (ressource `modules/<id>/module.json`). Champs : `schemaVersion` (1), `id` (minuscules, chiffres et tirets), `name`, `version` (semver), `description`, `permissions` (parmi `browser`, `external-open`, `nxm-handoff`), `entry` (identifiant de page) et `menu` avec `id`, `label`, `icon` et `order` (ordre d'affichage). Exemple pour le module Web : `id: web`, `entry: web`, `menu.label: Web`, `permissions: browser, external-open, nxm-handoff`." },
+      { t: "p", text: "**Seuls les modules livrés avec KiwiHub existent** : le registre ne lit que les descripteurs embarqués. Aucun module externe n'est découvert, téléchargé, installé ou signé pour l'instant (idées notées dans IDEAS.md). Valeur par défaut sûre : un module livré est actif sauf désactivation explicite dans **Réglages > Modules** ; un module désactivé ne charge rien (ni WebView2, ni requête) et son onglet disparaît du menu." },
+      { t: "list", items: [
+        "**Module Web** : page d'accueil avec cartes de liens par jeu (Nexus Mods avec le domaine du jeu s'il est renseigné, Thunderstore avec la communauté, Modrinth, CurseForge) et liens fixes utiles.",
+        "**Navigateur intégré** : barre d'adresse, précédent, suivant, recharger, accueil et « Ouvrir dans le navigateur par défaut ».",
+        "**Domaines autorisés** (HTTPS uniquement, domaine exact ou sous-domaine précédé d'un point, revérifié à chaque navigation et redirection) : nexusmods.com, thunderstore.io, modrinth.com, curseforge.com et leurs sous-domaines officiels. La connexion Nexus utilise users.nexusmods.com (et OAuth users.nexusmods.com/oauth), déjà couvert ; aucun domaine tiers n'est nécessaire. Les autres liens http/https s'ouvrent dans le navigateur par défaut.",
+        "**Isolation** : second WebView2 sans aucun accès au pont AppBridge, profil séparé `%LOCALAPPDATA%\\KiwiHub\\WebView2Modules\\web`, cookies de session conservés pour rester connecté à Nexus, mots de passe et autofill désactivés, popups, téléchargements et permissions refusés.",
+        "**Liens nxm://** : un clic dans le navigateur intégré est transmis tel quel au flux nxm:// existant de KiwiHub, sans modification. Les clés et paramètres nxm ne sont ni journalisés, ni conservés dans l'historique, ni affichés dans les erreurs."
+      ] },
+      { t: "tip", text: "Pour couper complètement le module Web : **Réglages > Modules** puis désactive le module. La WebView2 du module est détruite et plus aucune requête n'est émise par le module tant qu'il reste désactivé." }
     ]
   },
   {
