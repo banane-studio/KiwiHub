@@ -162,6 +162,15 @@ public static class SettingsStore
                 g.Loader = Loaders.MinecraftMods.Id;
                 changed = true;
             }
+            // Sons Of The Forest existe sur Nexus Mods : liaison automatique si aucun domaine n'est configure.
+            if (string.IsNullOrWhiteSpace(g.NexusGameDomain)
+                && (g.Key.Equals("sotf", StringComparison.OrdinalIgnoreCase)
+                    || (g.Community ?? "").Equals("sons-of-the-forest", StringComparison.OrdinalIgnoreCase)
+                    || (g.Name ?? "").Equals("Sons Of The Forest", StringComparison.OrdinalIgnoreCase)))
+            {
+                g.NexusGameDomain = "sonsoftheforest";
+                changed = true;
+            }
         }
 
         // Jeux ajoutes automatiquement une seule fois s'ils sont presents sur la machine (jamais dupliques).
@@ -220,6 +229,7 @@ public static class SettingsStore
                 @"C:\Program Files (x86)\Steam\steamapps\common\Sons Of The Forest\SonsOfTheForest.exe"
             }),
             Community = "sons-of-the-forest",
+            NexusGameDomain = "sonsoftheforest",
             Loader = Loaders.BepInExIL2CPP.Id,
             SteamAppId = 1326470,
             LaunchModdedArgs = "--doorstop-enabled true --doorstop-target-assembly \"{profile}\\BepInEx\\core\\BepInEx.Unity.IL2CPP.dll\"",
@@ -3348,6 +3358,30 @@ public static class SelfTest
                 int trashBefore = TrashStore.List().Count;
                 var trashEntry = TrashStore.AddMod(copy.Games[0], "test", secProfile, new InstalledMod { Source = "local", FullName = "evil3", ProjectId = "evil3", Name = "evil3", VersionNumber = "1", Files = new List<string> { "..\\outside.txt" } });
                 Check(sb, ref errors, "TrashStore.AddMod ignore les chemins hors profil", trashEntry == null && TrashStore.List().Count == trashBefore && File.Exists(outside));
+            }
+
+            // Liaison Nexus de Sons Of The Forest + capacites de filtres utilisees par l'UI
+            {
+                var previousRoot = AppPaths.RootOverride;
+                var migrateRoot = Path.Combine(testRoot, "migration-nexus");
+                AppPaths.RootOverride = migrateRoot;
+                Directory.CreateDirectory(migrateRoot);
+                var sotfConfig = new GameConfig { Key = "sotf", Name = "Sons Of The Forest", Community = "sons-of-the-forest", Loader = Loaders.BepInExIL2CPP.Id };
+                SettingsStore.Save(new AppSettings { Games = new List<GameConfig> { sotfConfig } });
+                var migrated = SettingsStore.Load();
+                var sotf = migrated.Games.FirstOrDefault(g => g.Key == "sotf");
+                bool sotfDomain = sotf != null && sotf.NexusGameDomain == "sonsoftheforest";
+                bool sotfSources = sotf != null && ModSources.ForGame(sotf).Any(s => s.Id == "nexus") && ModSources.ForGame(sotf).Any(s => s.Id == "thunderstore");
+                var raftConfig = new GameConfig { Key = "raft", Name = "Raft", Community = "raft" };
+                bool raftUnlinked = !ModSources.ForGame(raftConfig).Any(s => s.Id == "nexus");
+                var tsCaps = ModSources.Thunderstore.Capabilities;
+                var mrCaps = ModSources.Modrinth.Capabilities;
+                var nxCaps = ModSources.Nexus.Capabilities;
+                bool capsOk = !tsCaps.Loaders && !tsCaps.ContentTypes && !nxCaps.Loaders && !nxCaps.ContentTypes && mrCaps.Loaders && mrCaps.ContentTypes;
+                Check(sb, ref errors, "Nexus : liaison auto Sons Of The Forest (sonsoftheforest) ; Raft sans Nexus ; filtres charges seulement si la source les gere",
+                    sotfDomain && sotfSources && raftUnlinked && capsOk,
+                    $"sotf={sotf?.NexusGameDomain} sources={sotfSources} raftNexus={!raftUnlinked} caps={capsOk}");
+                AppPaths.RootOverride = previousRoot;
             }
 
             // Restauration injection dossier jeu factice

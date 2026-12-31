@@ -1882,16 +1882,29 @@ function OnboardingModal({
 }
 
 function CatalogHint({ game, onOpenSettings }: { game: GameInfo; onOpenSettings: () => void }) {
-  if (game.sources.length > 0) return null;
+  const noCatalog = game.sources.length === 0;
+  const nexusLinked = !!game.nexusGameDomain.trim() || game.sources.some((s) => s.id === "nexus");
+  if (!noCatalog && nexusLinked) return null;
   return (
-    <div className="mb-4 rounded-[13px] border border-warn/25 bg-warn/[0.06] px-4 py-3 flex items-center gap-3">
-      <Sparkles size={16} className="text-warn shrink-0" />
-      <div className="text-[12.5px] text-ink-soft flex-1">
-        Aucun catalogue associé à <span className="font-semibold">{game.name}</span> : ajoute la communauté Thunderstore du jeu pour voir ses mods ici.
-      </div>
-      <button className="btn btn-sm" onClick={onOpenSettings}>
-        Réglages du jeu
-      </button>
+    <div className="mb-4 flex flex-col gap-2">
+      {noCatalog && (
+        <div className="rounded-[13px] border border-warn/25 bg-warn/[0.06] px-4 py-3 flex items-center gap-3">
+          <Sparkles size={16} className="text-warn shrink-0" />
+          <div className="text-[12.5px] text-ink-soft flex-1">
+            Aucun catalogue associé à <span className="font-semibold">{game.name}</span> : ajoute la communauté Thunderstore du jeu pour voir ses mods ici.
+          </div>
+          <button className="btn btn-sm" onClick={onOpenSettings}>
+            Réglages du jeu
+          </button>
+        </div>
+      )}
+      {!nexusLinked && (
+        <div className="rounded-[12px] border border-line bg-white/[0.02] px-4 py-2.5 flex items-center gap-3" data-hint="nexus-link">
+          <div className="text-[12px] text-muted flex-1">
+            Nexus n'est pas disponible pour ce jeu.
+          </div>
+        </div>
+      )}
     </div>
   );
 }
