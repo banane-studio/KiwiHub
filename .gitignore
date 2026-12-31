@@ -8,3 +8,11 @@ ui/dist/
 *.log
 *.user
 settings*.json
+
+# Captures retirees du suivi (chemins personnels)
+screenshots/46-settings.png
+screenshots/6-reglages.png
+screenshots/53-mc-settings.png
+screenshots/61-mc-settings-java-jvm.png
+screenshots/103-reglage-autocheck.png
+screenshots/106-entretien-cache-webview2.png

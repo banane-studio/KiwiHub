@@ -294,7 +294,7 @@ public static class GameScanner
                     _found.Add(game);
                     Interlocked.Increment(ref _games);
                     // Sous un jeu detecte on ne descend pas, sauf a la racine ou au 1er niveau
-                    // (un dossier de jeux comme "F:\jeux crack" peut contenir un exe isole et d'autres jeux).
+                    // (un dossier de jeux comme "C:\Jeux" peut contenir un exe isole et d'autres jeux).
                     if (depth > 1) continue;
                 }
                 if (depth >= MaxDepth) continue;

@@ -226,7 +226,7 @@ public static class SettingsStore
             Name = "Sons Of The Forest",
             Exe = DetectExe(new[]
             {
-                @"F:\jeux crack\Sons Of The Forest (Build 03102025)\Sons Of The Forest (Build 03102025)\SonsOfTheForest.exe",
+                @"C:\Jeux\Sons Of The Forest\SonsOfTheForest.exe",
                 @"C:\Program Files (x86)\Steam\steamapps\common\Sons Of The Forest\SonsOfTheForest.exe"
             }),
             Community = "sons-of-the-forest",
@@ -261,7 +261,7 @@ public static class SettingsStore
         {
             Key = "content-warning",
             Name = "Content Warning",
-            Exe = DetectExe(new[] { @"F:\jeux crack\Content Warning (v1.24.0)\Content Warning (v1.24.0)\Content Warning.exe" }),
+            Exe = DetectExe(new[] { @"C:\Jeux\Content Warning\Content Warning.exe" }),
             Community = "content-warning",
             Loader = Loaders.BepInExMono.Id,
             SteamAppId = null,
@@ -278,7 +278,7 @@ public static class SettingsStore
     {
         Key = "schedule-i",
         Name = "Schedule I",
-        Exe = DetectExe(new[] { @"F:\jeux crack\Schedule I (v0.4.6f13)\Schedule I.exe" }),
+        Exe = DetectExe(new[] { @"C:\Jeux\Schedule I\Schedule I.exe" }),
         Community = "schedule-i",
         Loader = Loaders.MelonLoader.Id,
         SteamAppId = null,
@@ -292,7 +292,7 @@ public static class SettingsStore
     {
         Key = "gang-beasts",
         Name = "Gang Beasts",
-        Exe = DetectExe(new[] { @"F:\jeux crack\Gang.Beasts.Build.15116041\Gang Beasts.exe" }),
+        Exe = DetectExe(new[] { @"C:\Jeux\Gang Beasts\Gang Beasts.exe" }),
         Community = "gang-beasts",
         Loader = Loaders.MelonLoader.Id,
         SteamAppId = null,
@@ -306,7 +306,7 @@ public static class SettingsStore
     {
         Key = "raft",
         Name = "Raft",
-        Exe = DetectExe(new[] { @"F:\jeux crack\Raft\Raft\Raft v1.09 By STG GEGE\Raft.exe" }),
+        Exe = DetectExe(new[] { @"C:\Jeux\Raft\Raft.exe" }),
         Community = "raft",
         Loader = Loaders.BepInExMono.Id,
         SteamAppId = 648800,
@@ -320,7 +320,7 @@ public static class SettingsStore
     {
         Key = "how-to-fish",
         Name = "How to Fish",
-        Exe = DetectExe(new[] { @"F:\jeux crack\How to Fish (v1.0.10)\How to Fish.exe" }),
+        Exe = DetectExe(new[] { @"C:\Jeux\How to Fish\How to Fish.exe" }),
         Community = "how-to-fish",
         Loader = Loaders.BepInExMono.Id,
         SteamAppId = null,
@@ -1557,20 +1557,20 @@ public static class SelfTest
                 Check(sb, ref errors, "machine : jeux Steam detectes", fast.Any(g => g.Source == "steam"), $"{fast.Count(g => g.Source == "steam")} Steam");
             foreach (var g in fast) sb.AppendLine($"  machine: {g.Name} [{g.Source}] {g.Exe}");
 
-            var crackRoot = @"F:\jeux crack";
-            if (Directory.Exists(crackRoot))
+            var jeuxRoot = @"C:\Jeux";
+            if (Directory.Exists(jeuxRoot))
             {
                 var sw = Stopwatch.StartNew();
-                var realRaw = GameScanner.ScanDeep(new[] { crackRoot }, null, out var crackDirs);
+                var realRaw = GameScanner.ScanDeep(new[] { jeuxRoot }, null, out var jeuxDirs);
                 sw.Stop();
                 var realFound = GameScanner.Merge(realRaw);
                 foreach (var g in realFound) GameScanner.Enrich(g);
-                Check(sb, ref errors, "reel : scan de F:\\jeux crack", realFound.Count >= 10, $"{realFound.Count} jeu(x) en {sw.Elapsed.TotalSeconds:0.0}s ({crackDirs} dossiers)");
+                Check(sb, ref errors, "reel : scan de C:\\Jeux", realFound.Count >= 10, $"{realFound.Count} jeu(x) en {sw.Elapsed.TotalSeconds:0.0}s ({jeuxDirs} dossiers)");
                 Check(sb, ref errors, "reel : moteurs Unity et Unreal presents",
                     realFound.Any(g => g.Engine == "Unity") && realFound.Any(g => g.Engine == "Unreal"),
                     string.Join(", ", realFound.GroupBy(g => g.Engine).Select(g => $"{g.Key}:{g.Count()}")));
                 Check(sb, ref errors, "reel : Schedule I, Raft, Gang Beasts trouves",
-                    realFound.Any(g => g.Exe.EndsWith(@"\Schedule I (v0.4.6f13)\Schedule I.exe", StringComparison.OrdinalIgnoreCase))
+                    realFound.Any(g => g.Exe.EndsWith(@"\Schedule I\Schedule I.exe", StringComparison.OrdinalIgnoreCase))
                     && realFound.Any(g => g.Name.Equals("Raft", StringComparison.OrdinalIgnoreCase))
                     && realFound.Any(g => g.Name.Equals("Gang Beasts", StringComparison.OrdinalIgnoreCase)),
                     string.Join(" | ", realFound.Select(g => g.Name).Take(30)));
@@ -1596,7 +1596,7 @@ public static class SelfTest
             }
             else
             {
-                sb.AppendLine("  (F:\\jeux crack absent : scan reel ignore)");
+                sb.AppendLine("  (C:\\Jeux absent : scan reel ignore)");
             }
         }
         catch (Exception ex)
