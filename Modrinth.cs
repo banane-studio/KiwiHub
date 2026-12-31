@@ -15,10 +15,30 @@ public sealed class ModrinthSource : IModSource
         "release-assets.githubusercontent.com", "objects.githubusercontent.com"
     };
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan SearchCacheTtl = TimeSpan.FromMinutes(2);
     private const int PageSize = 100;
     private const int MaxPages = 5; // 500 mods les plus telecharges pour le loader/version choisis
 
+    private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? _sender;
+    private readonly object _searchSync = new();
+    private readonly Dictionary<string, (DateTimeOffset At, CatalogResult Result)> _searchCache = new(StringComparer.Ordinal);
+
+    public ModrinthSource(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null) => _sender = sender;
+
     public bool Supports(GameConfig game) => game.IsMinecraft;
+
+    public CatalogSearchCapabilities Capabilities => new()
+    {
+        ServerSearch = true,
+        SortFields = new() { "downloads", "follows", "newest", "updated" },
+        SortDirection = false,
+        Categories = true,
+        ExcludeCategories = true,
+        Loaders = true,
+        ContentTypes = true,
+        MinDownloads = true,
+        Freshness = true
+    };
 
     private sealed class ModrinthCache
     {
@@ -132,6 +152,79 @@ public sealed class ModrinthSource : IModSource
             Nsfw = categories.Any(c => c.Equals("nsfw", StringComparison.OrdinalIgnoreCase)),
             ServerUnsupported = Str(h, "server_side").Equals("unsupported", StringComparison.OrdinalIgnoreCase)
         };
+    }
+
+    private static string BuildQueryUrl(GameConfig game, CatalogSearchRequest request, int limit, int offset)
+    {
+        var facets = new List<string[]>();
+        var ptype = request.ContentTypes.Count > 0 ? request.ContentTypes[0].Trim().ToLowerInvariant() : ProjectType(game);
+        if (ptype.Length > 0) facets.Add(new[] { "project_type:" + ptype });
+        var loaders = request.Loaders.Select(l => l.Trim().ToLowerInvariant()).Where(l => l.Length > 0).Distinct().ToList();
+        if (loaders.Count > 0) facets.Add(loaders.Select(l => "categories:" + l).ToArray());
+        var ver = (game.MinecraftVersion ?? "").Trim();
+        if (ver.Length > 0) facets.Add(new[] { "versions:" + ver });
+        var cats = request.Categories.Select(c => c.Trim()).Where(c => c.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (cats.Count > 0) facets.Add(cats.Select(c => "categories:" + c).ToArray());
+        foreach (var ex in request.ExcludeCategories.Select(c => c.Trim()).Where(c => c.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+            facets.Add(new[] { "categories!=" + ex });
+        if (request.MinDownloads > 0) facets.Add(new[] { "downloads>=" + request.MinDownloads });
+        if (request.UpdatedWithinDays > 0)
+        {
+            var since = DateTimeOffset.UtcNow.AddDays(-request.UpdatedWithinDays).ToUnixTimeSeconds();
+            facets.Add(new[] { "modified_timestamp>=" + since });
+        }
+        var index = (request.Sort ?? "").Trim().ToLowerInvariant() switch
+        {
+            "follows" => "follows",
+            "newest" => "newest",
+            "updated" => "updated",
+            _ => "downloads"
+        };
+        var q = (request.Query ?? "").Trim();
+        return $"https://api.modrinth.com/v2/search?query={Uri.EscapeDataString(q)}&facets={Uri.EscapeDataString(JsonSerializer.Serialize(facets))}&limit={limit}&offset={offset}&index={index}";
+    }
+
+    /// <summary>Recherche serveur Modrinth (facets, tri, pagination) avec cache memoire court.</summary>
+    public async Task<CatalogResult> SearchAsync(GameConfig game, CatalogSearchRequest request, CancellationToken ct = default)
+    {
+        request ??= new CatalogSearchRequest();
+        var page = Math.Max(1, request.Page);
+        var size = Math.Clamp(request.PageSize <= 0 ? 24 : request.PageSize, 1, 60);
+        var offset = (page - 1) * size;
+        var url = BuildQueryUrl(game, request, size, offset);
+        var cacheKey = game.Key + "|" + url;
+        lock (_searchSync)
+        {
+            if (_searchCache.TryGetValue(cacheKey, out var hit) && DateTimeOffset.UtcNow - hit.At < SearchCacheTtl)
+            {
+                var copy = new CatalogResult
+                {
+                    Mods = hit.Result.Mods, TotalHits = hit.Result.TotalHits, Page = page, PageSize = size, HasMore = hit.Result.HasMore,
+                    FromCache = true, Message = hit.Result.Message + " (cache)"
+                };
+                return copy;
+            }
+        }
+        var sender = _sender ?? ((req, token) => HttpDownloader.Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token));
+        var text = await HttpDownloader.GetStringWithSenderAsync(url, sender, HttpDownloader.MaxTextResponseBytes, ct);
+        using var doc = JsonDocument.Parse(text);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("Reponse Modrinth invalide.");
+        int total = root.TryGetProperty("total_hits", out var th) && th.TryGetInt32(out var n) ? n : 0;
+        var mods = new List<CatalogMod>();
+        if (root.TryGetProperty("hits", out var hits) && hits.ValueKind == JsonValueKind.Array)
+            foreach (var h in hits.EnumerateArray()) mods.Add(ParseHit(h));
+        var result = new CatalogResult
+        {
+            Mods = mods, TotalHits = total, Page = page, PageSize = size, HasMore = offset + mods.Count < total,
+            Message = $"{total} mod(s) - Modrinth ({game.MinecraftLoader} {game.MinecraftVersion})".Replace("  ", " ").Replace(" )", ")")
+        };
+        lock (_searchSync)
+        {
+            if (_searchCache.Count > 64) _searchCache.Clear();
+            _searchCache[cacheKey] = (DateTimeOffset.UtcNow, result);
+        }
+        return result;
     }
 
     public async Task<List<CatalogVersion>> GetVersionsAsync(GameConfig game, CatalogMod mod, CancellationToken ct = default)

@@ -467,6 +467,92 @@ public sealed class NexusSource : IModSource
 
     public bool Supports(GameConfig game) => IsValidDomain(game.NexusGameDomain);
 
+    public bool HasKey => !string.IsNullOrWhiteSpace(_keyProvider());
+
+    public CatalogSearchCapabilities Capabilities => new()
+    {
+        ServerSearch = true,
+        SortFields = new() { "downloads", "updated", "newest", "endorsements", "size" },
+        SortDirection = true,
+        Categories = false,
+        ExcludeCategories = false,
+        Loaders = false,
+        ContentTypes = false,
+        MinDownloads = true,
+        Freshness = true
+    };
+
+    private readonly object _searchSync = new();
+    private readonly Dictionary<string, (DateTimeOffset At, CatalogResult Result)> _searchCache = new(StringComparer.Ordinal);
+
+    public async Task<CatalogResult> SearchAsync(GameConfig game, CatalogSearchRequest request, CancellationToken ct = default)
+    {
+        var domain = DomainFor(game);
+        if (!HasKey) throw new NexusApiException("Cle API Nexus absente. Renseigne-la dans Reglages (stockage securise DPAPI).", 401);
+        var req = (request ?? new CatalogSearchRequest()).Clone();
+        int page = Math.Max(1, req.Page);
+        int pageSize = Math.Clamp(req.PageSize, 1, 50);
+        var query = (req.Query ?? "").Trim();
+        if (query.Length == 1)
+            return new CatalogResult { Page = page, PageSize = pageSize, HasMore = false, Message = "Saisissez au moins 2 caracteres pour rechercher sur Nexus Mods." };
+        string cacheKey = JsonSerializer.Serialize(req) + "|" + domain;
+        lock (_searchSync)
+            if (_searchCache.TryGetValue(cacheKey, out var hit) && DateTimeOffset.UtcNow - hit.At < TimeSpan.FromMinutes(2)) return hit.Result;
+
+        var field = (req.Sort ?? "downloads").ToLowerInvariant() switch
+        {
+            "updated" => "updated",
+            "newest" => "new",
+            "endorsements" => "endorsements",
+            "size" => "size",
+            _ => "downloads"
+        };
+        var filters = new Dictionary<string, object?> { ["games"] = new[] { domain } };
+        if (req.MinDownloads > 0) filters["download_count"] = new Dictionary<string, object?> { ["min"] = req.MinDownloads };
+        if (req.UpdatedWithinDays > 0) filters["updated_at"] = new Dictionary<string, object?> { ["gte"] = DateTime.UtcNow.AddDays(-req.UpdatedWithinDays).ToString("o") };
+        var bodyObj = new Dictionary<string, object?>
+        {
+            ["filters"] = filters,
+            ["sort"] = new Dictionary<string, object?> { ["field"] = field, ["direction"] = req.Descending ? "desc" : "asc" },
+            ["pagination"] = new Dictionary<string, object?> { ["type"] = "page", ["page"] = page, ["page_size"] = pageSize }
+        };
+        if (query.Length >= 2) bodyObj["query"] = query;
+        using var doc = await PostJsonAsync("/mods/search", JsonSerializer.Serialize(bodyObj), true, ct);
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
+            || !data.TryGetProperty("mods", out var mods) || mods.ValueKind != JsonValueKind.Array)
+            throw new NexusApiException("Reponse de recherche Nexus inattendue.", 0);
+        var list = new List<CatalogMod>();
+        foreach (var m in mods.EnumerateArray())
+        {
+            var parsed = ParseSearchMod(m, domain);
+            if (parsed.Id.Length > 0) list.Add(parsed);
+        }
+        int total = 0;
+        if (root.TryGetProperty("meta", out var meta) && meta.ValueKind == JsonValueKind.Object)
+        {
+            if (meta.TryGetProperty("total_count", out var t1) && t1.TryGetInt32(out var n1)) total = n1;
+            else if (meta.TryGetProperty("total", out var t2) && t2.TryGetInt32(out var n2)) total = n2;
+        }
+        if (total == 0 && data.TryGetProperty("total_count", out var t3) && t3.TryGetInt32(out var n3)) total = n3;
+        bool hasMore = total > 0 ? page * pageSize < total : list.Count >= pageSize;
+        var result = new CatalogResult
+        {
+            Mods = list,
+            TotalHits = total > 0 ? total : list.Count,
+            Page = page,
+            PageSize = pageSize,
+            HasMore = hasMore,
+            Message = total > 0 ? $"{list.Count} sur {total} mod(s) - Nexus Mods ({domain})" : $"{list.Count} mod(s) - Nexus Mods ({domain})"
+        };
+        lock (_searchSync)
+        {
+            if (_searchCache.Count >= 64) _searchCache.Clear();
+            _searchCache[cacheKey] = (DateTimeOffset.UtcNow, result);
+        }
+        return result;
+    }
+
     private static string DomainFor(GameConfig game)
     {
         var domain = (game.NexusGameDomain ?? "").Trim().ToLowerInvariant();

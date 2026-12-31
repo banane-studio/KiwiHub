@@ -446,6 +446,47 @@ public sealed partial class AppBridge
             if (group.Items.Count > 0) dto.Groups.Add(group);
         }
         catch (Exception ex) { dto.Errors.Add("Modrinth : " + ex.Message); }
+        // CurseForge : recherche serveur, sans bloquer les autres sources
+        var mcSearchGame = active != null && active.IsMinecraft ? active : _settings.Games.FirstOrDefault(g => g.IsMinecraft);
+        if (mcSearchGame != null)
+        {
+            if (!CurseForgeSource.HasApiKey)
+                dto.Errors.Add("CurseForge : cle API absente (Reglages).");
+            else
+            {
+                try
+                {
+                    var cfReq = new CatalogSearchRequest { Query = q, PageSize = 8, Sort = "downloads" };
+                    if (!string.IsNullOrWhiteSpace(mcSearchGame.MinecraftLoader)) cfReq.Loaders.Add(mcSearchGame.MinecraftLoader.Trim().ToLowerInvariant());
+                    if (!string.IsNullOrWhiteSpace(mcSearchGame.ModrinthProjectType)) cfReq.ContentTypes.Add(mcSearchGame.ModrinthProjectType.Trim().ToLowerInvariant());
+                    var cfRes = await ModSources.CurseForge.SearchAsync(mcSearchGame, cfReq);
+                    var group = new GlobalSearchGroupDto { Label = "CurseForge" + (!string.IsNullOrWhiteSpace(mcSearchGame.MinecraftVersion) ? $" ({mcSearchGame.MinecraftLoader} {mcSearchGame.MinecraftVersion})" : "") };
+                    foreach (var m in cfRes.Mods.Take(8))
+                        group.Items.Add(new GlobalSearchItemDto { Kind = "catalog", SourceId = "curseforge", SourceName = "CurseForge", Id = m.Id, Name = m.Name, Author = m.Author, Summary = m.Summary, IconUrl = m.IconUrl, GameKey = mcSearchGame.Key, GameName = mcSearchGame.Name });
+                    if (group.Items.Count > 0) dto.Groups.Add(group);
+                }
+                catch (Exception ex) { dto.Errors.Add("CurseForge : " + ex.Message); }
+            }
+        }
+        // Nexus Mods : recherche serveur sur le jeu actif (ou premier jeu avec domaine Nexus)
+        var nxSearchGame = active != null && !string.IsNullOrWhiteSpace(active.NexusGameDomain) ? active : _settings.Games.FirstOrDefault(g => !string.IsNullOrWhiteSpace(g.NexusGameDomain));
+        if (nxSearchGame != null)
+        {
+            if (!NexusKeyStore.HasKey)
+                dto.Errors.Add("Nexus Mods : cle API absente (Reglages).");
+            else
+            {
+                try
+                {
+                    var nxRes = await ModSources.Nexus.SearchAsync(nxSearchGame, new CatalogSearchRequest { Query = q, PageSize = 8, Sort = "downloads" });
+                    var group = new GlobalSearchGroupDto { Label = "Nexus Mods (" + nxSearchGame.Name + ")" };
+                    foreach (var m in nxRes.Mods.Take(8))
+                        group.Items.Add(new GlobalSearchItemDto { Kind = "catalog", SourceId = "nexus", SourceName = "Nexus Mods", Id = m.Id, Name = m.Name, Author = m.Author, Summary = m.Summary, IconUrl = m.IconUrl, GameKey = nxSearchGame.Key, GameName = nxSearchGame.Name });
+                    if (group.Items.Count > 0) dto.Groups.Add(group);
+                }
+                catch (Exception ex) { dto.Errors.Add("Nexus Mods : " + ex.Message); }
+            }
+        }
         // Thunderstore : catalogues (cache) des jeux configures
         foreach (var g in _settings.Games.Where(x => !x.IsMinecraft && !string.IsNullOrWhiteSpace(x.Community)))
         {

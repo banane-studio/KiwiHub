@@ -19,6 +19,8 @@ public interface IModSource
     Task<string> DownloadAsync(CatalogVersion version, string fileName, long expectedSize, IProgress<double>? progress = null, CancellationToken ct = default);
     string? CompatibilityError(GameConfig game, CatalogMod mod, CatalogVersion? version);
     Task<CatalogVersion?> GetLatestVersionAsync(GameConfig game, CatalogMod mod, CancellationToken ct = default);
+    CatalogSearchCapabilities Capabilities { get; }
+    Task<CatalogResult> SearchAsync(GameConfig game, CatalogSearchRequest request, CancellationToken ct = default);
 }
 
 /// <summary>Choisit la version de jeu (Minecraft) la plus pertinente parmi une liste de tags.</summary>

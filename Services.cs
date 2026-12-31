@@ -1626,6 +1626,8 @@ public static class SelfTest
         public string Id => "nexus";
         public string DisplayName => "Nexus Mods";
         public bool Supports(GameConfig game) => true;
+        public CatalogSearchCapabilities Capabilities => new();
+        public Task<CatalogResult> SearchAsync(GameConfig game, CatalogSearchRequest request, CancellationToken ct = default) => GetCatalogAsync(game, false, ct);
         public Task<CatalogResult> GetCatalogAsync(GameConfig game, bool force, CancellationToken ct = default) => Task.FromResult(new CatalogResult());
         public Task<List<CatalogVersion>> GetVersionsAsync(GameConfig game, CatalogMod mod, CancellationToken ct = default) => Task.FromResult(new List<CatalogVersion>());
         public Task<CatalogMod?> GetModAsync(GameConfig game, string id, CancellationToken ct = default) => Task.FromResult<CatalogMod?>(null);

@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -140,7 +140,21 @@ public sealed class CatalogPayloadDto
     public bool Offline { get; set; }
     public bool FromCache { get; set; }
     public bool Stale { get; set; }
+    public int Page { get; set; } = 1;
+    public int PageSize { get; set; } = 24;
+    public int TotalHits { get; set; }
+    public bool HasMore { get; set; }
+    public bool NeedsKey { get; set; }
+    public string SettingsTarget { get; set; } = "";
+    public CatalogSearchCapabilities? Capabilities { get; set; }
+    public List<CatalogCategoryOptionDto> CategoryOptions { get; set; } = new();
     public List<CatalogItemDto> Mods { get; set; } = new();
+}
+
+public sealed class CatalogCategoryOptionDto
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
 }
 
 public sealed class ModVersionDto
@@ -659,7 +673,14 @@ public sealed partial class AppBridge
             case "loadCatalog":
             {
                 var g = NeedGame();
-                return await LoadCatalogAsync(g, ArgStr(a, "sourceId"), ArgBool(a, "force"));
+                CatalogSearchRequest? search = null;
+                var rawSearch = ArgStr(a, "search");
+                if (!string.IsNullOrWhiteSpace(rawSearch))
+                {
+                    try { search = JsonSerializer.Deserialize<CatalogSearchRequest>(rawSearch, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }); }
+                    catch { throw new InvalidOperationException("Filtres de recherche invalides."); }
+                }
+                return await LoadCatalogAsync(g, ArgStr(a, "sourceId"), ArgBool(a, "force"), search);
             }
 
             case "loadDetails":
@@ -1408,7 +1429,7 @@ public sealed partial class AppBridge
         return latest;
     }
 
-    private async Task<CatalogPayloadDto> LoadCatalogAsync(GameConfig game, string wantedSource, bool force)
+    private async Task<CatalogPayloadDto> LoadCatalogAsync(GameConfig game, string wantedSource, bool force, CatalogSearchRequest? search = null)
     {
         var sources = ModSources.ForGame(game);
         if (sources.Count == 0)
@@ -1416,15 +1437,41 @@ public sealed partial class AppBridge
             return new CatalogPayloadDto
             {
                 GameKey = game.Key,
-                Message = "Ce jeu n'a pas de catalogue : ajoute une communauté Thunderstore (Modifier le jeu) ou utilise les mods locaux."
+                Message = "Ce jeu n'a pas de catalogue : ajoute une communaute Thunderstore (Modifier le jeu) ou utilise les mods locaux."
             };
         }
         var chosen = sources.FirstOrDefault(s => s.Id.Equals(wantedSource, StringComparison.OrdinalIgnoreCase)) ?? sources[0];
+        var req = (search ?? new CatalogSearchRequest()).Clone();
+        req.Page = Math.Max(1, req.Page);
+        req.PageSize = Math.Clamp(req.PageSize <= 0 ? 24 : req.PageSize, 1, 50);
+        if (search == null)
+        {
+            if (game.IsMinecraft && !string.IsNullOrWhiteSpace(game.MinecraftLoader)) req.Loaders = new() { game.MinecraftLoader.Trim().ToLowerInvariant() };
+            if (game.IsMinecraft && !string.IsNullOrWhiteSpace(game.ModrinthProjectType)) req.ContentTypes = new() { game.ModrinthProjectType.Trim().ToLowerInvariant() };
+        }
+        if (chosen.Id == "curseforge" && !CurseForgeSource.HasApiKey)
+        {
+            return new CatalogPayloadDto
+            {
+                GameKey = game.Key, SourceId = chosen.Id, Page = req.Page, PageSize = req.PageSize,
+                NeedsKey = true, SettingsTarget = chosen.Id, Capabilities = chosen.Capabilities,
+                Message = "Cle API CurseForge absente. Renseigne-la dans Reglages (champ masque) pour rechercher dans le catalogue CurseForge."
+            };
+        }
+        if (chosen.Id == "nexus" && !NexusKeyStore.HasKey)
+        {
+            return new CatalogPayloadDto
+            {
+                GameKey = game.Key, SourceId = chosen.Id, Page = req.Page, PageSize = req.PageSize,
+                NeedsKey = true, SettingsTarget = chosen.Id, Capabilities = chosen.Capabilities,
+                Message = "Cle API Nexus Mods absente. Renseigne-la dans Reglages (champ masque, stockage securise DPAPI) pour rechercher dans le catalogue Nexus."
+            };
+        }
         _catalogCts?.Cancel();
         _catalogCts?.Dispose();
         _catalogCts = new CancellationTokenSource();
         var ct = _catalogCts.Token;
-        var result = await chosen.GetCatalogAsync(game, force, ct);
+        var result = await chosen.SearchAsync(game, req, ct);
         lock (_sync)
         {
             _catalogGameKey = game.Key;
@@ -1470,6 +1517,12 @@ public sealed partial class AppBridge
             Offline = result.Offline,
             FromCache = result.FromCache,
             Stale = result.Stale,
+            Page = result.Page,
+            PageSize = result.PageSize,
+            TotalHits = result.TotalHits,
+            HasMore = result.HasMore,
+            Capabilities = chosen.Capabilities,
+            CategoryOptions = result.CategoryOptions.Select(c => new CatalogCategoryOptionDto { Id = c.Id, Name = c.Name }).ToList(),
             Mods = mods
         };
     }
