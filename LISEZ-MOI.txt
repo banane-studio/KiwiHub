@@ -1,4 +1,4 @@
-﻿KiwiHub 0.17 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
+﻿KiwiHub 0.18 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -9,7 +9,34 @@ en un clic les runtimes officiels Mojang manquants depuis l'onglet Java.
 Donnees : %APPDATA%\KiwiHub\ (settings.json, secrets\nexus.dpapi chiffre DPAPI, cache\, backups\, profiles\, trash\, kiwihub.log).
 Minecraft : .minecraft\kiwihub-runtimes.json retient les runtimes installes par KiwiHub ; .minecraft\runtime partage avec le launcher officiel.
 WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
+Module Web : profil WebView2 separe dans %LOCALAPPDATA%\KiwiHub\WebView2Modules\web (cookies de session conserves pour rester connecte a Nexus Mods ; mots de passe et remplissage automatique desactives).
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
+
+Nouveautes 0.18
+---------------
+- Cadre de modules internes : chaque module est decrit par un fichier Modules\<id>\module.json embarque dans l'executable
+  (schemaVersion, id, name, version, description, permissions, entry, menu{id,label,icon,order}). Champs : voir la section
+  « Modules » du Guide integre. Seuls les modules livres avec KiwiHub existent : aucun module externe n'est decouvert,
+  telecharge ou charge. Valeur par defaut sure : un module livre est actif, sauf desactivation explicite dans
+  Reglages > Modules (enregistree dans settings.json, champ Modules). Un module desactive ne charge rien.
+- Premier module : Web (onglet dans le menu de gauche). Page d'accueil avec cartes de liens par jeu configure
+  (Nexus Mods avec le domaine du jeu s'il est renseigne, Thunderstore avec la communaute, Modrinth, CurseForge) et liens
+  fixes utiles. Navigateur integre avec adresse, precedent, suivant, recharger, accueil et « Ouvrir dans le navigateur
+  par defaut ».
+- Securite du module Web : second WebView2 totalement separe du pont AppBridge (aucun message, aucun objet hote, aucun
+  script injecte, profil dedie) ; cookies de session conserves dans ce profil separe, enregistrement des mots de passe et
+  autofill desactives, pas de devtools ni menu contextuel, popups rediriges, telechargements et permissions refuses.
+  Domaines autorises dans le navigateur integre (HTTPS uniquement, domaine exact ou sous-domaine precede d'un point) :
+  nexusmods.com, thunderstore.io, modrinth.com, curseforge.com et leurs sous-domaines officiels. La connexion Nexus
+  (users.nexusmods.com, OAuth users.nexusmods.com/oauth) est couverte par *.nexusmods.com ; aucun domaine tiers
+  (Google, Discord, Steam) n'est autorise. Les autres liens http/https s'ouvrent via OpenUrl dans le navigateur par
+  defaut ; les IP, identifiants dans l'URL, ports non standard et schemas inconnus sont refuses. La liste blanche est
+  reverifiee a chaque navigation et redirection.
+- Liens nxm:// : un clic dans le navigateur integre est transmis tel quel au flux nxm:// existant (sans modification) ;
+  les cles et parametres nxm ne sont ni logges, ni conserves dans l'historique, ni affiches dans les erreurs.
+- Tests : auto-test --selftest-bridge etendu (liste blanche de domaines, module desactive sans chargement, transmission
+  nxm:// sans fuite de cle) ; les 9 auto-tests existants restent disponibles.
+- Version 0.18.0.
 
 Nouveautes 0.17
 ----------------
