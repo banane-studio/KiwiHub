@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowUpCircle,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -17,7 +18,7 @@ import {
   X
 } from "lucide-react";
 import { call } from "./bridge";
-import type { CatalogItem, CatalogPayload, CatalogSearchRequest, GameInfo, InstalledItem, ModDetailsPayload, UpdateInfo } from "./types";
+import type { CatalogCapabilities, CatalogCategoryOption, CatalogItem, CatalogPayload, CatalogSearchRequest, GameInfo, InstalledItem, ModDetailsPayload, UpdateInfo } from "./types";
 import { Checkbox, EmptyState, Markdown, ModIcon, SourceBadge, Spinner, StarButton, cn, external, fmtDate, fmtDateShort, fmtNum, fmtSize, modKey, Fold } from "./lib";
 
 export interface CatalogPageProps {
@@ -74,6 +75,193 @@ export default function CatalogPage(props: CatalogPageProps) {
 }
 
 const selectClass = "input h-8 text-[12.5px] rounded-[9px] cursor-pointer";
+
+function CategoryMenu({
+  options,
+  selected,
+  exclude,
+  caps,
+  onSelectedChange,
+  onExcludeChange
+}: {
+  options: CatalogCategoryOption[];
+  selected: string[];
+  exclude: boolean;
+  caps?: CatalogCapabilities;
+  onSelectedChange: (values: string[]) => void;
+  onExcludeChange: (value: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const disabled = caps ? !caps.categories : false;
+  const excludeDisabled = caps ? !caps.excludeCategories : false;
+  const max = caps?.maxCategories ?? 0;
+  const atLimit = max > 0 && selected.length >= max;
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDoc);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) setQuery("");
+  }, [open]);
+
+  const visibleOptions = useMemo(() => {
+    const q = Fold(query.trim());
+    if (!q) return options;
+    return options.filter((o) => Fold(`${o.name} ${o.id}`).includes(q));
+  }, [options, query]);
+
+  const toggle = (id: string) => {
+    if (selected.includes(id)) {
+      onSelectedChange(selected.filter((x) => x !== id));
+      return;
+    }
+    if (atLimit) return;
+    onSelectedChange([...selected, id]);
+  };
+
+  const buttonTitle = disabled
+    ? "Catégories non prises en charge par cette source"
+    : max > 0
+      ? `Catégories (max ${max})`
+      : "Catégories";
+
+  return (
+    <div className="relative" ref={rootRef}>
+      <button
+        type="button"
+        data-category-filter
+        disabled={disabled}
+        title={buttonTitle}
+        onClick={() => setOpen((v) => !v)}
+        className={cn(selectClass, "w-[178px] flex items-center justify-between gap-2 text-left", disabled && "opacity-45 cursor-default")}
+      >
+        <span className={cn("truncate", selected.length === 0 && "text-muted")}>
+          {selected.length === 0 ? "Catégories" : `${selected.length} catégorie${selected.length > 1 ? "s" : ""}${exclude ? " exclue" : ""}${selected.length > 1 && exclude ? "s" : ""}`}
+        </span>
+        <ChevronDown size={14} className={cn("shrink-0 text-muted transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div
+          data-category-menu
+          className="absolute left-0 top-[calc(100%+8px)] z-40 w-[292px] rounded-[15px] border border-line-strong bg-[#141922] shadow-2xl shadow-black/60 p-2 anim-pop"
+        >
+          {options.length > 10 && (
+            <div className="relative mb-1.5">
+              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
+              <input
+                data-category-search
+                autoFocus
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Rechercher une catégorie…"
+                className="input h-8 pl-8 pr-2 text-[12px]"
+                spellCheck={false}
+              />
+            </div>
+          )}
+          <div className="max-h-[232px] overflow-y-auto -mr-0.5 pr-0.5">
+            {visibleOptions.length === 0 ? (
+              <div className="px-2.5 py-3 text-[12px] text-faint text-center">Aucune catégorie trouvée</div>
+            ) : (
+              visibleOptions.map((o) => {
+                const checked = selected.includes(o.id);
+                const blocked = !checked && atLimit;
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={checked}
+                    data-category-option={o.id}
+                    disabled={blocked}
+                    onClick={() => toggle(o.id)}
+                    className={cn(
+                      "w-full flex items-center gap-2.5 px-2 py-1.5 rounded-[9px] text-left text-[12px] transition-colors",
+                      checked ? "bg-kiwi/[0.1] text-ink" : "text-ink-soft hover:bg-white/[0.05] hover:text-ink",
+                      blocked && "opacity-40 cursor-default"
+                    )}
+                  >
+                    <span className={cn(
+                      "w-[16px] h-[16px] rounded-[5px] border flex items-center justify-center shrink-0 transition-colors",
+                      checked ? "bg-kiwi border-kiwi text-kiwi-ink" : "border-line-strong bg-white/[0.04] text-transparent"
+                    )}>
+                      <Check size={11} strokeWidth={3.2} />
+                    </span>
+                    <span className="truncate flex-1">{o.name}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+          {max > 0 && (
+            <div className="text-[10.5px] text-faint px-2 pt-1.5">{selected.length}/{max} catégories maximum</div>
+          )}
+          <div className="mt-2 pt-2 border-t border-line">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={exclude}
+              data-category-exclude
+              disabled={excludeDisabled}
+              onClick={() => onExcludeChange(!exclude)}
+              title={excludeDisabled ? "Exclusion non prise en charge par cette source" : "Exclure les catégories sélectionnées"}
+              className={cn(
+                "w-full flex items-start gap-2.5 px-2 py-1.5 rounded-[9px] text-left transition-colors hover:bg-white/[0.05]",
+                excludeDisabled && "opacity-45 cursor-default"
+              )}
+            >
+              <span className={cn(
+                "mt-0.5 w-[16px] h-[16px] rounded-[5px] border flex items-center justify-center shrink-0 transition-colors",
+                exclude ? "bg-kiwi border-kiwi text-kiwi-ink" : "border-line-strong bg-white/[0.04] text-transparent"
+              )}>
+                <Check size={11} strokeWidth={3.2} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[12px] font-semibold text-ink">Exclure les catégories sélectionnées</span>
+                <span className="block text-[10.5px] text-faint mt-0.5 leading-relaxed">
+                  {excludeDisabled
+                    ? "Non disponible pour cette source"
+                    : exclude
+                      ? "Les mods de ces catégories sont masqués."
+                      : "Les mods de ces catégories sont inclus ; les autres restent visibles."}
+                </span>
+              </span>
+            </button>
+          </div>
+          <div className="flex items-center justify-between mt-2 px-1">
+            <button
+              type="button"
+              className="text-[11.5px] text-muted hover:text-ink disabled:opacity-40 disabled:cursor-default"
+              disabled={selected.length === 0}
+              onClick={() => onSelectedChange([])}
+            >
+              Tout décocher
+            </button>
+            <button type="button" className="btn btn-sm h-7" onClick={() => setOpen(false)}>Fermer</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => void }) {
   const { game, catalog, loading, error, installed, updates, favorites, sourceId, installing, onSourceChange, onReload, onToggleFavorite, onInstall, onSaveCollection, onPreload, onSelect, focusSearchSignal } = props;
@@ -332,12 +520,14 @@ function CatalogList(props: CatalogPageProps & { onSelect: (m: CatalogItem) => v
           <option value="180">6 mois</option>
           <option value="365">1 an</option>
         </select>
-        <select multiple className={cn(selectClass, "w-[160px] h-[72px] py-1")} value={multiCats} disabled={caps ? !caps.categories : false} title={caps && !caps.categories ? "Catégories non prises en charge par cette source" : (caps?.maxCategories ? `Catégories (max ${caps.maxCategories})` : "Catégories")} onChange={(e) => { const vals = Array.from(e.target.selectedOptions).map((o) => o.value); setMultiCats(caps?.maxCategories ? vals.slice(0, caps.maxCategories) : vals); }}>
-          {catOptions.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-        </select>
-        <label className="text-[11.5px] text-muted inline-flex items-center gap-1" title={caps && !caps.excludeCategories ? "Exclusion non prise en charge par cette source" : "Exclure les catégories sélectionnées"}>
-          <input type="checkbox" checked={excludeCats} disabled={caps ? !caps.excludeCategories : false} onChange={(e) => setExcludeCats(e.target.checked)} /> Exclure
-        </label>
+        <CategoryMenu
+          options={catOptions}
+          selected={multiCats}
+          exclude={excludeCats}
+          caps={caps}
+          onSelectedChange={(vals) => setMultiCats(caps?.maxCategories ? vals.slice(0, caps.maxCategories) : vals)}
+          onExcludeChange={setExcludeCats}
+        />
         <div className="flex items-center gap-1.5 ml-auto">
           <button className={cn("chip h-7 text-[11.5px]", hideDeprecated && "chip-on")} onClick={() => setHideDeprecated((v) => !v)}>
             Dépréciés
