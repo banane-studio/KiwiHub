@@ -1692,12 +1692,17 @@ public static class SelfTest
         public bool ConfirmExecutableChange(string? previousExe, string newExe) { ConfirmExeCalls++; return NextConfirmExe; }
         public bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs) { ConfirmArgsCalls++; return NextConfirmArgs; }
         public bool ConfirmNxmTakeover(string currentHandler) { ConfirmNxmCalls++; return NextConfirmNxm; }
+        public bool NextConfirmInstaller = false;
+        public int ConfirmInstallerCalls, LaunchInstallerCalls;
+        public string LastInstallerName = "", LastInstallerSha = "", LastLaunchedInstaller = "";
+        public bool ConfirmInstallerLaunch(string fileName, string sha256) { ConfirmInstallerCalls++; LastInstallerName = fileName; LastInstallerSha = sha256; return NextConfirmInstaller; }
+        public void LaunchInstaller(string path) { LaunchInstallerCalls++; LastLaunchedInstaller = path; }
         public int WebView2Clears;
         public Task<bool> ClearWebView2CacheAsync() { WebView2Clears++; return Task.FromResult(true); }
 
         // Module Web : compteurs pour verifier qu'aucun chargement n'a lieu quand le module est desactive.
         public string LastWebOpenedUrl = "";
-        public int WebOpenCalls, WebBackCalls, WebForwardCalls, WebReloadCalls, WebBoundsCalls, WebHideCalls, WebDisableCalls;
+        public int WebOpenCalls, WebBackCalls, WebForwardCalls, WebReloadCalls, WebBoundsCalls, WebHideCalls, WebDisableCalls, WebShowCalls, WebGoHomeCalls, WebReleaseCalls;
         public WebStateDto SimulatedWebState = new();
         public Task<WebStateDto> WebOpenAsync(string url)
         {
@@ -1711,6 +1716,9 @@ public static class SelfTest
         public WebStateDto WebReload() { WebReloadCalls++; return SimulatedWebState; }
         public void WebSetBounds(double x, double y, double width, double height, double scale) { WebBoundsCalls++; }
         public WebStateDto WebHide() { WebHideCalls++; SimulatedWebState.Visible = false; return SimulatedWebState; }
+        public WebStateDto WebShow() { WebShowCalls++; if (SimulatedWebState.Created) SimulatedWebState.Visible = true; return SimulatedWebState; }
+        public WebStateDto WebGoHome() { WebGoHomeCalls++; SimulatedWebState.Visible = false; SimulatedWebState.Url = ""; SimulatedWebState.Title = ""; return SimulatedWebState; }
+        public void WebRelease() { WebReleaseCalls++; SimulatedWebState = new WebStateDto(); }
         public void WebDisable() { WebDisableCalls++; SimulatedWebState = new WebStateDto(); }
         public WebStateDto WebGetState() => SimulatedWebState;
         public int CloseForUpdateCalls;
@@ -1796,7 +1804,7 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.20.2, 1 jeu, aucun profil", Str(st, "version") == "0.20.2" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.20.3, 1 jeu, aucun profil", Str(st, "version") == "0.20.3" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
 
@@ -1854,7 +1862,7 @@ public static class SelfTest
                 ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
             Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
                 webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
-                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.20.2" && Str(webModule, "entry") == "web" &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.20.3" && Str(webModule, "entry") == "web" &&
                 webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
                 webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
                 webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
@@ -3318,7 +3326,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.20.2" && (s.Ua ?? "").StartsWith("KiwiHub/0.20"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.20.3" && (s.Ua ?? "").StartsWith("KiwiHub/0.20"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 
@@ -4223,7 +4231,7 @@ public static class SelfTest
                     copy.LastSeenAppNotesVersion = null;
                     var upInit = await Call("init");
                     var upInitSettings = upInit.GetProperty("settings");
-                    bool upStateDefaults = Str(upInit, "releaseNotes").Contains("Thunderstore", StringComparison.Ordinal)
+                    bool upStateDefaults = Str(upInit, "releaseNotes").Contains("## Nouveautés", StringComparison.Ordinal)
                         && Bool(upInitSettings, "autoCheckAppUpdates") && IsNull(upInitSettings, "lastSeenAppNotesVersion") && IsNull(upInitSettings, "lastAppUpdateCheckUtc");
                     Check(sb, ref errors, "MAJ pont init : notes de version exposees, verification active par defaut, aucun marqueur vu", upStateDefaults,
                         $"notes={Str(upInit, "releaseNotes").Length} auto={Bool(upInitSettings, "autoCheckAppUpdates")}");
@@ -4235,7 +4243,7 @@ public static class SelfTest
                     await persistBridge.HandleMessageAsync(JsonSerializer.Serialize(new { id = "persist-1", cmd = "markAppNotesSeen", args = new { } }));
                     var upSeenReload = SettingsStore.Load();
                     Check(sb, ref errors, "MAJ notes : markAppNotesSeen mémorise la version vue dans les reglages (persistant)",
-                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.20.2" && copy.LastSeenAppNotesVersion == "0.20.2" && upSeenReload.LastSeenAppNotesVersion == "0.20.2",
+                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.20.3" && copy.LastSeenAppNotesVersion == "0.20.3" && upSeenReload.LastSeenAppNotesVersion == "0.20.3",
                         $"etat={Str(upSeenSettings, "lastSeenAppNotesVersion")} disque={upSeenReload.LastSeenAppNotesVersion}");
 
                     string rawCheck = await RawCall("checkAppUpdate", new { auto = true });
@@ -4346,6 +4354,428 @@ public static class SelfTest
                     HttpDownloader.TestSenderOverride = null;
                     copy.AutoCheckAppUpdates = true;
                 }
+            }
+
+            // ---- 0.20.3 : packages NXM (ZIP/7z/RAR/installeur/HTML/tronque), zip-slip, plafond et installeur non lance automatiquement ----
+            {
+                var pkgRoot = Path.Combine(testRoot, "packages-0203");
+                Directory.CreateDirectory(pkgRoot);
+                byte[] zipBytes = Convert.FromBase64String("UEsDBBQAAAAIAEOAIV6etHKbGgAAABgAAAAeAAAAQmVwSW5FeC9wbHVnaW5zL054bUZpeHR1cmUuZGxsy84sz9TNq8jVTcusKCktStUtSKzMyU9MAQBQSwECFAAUAAAACABDgCFenrRymxoAAAAYAAAAHgAAAAAAAAAAAAAAgAEAAAAAQmVwSW5FeC9wbHVnaW5zL054bUZpeHR1cmUuZGxsUEsFBgAAAAABAAEATAAAAFYAAAAAAA==");
+                byte[] sevenZipBytes = Convert.FromBase64String("N3q8ryccAAR2B+w2nwAAAAAAAAAiAAAAAAAAAJq+ZhwBABdraXdpLW54bS1maXh0dXJlLXBheWxvYWQAAACBMweuD8/Hr2gP6+qcvzY9/nXb5igBE5gAiblUDHyEIDg/3VMCY3W/YMnPcbmGUOaZ3dTlGXFHc25/KZBJGKMsuAcHSfhIuisClX8bh+TQ4hAjMNuJU19b+oVDpyeY9FNV2Ve5Nl1pjJT4bbtEZmP2Bmi4aFjm3LTBUESR9X2WSQAXBhwBCYCDAAcLAQABIwMBAQVdABAAAAyA0goB4R8RugAA");
+                byte[] rarBytes = Convert.FromBase64String("UmFyIRoHAQAzkrXlCgEFBgAFAQGAgAAEpf0IOgIDC5gABJgAIJ60cpuAAAAeQmVwSW5FeC9wbHVnaW5zL054bUZpeHR1cmUuZGxsCgMCNRP7EAGa3QFraXdpLW54bS1maXh0dXJlLXBheWxvYWQ7kbv8JQIDCwABABCAAAAPQmVwSW5FeC9wbHVnaW5zCgMCNRP7EAGa3QF5IVdgHQIDCwABABCAAAAHQmVwSW5FeAoDAqA5+hABmt0BHXdWUQMFBAA=");
+                byte[] mzBytes = new byte[] { 0x4D, 0x5A, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x69, 0x6E, 0x73, 0x74, 0x61, 0x6C, 0x6C, 0x65, 0x72, 0x2D, 0x66, 0x69, 0x78, 0x74, 0x75, 0x72, 0x65 };
+                byte[] htmlBytes = Encoding.UTF8.GetBytes("\uFEFF  <!DOCTYPE html><html><body>Page de telechargement</body></html>");
+                byte[] unknownBytes = Encoding.UTF8.GetBytes("simple texte qui n'est ni une archive ni un installeur");
+                string WritePkg(string name, byte[] data) { var p = Path.Combine(pkgRoot, name); File.WriteAllBytes(p, data); return p; }
+                var fZip = WritePkg("fixture.zip", zipBytes);
+                var f7z = WritePkg("fixture.7z", sevenZipBytes);
+                var fRar = WritePkg("fixture.rar", rarBytes);
+                var fMz = WritePkg("fixture.exe", mzBytes);
+                var fHtml = WritePkg("fixture.html", htmlBytes);
+                var fEmpty = WritePkg("vide.bin", Array.Empty<byte>());
+                var fUnknown = WritePkg("inconnu.bin", unknownBytes);
+                bool detectOk = ModPackages.Detect(fZip) == ModPackageKind.Zip && ModPackages.Detect(f7z) == ModPackageKind.SevenZip
+                    && ModPackages.Detect(fRar) == ModPackageKind.Rar && ModPackages.Detect(fMz) == ModPackageKind.Installer
+                    && ModPackages.Detect(fHtml) == ModPackageKind.Html && ModPackages.Detect(fEmpty) == ModPackageKind.Empty
+                    && ModPackages.Detect(fUnknown) == ModPackageKind.Unknown && ModPackages.Detect(Path.Combine(pkgRoot, "absent.bin")) == ModPackageKind.Empty;
+                Check(sb, ref errors, "NXM packages : type reel detecte par octets (ZIP, 7Z, RAR, EXE MZ, HTML, vide, inconnu, absent)",
+                    detectOk, $"zip={ModPackages.Detect(fZip)} 7z={ModPackages.Detect(f7z)} rar={ModPackages.Detect(fRar)} mz={ModPackages.Detect(fMz)} html={ModPackages.Detect(fHtml)} vide={ModPackages.Detect(fEmpty)} inconnu={ModPackages.Detect(fUnknown)}");
+
+                bool TryExtractPkg(ModPackageKind kind, byte[] data, string tag, out string detail)
+                {
+                    var ext = kind == ModPackageKind.SevenZip ? ".7z" : kind == ModPackageKind.Rar ? ".rar" : ".zip";
+                    var arc = WritePkg("arc-" + tag + ext, data);
+                    var dest = Path.Combine(pkgRoot, "out-" + tag);
+                    try
+                    {
+                        var files = ModManager.ExtractPackage(arc, kind, dest);
+                        var target = Path.Combine(dest, "BepInEx", "plugins", "NxmFixture.dll");
+                        bool ok = files.Count > 0 && File.Exists(target) && File.ReadAllText(target) == "kiwi-nxm-fixture-payload";
+                        detail = ok ? "" : "files=" + string.Join(",", files) + " target=" + File.Exists(target);
+                        return ok;
+                    }
+                    catch (Exception ex) { detail = ex.Message; return false; }
+                }
+                bool exZipOk = TryExtractPkg(ModPackageKind.Zip, zipBytes, "zip", out var exZipMsg);
+                bool ex7zOk = TryExtractPkg(ModPackageKind.SevenZip, sevenZipBytes, "7z", out var ex7zMsg);
+                bool exRarOk = TryExtractPkg(ModPackageKind.Rar, rarBytes, "rar", out var exRarMsg);
+                Check(sb, ref errors, "NXM packages : extraction ZIP, 7z et RAR via SharpCompress (meme contenu BepInEx/plugins)",
+                    exZipOk && ex7zOk && exRarOk, $"zip={exZipOk} {exZipMsg} | 7z={ex7zOk} {ex7zMsg} | rar={exRarOk} {exRarMsg}");
+
+                var evilZip = Path.Combine(pkgRoot, "evil.zip");
+                using (var z = System.IO.Compression.ZipFile.Open(evilZip, System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    var e = z.CreateEntry("../outside-0203.txt");
+                    using (var w = new StreamWriter(e.Open())) w.Write("evil");
+                    var safe = z.CreateEntry("BepInEx/plugins/Ok.dll");
+                    using (var w2 = new StreamWriter(safe.Open())) w2.Write("ok");
+                }
+                var evilDest = Path.Combine(pkgRoot, "out-evil");
+                string zipSlipMsg = "";
+                try { ModManager.ExtractZip(evilZip, evilDest); } catch (Exception ex) { zipSlipMsg = ex.Message; }
+                bool zipSlipOk = zipSlipMsg.Contains("dangereux") && !File.Exists(Path.Combine(pkgRoot, "outside-0203.txt"))
+                    && ModManager.SafeRelative("../outside-0203.txt") == null && ModManager.SafeRelative("/abs-outside.txt") == null
+                    && ModManager.SafeRelative("C:\\outside.txt") == null && ModManager.SafeRelative("..\\outside.txt") == null;
+                Check(sb, ref errors, "NXM packages : zip-slip (../, chemin absolu, lecteur) refuse et rien hors de la cible",
+                    zipSlipOk, zipSlipMsg);
+
+                var badZip = WritePkg("corrompu.zip", new byte[] { 0x50, 0x4B, 0x03, 0x04, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE });
+                string badArcMsg = "";
+                try { ModManager.ExtractPackage(badZip, ModPackageKind.Zip, Path.Combine(pkgRoot, "out-bad")); badArcMsg = "ACCEPTE"; }
+                catch (ModPackageFormatException ex) { badArcMsg = ex.Message; }
+                catch (Exception ex) { badArcMsg = ex.Message; }
+                Check(sb, ref errors, "NXM packages : archive ZIP corrompue -> format non pris en charge / archive invalide avec type",
+                    badArcMsg.Contains("format non pris en charge") && badArcMsg.Contains("ZIP"), badArcMsg);
+
+                var capZip = Path.Combine(pkgRoot, "trop-entrees.zip");
+                using (var z = System.IO.Compression.ZipFile.Open(capZip, System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    for (int i = 0; i < ModManager.MaxZipEntries + 1; i++) z.CreateEntry("f" + i + ".txt");
+                }
+                string capMsg = "";
+                try { ModManager.ExtractZip(capZip, Path.Combine(pkgRoot, "out-cap")); capMsg = "ACCEPTE"; }
+                catch (Exception ex) { capMsg = ex.Message; }
+                Check(sb, ref errors, "NXM packages : plafond de 20000 entrees refuse (ZIP surcharge)",
+                    capMsg.Contains("20000"), capMsg);
+
+                var dlFolder = ModPackages.DownloadsFolder;
+                Directory.CreateDirectory(dlFolder);
+                var man1 = Path.Combine(dlFolder, "manuel-installeur.zip");
+                File.WriteAllBytes(man1, mzBytes);
+                var art1 = ModPackages.StoreInstaller(man1, "manuel-installeur.zip");
+                var art2 = ModPackages.StoreInstaller(art1.Path, art1.FileName);
+                var man3 = Path.Combine(dlFolder, "manuel-installeur.bin");
+                File.WriteAllBytes(man3, mzBytes);
+                var art3 = ModPackages.StoreInstaller(man3, "manuel-installeur.bin");
+                var mzSha = Convert.ToHexString(SHA256.HashData(mzBytes)).ToLowerInvariant();
+                bool storeOk = art1.FileName == "manuel-installeur.exe" && art1.Path == Path.Combine(dlFolder, "manuel-installeur.exe")
+                    && !File.Exists(man1) && art1.Sha256 == mzSha && art1.SizeBytes == mzBytes.Length
+                    && art2.Path == art1.Path && art2.FileName == "manuel-installeur.exe"
+                    && art3.FileName == "manuel-installeur (2).exe" && art3.Path == Path.Combine(dlFolder, "manuel-installeur (2).exe");
+                Check(sb, ref errors, "NXM packages : installeur conserve dans downloads en .exe force, SHA256, sans renommage inutile ni ecrasement",
+                    storeOk, $"art1={art1.FileName} art2={art2.FileName} art3={art3.FileName} sha={art1.Sha256}");
+
+                string truncDetail = "";
+                bool truncDirectOk = false;
+                var oldDlSender = HttpDownloader.TestDownloadSenderOverride;
+                HttpDownloader.TestDownloadSenderOverride = (req, ct) =>
+                {
+                    var c = new ByteArrayContent(zipBytes, 0, 5);
+                    c.Headers.ContentLength = zipBytes.Length;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = c });
+                };
+                try
+                {
+                    await HttpDownloader.DownloadPublishedWithoutHashesAsync("https://files.nexus-cdn.com/signed/direct-trunc.zip", "direct-trunc.zip", zipBytes.Length, NexusSource.DownloadHosts, null, default);
+                    truncDetail = "ACCEPTE";
+                }
+                catch (InvalidDownloadException ex)
+                {
+                    truncDirectOk = ex.Message.Contains("tronqué") && !File.Exists(Path.Combine(dlFolder, "direct-trunc.zip.part")) && !File.Exists(Path.Combine(dlFolder, "direct-trunc.zip"));
+                    truncDetail = ex.Message;
+                }
+                catch (Exception ex) { truncDetail = ex.GetType().Name + ": " + ex.Message; }
+                finally { HttpDownloader.TestDownloadSenderOverride = oldDlSender; }
+                Check(sb, ref errors, "NXM telechargement : Content-Length annonce superieur au flux recu -> fichier tronque refuse et .part supprime",
+                    truncDirectOk, truncDetail);
+
+                // Pipeline NXM complet simule (API Nexus + CDN factices), sans reseau ni lancement reel.
+                string oldNxmDomain = copy.Games[0].NexusGameDomain ?? "";
+                var oldNxOverride = AppBridge.TestNexusSourceOverride;
+                var oldCdnOverride = HttpDownloader.TestDownloadSenderOverride;
+                try
+                {
+                    const string testApiKey = "NEXUS-CLE-API-TEST-0203";
+                    const string testNxmKey = "SECRET-NXM-KEY-0203";
+                    NexusKeyStore.Save(testApiKey);
+                    NexusKeyStore.ResetCacheForTests();
+                    copy.Games[0].NexusGameDomain = "skyrimspecialedition";
+                    byte[] cdnBytes = zipBytes;
+                    long cdnDeclared = zipBytes.Length;
+                    int cdnTruncateTo = 0;
+                    string cdnFileName = "testmod-1.2.zip";
+                    long versionSize = zipBytes.Length;
+                    string versionLabel = "1.2";
+                    int apiDownloadLinks = 0;
+                    const string nxModJson = """{"data":{"id":"7318624273618","game_scoped_id":"12604","name":"Test Mod Nxm","version":"1.2","author":"Auteur Nexus","uploader":{"name":"Auteur Nexus"},"stats":{"downloads":42}}}""";
+                    const string nxFilesJson = """{"data":{"mod_files":[{"id":"777","name":"testmod-1.2.zip","is_active":true}]}}""";
+                    const string nxLinkJson = """{"data":{"links":[{"name":"CDN","short_name":"cdn","url":"https://files.nexus-cdn.com/signed/testmod-1.2.zip"}],"expires_at":"2030-01-01T00:00:00Z"}}""";
+                    HttpResponseMessage NRespJson(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+                    string VersionJson() => JsonSerializer.Serialize(new
+                    {
+                        data = new
+                        {
+                            id = "vid-555",
+                            file = new { id = "777", name = cdnFileName },
+                            position = "1",
+                            game_scoped_id = "555",
+                            name = "Test Mod " + versionLabel,
+                            version = versionLabel,
+                            category = "main",
+                            uploaded_at = "2026-02-03T04:05:06Z",
+                            manifest_url = (string?)null,
+                            is_primary = true,
+                            supports_mod_managers = true,
+                            security_scan_status = "cleared",
+                            size_in_bytes = versionSize
+                        }
+                    });
+                    var nxTest = new NexusSource((req, ct) =>
+                    {
+                        var path = req.RequestUri!.AbsolutePath;
+                        if (path == "/v3/games/skyrimspecialedition/mod-file-versions/555") return Task.FromResult(NRespJson(VersionJson()));
+                        if (path == "/v3/games/skyrimspecialedition/mods/12604") return Task.FromResult(NRespJson(nxModJson));
+                        if (path == "/v3/mods/7318624273618/files") return Task.FromResult(NRespJson(nxFilesJson));
+                        if (path == "/v3/games/skyrimspecialedition/mod-file-versions/555/download-link") { apiDownloadLinks++; return Task.FromResult(NRespJson(nxLinkJson)); }
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{\"title\":\"Not Found\"}", Encoding.UTF8, "application/json") });
+                    }, () => testApiKey);
+                    AppBridge.TestNexusSourceOverride = nxTest;
+                    HttpDownloader.TestDownloadSenderOverride = (req, ct) =>
+                    {
+                        var body = cdnTruncateTo > 0 ? new ByteArrayContent(cdnBytes, 0, Math.Min(cdnTruncateTo, cdnBytes.Length)) : new ByteArrayContent(cdnBytes);
+                        body.Headers.ContentLength = cdnDeclared;
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = body });
+                    };
+
+                    bool InstalledNxm(string expectedVersion)
+                    {
+                        foreach (var manifest in Directory.EnumerateFiles(profilesRoot, "installed.json", SearchOption.AllDirectories))
+                        {
+                            var dir = Path.GetDirectoryName(manifest) ?? "";
+                            if (File.Exists(Path.Combine(dir, "BepInEx", "plugins", "NxmFixture.dll"))
+                                && InstalledStore.Load(dir).Any(m => m.Source == "nexus" && m.VersionNumber == expectedVersion && m.Name == "Test Mod Nxm"))
+                                return true;
+                        }
+                        return false;
+                    }
+
+                    var nxmTranscript = new StringBuilder();
+                    async Task<JsonElement> RunNxmAsync()
+                    {
+                        const string nxmUrl = "nxm://skyrimspecialedition/mods/12604/files/555?key=SECRET-NXM-KEY-0203&expires=4102444800&user_id=42";
+                        _ = await RawCall("webOpen", new { url = nxmUrl });
+                        string found = "";
+                        for (int i = 0; i < 800; i++)
+                        {
+                            lock (sent) found = sent.FirstOrDefault(m => m.Contains("\"event\":\"nexusNxmResult\"", StringComparison.Ordinal)) ?? "";
+                            if (found.Length > 0) break;
+                            await Task.Delay(15);
+                        }
+                        string all; lock (sent) all = string.Join("\n", sent);
+                        lock (nxmTranscript) { nxmTranscript.AppendLine(all); if (found.Length > 0) nxmTranscript.AppendLine(found); }
+                        if (found.Length == 0) return default;
+                        using var doc = JsonDocument.Parse(found);
+                        return doc.RootElement.TryGetProperty("data", out var data) ? data.Clone() : default;
+                    }
+
+                    cdnBytes = zipBytes; cdnDeclared = zipBytes.Length; cdnTruncateTo = 0; cdnFileName = "testmod-zip-1.2.zip"; versionSize = zipBytes.Length; versionLabel = "1.2";
+                    var dZip = await RunNxmAsync();
+                    bool nxmZipOk = dZip.ValueKind == JsonValueKind.Object && Bool(dZip, "ok") && Str(dZip, "errorKind") == ""
+                        && Str(dZip, "message").Contains("installé") && InstalledNxm("1.2");
+                    Check(sb, ref errors, "NXM pipeline : ZIP valide installe dans le profil (evenement nexusNxmResult ok)", nxmZipOk,
+                        dZip.ValueKind == JsonValueKind.Object ? $"ok={Bool(dZip, "ok")} err={Str(dZip, "message")}" : "aucun evenement");
+
+                    cdnBytes = sevenZipBytes; cdnDeclared = sevenZipBytes.Length; cdnTruncateTo = 0; cdnFileName = "testmod-7z-1.3.7z"; versionSize = sevenZipBytes.Length; versionLabel = "1.3";
+                    var d7z = await RunNxmAsync();
+                    bool nxm7zOk = d7z.ValueKind == JsonValueKind.Object && Bool(d7z, "ok") && InstalledNxm("1.3");
+                    Check(sb, ref errors, "NXM pipeline : archive 7z installee dans le profil", nxm7zOk,
+                        d7z.ValueKind == JsonValueKind.Object ? $"ok={Bool(d7z, "ok")} err={Str(d7z, "message")}" : "aucun evenement");
+
+                    cdnBytes = rarBytes; cdnDeclared = rarBytes.Length; cdnTruncateTo = 0; cdnFileName = "testmod-rar-1.4.rar"; versionSize = rarBytes.Length; versionLabel = "1.4";
+                    var dRar = await RunNxmAsync();
+                    bool nxmRarOk = dRar.ValueKind == JsonValueKind.Object && Bool(dRar, "ok") && InstalledNxm("1.4");
+                    Check(sb, ref errors, "NXM pipeline : archive RAR installee dans le profil", nxmRarOk,
+                        dRar.ValueKind == JsonValueKind.Object ? $"ok={Bool(dRar, "ok")} err={Str(dRar, "message")}" : "aucun evenement");
+
+                    cdnBytes = htmlBytes; cdnDeclared = htmlBytes.Length; cdnTruncateTo = 0; cdnFileName = "page-html-2.1.zip"; versionSize = htmlBytes.Length; versionLabel = "2.1";
+                    var dHtml = await RunNxmAsync();
+                    bool nxmHtmlOk = dHtml.ValueKind == JsonValueKind.Object && !Bool(dHtml, "ok") && Str(dHtml, "errorKind") == "invalid"
+                        && Str(dHtml, "message").Contains("Téléchargement invalide") && Str(dHtml, "message").Contains("HTML")
+                        && !File.Exists(Path.Combine(dlFolder, "page-html-2.1.zip"));
+                    Check(sb, ref errors, "NXM pipeline : page HTML -> Telechargement invalide, temporaire supprime, jamais d'installation",
+                        nxmHtmlOk, dHtml.ValueKind == JsonValueKind.Object ? $"kind={Str(dHtml, "errorKind")} msg={Str(dHtml, "message")}" : "aucun evenement");
+
+                    cdnBytes = zipBytes; cdnDeclared = zipBytes.Length; cdnTruncateTo = 5; cdnFileName = "tronque-2.2.zip"; versionSize = zipBytes.Length; versionLabel = "2.2";
+                    var dTrunc = await RunNxmAsync();
+                    bool nxmTruncOk = dTrunc.ValueKind == JsonValueKind.Object && !Bool(dTrunc, "ok") && Str(dTrunc, "errorKind") == "invalid"
+                        && Str(dTrunc, "message").Contains("tronqué") && !File.Exists(Path.Combine(dlFolder, "tronque-2.2.zip"))
+                        && !File.Exists(Path.Combine(dlFolder, "tronque-2.2.zip.part"));
+                    Check(sb, ref errors, "NXM pipeline : fichier tronque (Content-Length) -> Telechargement invalide et aucun temporaire restant",
+                        nxmTruncOk, dTrunc.ValueKind == JsonValueKind.Object ? $"kind={Str(dTrunc, "errorKind")} msg={Str(dTrunc, "message")}" : "aucun evenement");
+
+                    cdnBytes = unknownBytes; cdnDeclared = unknownBytes.Length; cdnTruncateTo = 0; cdnFileName = "inconnu-2.3.zip"; versionSize = unknownBytes.Length; versionLabel = "2.3";
+                    var dUnknown = await RunNxmAsync();
+                    bool nxmUnknownOk = dUnknown.ValueKind == JsonValueKind.Object && !Bool(dUnknown, "ok") && Str(dUnknown, "errorKind") == "format"
+                        && Str(dUnknown, "message").Contains("format non pris en charge") && Str(dUnknown, "message").Contains("INCONNU")
+                        && !File.Exists(Path.Combine(dlFolder, "inconnu-2.3.zip"));
+                    Check(sb, ref errors, "NXM pipeline : format inconnu -> message format non pris en charge avec type, fichier supprime",
+                        nxmUnknownOk, dUnknown.ValueKind == JsonValueKind.Object ? $"kind={Str(dUnknown, "errorKind")} msg={Str(dUnknown, "message")}" : "aucun evenement");
+
+                    cdnBytes = mzBytes; cdnDeclared = mzBytes.Length; cdnTruncateTo = 0; cdnFileName = "installeur-2.0.zip"; versionSize = mzBytes.Length; versionLabel = "2.0";
+                    var dInst = await RunNxmAsync();
+                    JsonElement instDto = default;
+                    if (dInst.ValueKind == JsonValueKind.Object && dInst.TryGetProperty("installer", out var instEl) && instEl.ValueKind == JsonValueKind.Object) instDto = instEl;
+                    string instName = instDto.ValueKind == JsonValueKind.Object ? Str(instDto, "fileName") : "";
+                    string instSha = instDto.ValueKind == JsonValueKind.Object ? Str(instDto, "sha256") : "";
+                    long instSize = instDto.ValueKind == JsonValueKind.Object && instDto.TryGetProperty("sizeBytes", out var sizeEl) ? sizeEl.GetInt64() : -1;
+                    string instPath = Path.Combine(dlFolder, instName);
+                    bool instFileOk = instName.Length > 0 && File.Exists(instPath);
+                    string instFileSha = instFileOk ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(instPath))).ToLowerInvariant() : "";
+                    bool nxmInstallerOk = dInst.ValueKind == JsonValueKind.Object && !Bool(dInst, "ok") && Str(dInst, "errorKind") == "installer"
+                        && Str(dInst, "message").Contains("Installeur détecté") && Str(dInst, "message").Contains("aucun lancement automatique")
+                        && instName == "installeur-2.0.exe" && !File.Exists(Path.Combine(dlFolder, "installeur-2.0.zip"))
+                        && instSize == mzBytes.Length && instSha == mzSha && instFileSha == mzSha
+                        && host.ConfirmInstallerCalls == 0 && host.LaunchInstallerCalls == 0;
+                    Check(sb, ref errors, "NXM pipeline : installeur MZ (meme annonce .zip) conserve en .exe dans downloads avec SHA256, aucun lancement automatique ni confirmation",
+                        nxmInstallerOk, $"name={instName} size={instSize} sha={instSha} fileSha={instFileSha} confirm={host.ConfirmInstallerCalls} launch={host.LaunchInstallerCalls}");
+
+                    host.LastOpenedFolder = null;
+                    var openDlRes = await Call("openModDownloadsFolder");
+                    bool openDlOk = Bool(openDlRes, "ok") && host.LastOpenedFolder == dlFolder;
+                    Check(sb, ref errors, "NXM installeur : Ouvrir le dossier ouvre le dossier downloads de KiwiHub", openDlOk, host.LastOpenedFolder ?? "(vide)");
+
+                    File.AppendAllText(instPath, "x");
+                    int confirmBeforeTamper = host.ConfirmInstallerCalls;
+                    string tamperMsg = await CallError("runPendingInstaller");
+                    File.WriteAllBytes(instPath, mzBytes);
+                    bool tamperOk = tamperMsg.Contains("modifié") && host.ConfirmInstallerCalls == confirmBeforeTamper && host.LaunchInstallerCalls == 0;
+                    Check(sb, ref errors, "NXM installeur : fichier altere apres detection -> lancement refuse sans confirmation", tamperOk, tamperMsg);
+
+                    host.NextConfirmInstaller = false;
+                    var cancelRes = await Call("runPendingInstaller");
+                    bool cancelOk = !Bool(cancelRes, "ok") && Str(cancelRes, "message").Contains("annulé") && host.ConfirmInstallerCalls == confirmBeforeTamper + 1 && host.LaunchInstallerCalls == 0;
+                    Check(sb, ref errors, "NXM installeur : confirmation refusee -> aucun lancement", cancelOk,
+                        $"ok={Bool(cancelRes, "ok")} msg={Str(cancelRes, "message")} confirm={host.ConfirmInstallerCalls} launch={host.LaunchInstallerCalls}");
+
+                    host.NextConfirmInstaller = true;
+                    var launchRes = await Call("runPendingInstaller");
+                    bool launchOk = Bool(launchRes, "ok") && host.ConfirmInstallerCalls == confirmBeforeTamper + 2 && host.LaunchInstallerCalls == 1
+                        && host.LastLaunchedInstaller == instPath && host.LastInstallerName == instName && host.LastInstallerSha == mzSha;
+                    string afterLaunchMsg = await CallError("runPendingInstaller");
+                    host.NextConfirmInstaller = false;
+                    Check(sb, ref errors, "NXM installeur : confirmation explicite -> un seul lancement, puis plus aucun installeur en attente",
+                        launchOk && afterLaunchMsg.Contains("Aucun installeur en attente"), $"launch={host.LaunchInstallerCalls} msg={afterLaunchMsg}");
+
+                    string eventsAll; lock (nxmTranscript) eventsAll = nxmTranscript.ToString();
+                    string logAll = "";
+                    try { if (File.Exists(AppPaths.LogFile)) logAll = File.ReadAllText(AppPaths.LogFile); } catch { }
+                    var webStateAfterNxm = await Call("webState");
+                    string webStateRaw = webStateAfterNxm.GetRawText();
+                    string[] forbidden = { testApiKey, testNxmKey, "expires=", "user_id=", "nxm://skyrimspecialedition", "nxm://domaine-absent-test", "https://files.nexus-cdn.com/signed/", "signed/testmod" };
+                    var leaked = forbidden.Where(f => eventsAll.Contains(f, StringComparison.Ordinal) || logAll.Contains(f, StringComparison.Ordinal)
+                        || webStateRaw.Contains(f, StringComparison.Ordinal)).ToList();
+                    string leakDetail = leaked.Count > 0 ? "fuite: " + string.Join(", ", leaked) : $"links={apiDownloadLinks} leaked=0";
+                    Check(sb, ref errors, "NXM pipeline : aucune cle API/nxm, aucun parametre signe ni URL signee dans les evenements, messages, etat Web et journal",
+                        leaked.Count == 0 && apiDownloadLinks >= 7 && !Str(webStateAfterNxm, "url").StartsWith("nxm", StringComparison.OrdinalIgnoreCase),
+                        leakDetail);
+                }
+                finally
+                {
+                    AppBridge.TestNexusSourceOverride = oldNxOverride;
+                    HttpDownloader.TestDownloadSenderOverride = oldCdnOverride;
+                    copy.Games[0].NexusGameDomain = oldNxmDomain;
+                    host.NextConfirmInstaller = false;
+                    NexusKeyStore.Delete();
+                    NexusKeyStore.ResetCacheForTests();
+                }
+            }
+
+            // ---- 0.20.3 : page Web conservee en arriere-plan, retour accueil, pages recentes et reglage (hote simule) ----
+            {
+                bool keepDefault = Bool(await Call("webPrefs"), "keepWebPageInBackground");
+                Check(sb, ref errors, "Web : conservation de la page en arriere-plan activee par defaut", keepDefault);
+
+                const string keptUrl = "https://www.nexusmods.com/skyrimspecialedition";
+                _ = await Call("webOpen", new { url = keptUrl });
+                int keepHideBefore = host.WebHideCalls;
+                _ = await Call("webHide");
+                var hiddenState = await Call("webState");
+                bool hideKeptOk = host.WebHideCalls == keepHideBefore + 1 && Bool(hiddenState, "created") && !Bool(hiddenState, "visible")
+                    && Str(hiddenState, "url") == keptUrl && host.WebReleaseCalls == 0;
+                Check(sb, ref errors, "Web : changement d'onglet (webHide) masque sans detruire la page ni perdre l'URL",
+                    hideKeptOk, $"created={Bool(hiddenState, "created")} visible={Bool(hiddenState, "visible")} url={Str(hiddenState, "url")} release={host.WebReleaseCalls}");
+
+                int showBefore = host.WebShowCalls;
+                _ = await Call("webShow");
+                var shownState = await Call("webState");
+                bool showRestoredOk = host.WebShowCalls == showBefore + 1 && Bool(shownState, "created") && Bool(shownState, "visible")
+                    && Str(shownState, "url") == keptUrl;
+                Check(sb, ref errors, "Web : retour sur l'onglet (webShow) reaffiche la meme page sans rechargement",
+                    showRestoredOk, $"show={host.WebShowCalls} visible={Bool(shownState, "visible")} url={Str(shownState, "url")}");
+
+                int homeBefore = host.WebGoHomeCalls;
+                _ = await Call("webGoHome");
+                var homeState = await Call("webState");
+                bool goHomeOk = host.WebGoHomeCalls == homeBefore + 1 && Bool(homeState, "created") && !Bool(homeState, "visible")
+                    && Str(homeState, "url") == "" && host.WebReleaseCalls == 0;
+                Check(sb, ref errors, "Web : bouton Accueil (webGoHome) masque et vide l'URL sans detruire WebView2",
+                    goHomeOk, $"home={host.WebGoHomeCalls} created={Bool(homeState, "created")} url={Str(homeState, "url")}");
+
+                var recentSeed = new List<WebRecentItemDto>
+                {
+                    new() { Url = "https://evil.example/phish", Title = "Site non autorise", Domain = "evil.example" },
+                    new() { Url = "https://www.nexusmods.com/skyrimspecialedition/mods/1", Title = "Nexus " + new string('A', 300) + "\u0001", Domain = "" },
+                    new() { Url = "https://www.nexusmods.com/skyrimspecialedition/mods/1", Title = "Doublon", Domain = "" }
+                };
+                for (int i = 0; i < 25; i++)
+                    recentSeed.Add(new WebRecentItemDto { Url = "https://modrinth.com/mod/p" + i, Title = "Page " + i, Domain = "faux.example" });
+                host.SimulatedWebState.Recent = recentSeed;
+                var recState = await Call("webState");
+                var recItems = recState.TryGetProperty("recent", out var recEl) && recEl.ValueKind == JsonValueKind.Array ? recEl.EnumerateArray().ToList() : new List<JsonElement>();
+                bool recUrlsOk = recItems.All(x => Uri.TryCreate(Str(x, "url"), UriKind.Absolute, out var u) && ModuleWebPolicy.IsAllowed(Str(x, "url")));
+                bool recDomainsOk = recItems.All(x => { var u = new Uri(Str(x, "url")); return Str(x, "domain") == u.Host; });
+                bool recUnique = recItems.Select(x => Str(x, "url")).Distinct().Count() == recItems.Count;
+                bool recTitlesOk = recItems.All(x => Str(x, "title").Length <= 160 && !Str(x, "title").Contains('\u0001'));
+                bool recOk = recItems.Count == 20 && recUrlsOk && recDomainsOk && recUnique && recTitlesOk
+                    && !recItems.Any(x => Str(x, "url").Contains("evil.example")) && Str(recItems[0], "url") == "https://www.nexusmods.com/skyrimspecialedition/mods/1"
+                    && Str(recItems[0], "domain") == "www.nexusmods.com";
+                Check(sb, ref errors, "Web : pages recentes filtrees (HTTPS autorise, 20 max, dedoublonnees, domaine seul, titre borne, aucun controle)",
+                    recOk, $"count={recItems.Count} urls={recUrlsOk} domains={recDomainsOk} unique={recUnique} titles={recTitlesOk}");
+
+                int releaseBeforeOff = host.WebReleaseCalls;
+                _ = await Call("saveWebPrivacy", new { trackingLevel = "strict", adBlockEnabled = false, keepWebPageInBackground = false });
+                var prefsOff = await Call("webPrefs");
+                var releasedState = await Call("webState");
+                bool offOk = !Bool(prefsOff, "keepWebPageInBackground") && !copy.KeepWebPageInBackground
+                    && host.WebReleaseCalls == releaseBeforeOff + 1 && !Bool(releasedState, "created") && Str(releasedState, "url") == "";
+                Check(sb, ref errors, "Web : reglage conservation desactive -> memoire liberee, page detruite, preference appliquee",
+                    offOk, $"pref={Bool(prefsOff, "keepWebPageInBackground")} memoire={copy.KeepWebPageInBackground} release={host.WebReleaseCalls} created={Bool(releasedState, "created")}");
+
+                int releaseBeforeHideOff = host.WebReleaseCalls;
+                _ = await Call("webHide");
+                var hideOffState = await Call("webState");
+                bool hideOffOk = host.WebReleaseCalls == releaseBeforeHideOff + 1 && !Bool(hideOffState, "created") && Str(hideOffState, "url") == "";
+                Check(sb, ref errors, "Web : conservation desactivee -> webHide libere aussi la page et revient a l'accueil",
+                    hideOffOk, $"release={host.WebReleaseCalls} created={Bool(hideOffState, "created")}");
+
+                string badKeepMsg = await CallError("saveWebPrivacy", new { trackingLevel = "balanced", adBlockEnabled = true, keepWebPageInBackground = "oui" });
+                bool badKeepOk = badKeepMsg.Length > 0 && !copy.KeepWebPageInBackground;
+                int releaseBeforeOn = host.WebReleaseCalls;
+                _ = await Call("saveWebPrivacy", new { trackingLevel = "balanced", adBlockEnabled = true, keepWebPageInBackground = true });
+                var prefsOn = await Call("webPrefs");
+                bool onOk = badKeepOk && Bool(prefsOn, "keepWebPageInBackground") && copy.KeepWebPageInBackground && host.WebReleaseCalls == releaseBeforeOn;
+                Check(sb, ref errors, "Web : conservation reactivee (sans liberation) et type invalide refuse",
+                    onOk, $"bad={badKeepMsg} pref={Bool(prefsOn, "keepWebPageInBackground")} memoire={copy.KeepWebPageInBackground} release={host.WebReleaseCalls - releaseBeforeOn}");
+
+                _ = await Call("webOpen", new { url = "https://thunderstore.io/" });
+                int disableBefore = host.WebDisableCalls;
+                _ = await Call("setModuleEnabled", new { id = "web", enabled = false });
+                var disabledWebHide = await Call("webHide");
+                bool moduleOffOk = host.WebDisableCalls == disableBefore + 1 && !Bool(disabledWebHide, "enabled") && !Bool(disabledWebHide, "created")
+                    && !host.SimulatedWebState.Created && (disabledWebHide.TryGetProperty("recent", out var disRec) && disRec.ValueKind == JsonValueKind.Array && disRec.GetArrayLength() == 0);
+                _ = await Call("setModuleEnabled", new { id = "web", enabled = true });
+                Check(sb, ref errors, "Web : module desactive -> WebView2 detruite, etat desactive et pages recentes videes",
+                    moduleOffOk, $"disable={host.WebDisableCalls - disableBefore} enabled={Bool(disabledWebHide, "enabled")} created={Bool(disabledWebHide, "created")}");
+
+                var keepHostSim = new BridgeTestHost();
+                var keepBridgeSentSim = new List<string>();
+                var keepBridgeSim = new AppBridge(copy, keepHostSim, m => { lock (keepBridgeSentSim) keepBridgeSentSim.Add(m); });
+                await keepBridgeSim.HandleMessageAsync(JsonSerializer.Serialize(new { id = "keep-off", cmd = "saveWebPrivacy", args = new { trackingLevel = "strict", adBlockEnabled = false, keepWebPageInBackground = false } }));
+                bool keepDiskOff = !SettingsStore.Load().KeepWebPageInBackground && keepHostSim.WebReleaseCalls == 1;
+                await keepBridgeSim.HandleMessageAsync(JsonSerializer.Serialize(new { id = "keep-on", cmd = "saveWebPrivacy", args = new { trackingLevel = "balanced", adBlockEnabled = true, keepWebPageInBackground = true } }));
+                bool keepDiskOn = SettingsStore.Load().KeepWebPageInBackground && keepHostSim.WebReleaseCalls == 1 && copy.KeepWebPageInBackground;
+                Check(sb, ref errors, "Web : reglage de conservation persiste dans settings.json (desactive puis reactive)",
+                    keepDiskOff && keepDiskOn, $"off={keepDiskOff} on={keepDiskOn}");
             }
 
             // Refus : chemins hors profil (installed.json, corbeille)

@@ -90,6 +90,12 @@ export interface ModuleInfo {
   enabled: boolean;
 }
 
+export interface WebRecentItem {
+  url: string;
+  title: string;
+  domain: string;
+}
+
 export interface WebState {
   enabled: boolean;
   created: boolean;
@@ -101,11 +107,13 @@ export interface WebState {
   loading: boolean;
   error: string;
   blockedRequests: number;
+  recent: WebRecentItem[];
 }
 
 export interface WebPrefs {
   trackingLevel: string;
   adBlockEnabled: boolean;
+  keepWebPageInBackground: boolean;
   favoriteGames: string[];
 }
 
@@ -747,13 +755,22 @@ export interface NexusGamesPayload {
   games: NexusGame[];
 }
 
+export interface NexusNxmInstaller {
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  message: string;
+}
+
 export interface NexusNxmResult {
   ok: boolean;
   message: string;
+  errorKind?: string;
   modName: string;
   version: string;
   gameKey: string;
   profile: string;
+  installer?: NexusNxmInstaller | null;
   state?: AppState;
 }
 

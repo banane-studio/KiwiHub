@@ -1567,7 +1567,7 @@ const TRACKING_LEVELS: { value: string; label: string }[] = [
   { value: "strict", label: "Stricte" }
 ];
 
-export function ModulesSettingsCard({ modules, onSetModuleEnabled, webPrefs, onSaveWebPrivacy }: { modules: ModuleInfo[]; onSetModuleEnabled: (id: string, enabled: boolean) => Promise<void>; webPrefs?: WebPrefs; onSaveWebPrivacy?: (trackingLevel: string, adBlockEnabled: boolean) => Promise<void> }) {
+export function ModulesSettingsCard({ modules, onSetModuleEnabled, webPrefs, onSaveWebPrivacy }: { modules: ModuleInfo[]; onSetModuleEnabled: (id: string, enabled: boolean) => Promise<void>; webPrefs?: WebPrefs; onSaveWebPrivacy?: (trackingLevel: string, adBlockEnabled: boolean, keepWebPageInBackground: boolean) => Promise<void> }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [privacyBusy, setPrivacyBusy] = useState(false);
   const toggle = async (id: string, enabled: boolean) => {
@@ -1579,11 +1579,11 @@ export function ModulesSettingsCard({ modules, onSetModuleEnabled, webPrefs, onS
       setBusy(null);
     }
   };
-  const savePrivacy = async (trackingLevel: string, adBlockEnabled: boolean) => {
+  const savePrivacy = async (trackingLevel: string, adBlockEnabled: boolean, keepWebPageInBackground: boolean) => {
     if (!onSaveWebPrivacy || privacyBusy) return;
     setPrivacyBusy(true);
     try {
-      await onSaveWebPrivacy(trackingLevel, adBlockEnabled);
+      await onSaveWebPrivacy(trackingLevel, adBlockEnabled, keepWebPageInBackground);
     } finally {
       setPrivacyBusy(false);
     }
@@ -1653,7 +1653,7 @@ export function ModulesSettingsCard({ modules, onSetModuleEnabled, webPrefs, onS
                 className="input"
                 disabled={privacyBusy}
                 value={webPrefs.trackingLevel}
-                onChange={(e) => void savePrivacy(e.target.value, webPrefs.adBlockEnabled)}
+                onChange={(e) => void savePrivacy(e.target.value, webPrefs.adBlockEnabled, webPrefs.keepWebPageInBackground)}
               >
                 {TRACKING_LEVELS.map((l) => (
                   <option key={l.value} value={l.value}>{l.label}</option>
@@ -1670,12 +1670,28 @@ export function ModulesSettingsCard({ modules, onSetModuleEnabled, webPrefs, onS
                   checked={webPrefs.adBlockEnabled}
                   disabled={privacyBusy}
                   title={webPrefs.adBlockEnabled ? "Désactiver le bloqueur de publicités" : "Activer le bloqueur de publicités"}
-                  onChange={(v) => void savePrivacy(webPrefs.trackingLevel, v)}
+                  onChange={(v) => void savePrivacy(webPrefs.trackingLevel, v, webPrefs.keepWebPageInBackground)}
                 />
               </div>
             </div>
           </div>
-          <div className="text-[10.5px] text-faint mt-2">Appliqué après rechargement de l'onglet Web.</div>
+          <div className="flex items-center justify-between gap-3 rounded-[12px] border border-line bg-white/[0.02] px-3 py-2.5 mt-3" data-setting="keepWebPageInBackground">
+            <div className="min-w-0">
+              <div className="text-[12px] font-semibold">Conserver la page Web en arrière-plan</div>
+              <div className="text-[10.5px] text-faint mt-0.5 leading-relaxed">
+                Activé : la page, son historique et sa position restent en mémoire quand tu changes d'onglet. Désactivé : le navigateur intégré est libéré et le retour à l'onglet Web rouvre l'accueil.
+              </div>
+            </div>
+            <div data-testid="web-keep-toggle">
+              <Toggle
+                checked={webPrefs.keepWebPageInBackground !== false}
+                disabled={privacyBusy}
+                title={webPrefs.keepWebPageInBackground !== false ? "Libérer la page Web en arrière-plan" : "Conserver la page Web en arrière-plan"}
+                onChange={(v) => void savePrivacy(webPrefs.trackingLevel, webPrefs.adBlockEnabled, v)}
+              />
+            </div>
+          </div>
+          <div className="text-[10.5px] text-faint mt-2">Protection, bloqueur et conservation s'appliquent immédiatement ou après rechargement de l'onglet Web.</div>
         </div>
       )}
     </div>
@@ -1688,7 +1704,7 @@ export function SettingsPage(props: {
   modules?: ModuleInfo[];
   onSetModuleEnabled?: (id: string, enabled: boolean) => Promise<void>;
   webPrefs?: WebPrefs;
-  onSaveWebPrivacy?: (trackingLevel: string, adBlockEnabled: boolean) => Promise<void>;
+  onSaveWebPrivacy?: (trackingLevel: string, adBlockEnabled: boolean, keepWebPageInBackground: boolean) => Promise<void>;
   onEditGame: () => void;
   onOpenGameFolder: () => void;
   onSaveGame: (fields: { launchModdedArgs: string; launchVanillaArgs: string; steamAppId: number | null; steamMode: number; profileRoot: string }) => Promise<boolean>;

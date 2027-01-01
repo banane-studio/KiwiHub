@@ -22,6 +22,7 @@ public sealed class AppHost : Form, IBridgeHost
     private WebView2? _moduleWeb;
     private readonly SemaphoreSlim _moduleWebGate = new(1, 1);
     private Rectangle _moduleWebBounds = new(0, 0, 0, 0);
+    private readonly List<WebRecentItemDto> _moduleWebRecent = new();
     private bool _moduleWebVisible;
     private bool _moduleWebLoading;
     private string _moduleWebSafeUrl = "";
@@ -271,8 +272,21 @@ public sealed class AppHost : Form, IBridgeHost
             CanGoForward = core?.CanGoForward == true,
             Loading = _moduleWebLoading,
             Error = _moduleWebError,
-            BlockedRequests = _moduleWebBlockedRequests
+            BlockedRequests = _moduleWebBlockedRequests,
+            Recent = _moduleWebRecent.Select(r => new WebRecentItemDto { Url = r.Url, Title = r.Title, Domain = r.Domain }).ToList()
         };
+    }
+
+    private void RecordModuleWebVisit()
+    {
+        var safe = _moduleWebSafeUrl;
+        if (string.IsNullOrWhiteSpace(safe) || !ModuleWebPolicy.IsAllowed(safe)) return;
+        if (!Uri.TryCreate(safe, UriKind.Absolute, out var uri)) return;
+        string title = "";
+        try { title = _moduleWeb?.CoreWebView2?.DocumentTitle ?? ""; } catch { title = ""; }
+        _moduleWebRecent.RemoveAll(r => r.Url.Equals(uri.AbsoluteUri, StringComparison.OrdinalIgnoreCase));
+        _moduleWebRecent.Insert(0, new WebRecentItemDto { Url = uri.AbsoluteUri, Title = title, Domain = uri.Host });
+        if (_moduleWebRecent.Count > 20) _moduleWebRecent.RemoveRange(20, _moduleWebRecent.Count - 20);
     }
 
     private void DisposeModuleWeb(bool resetError = true, bool resetUi = true)
@@ -283,6 +297,7 @@ public sealed class AppHost : Form, IBridgeHost
         _moduleWebBlockedRequests = 0;
         _moduleWebAdBlockEnabled = true;
         _moduleWebTrackingLevel = WebPrivacy.DefaultLevel;
+        _moduleWebRecent.Clear();
         if (resetUi)
         {
             _moduleWebVisible = false;
@@ -455,7 +470,11 @@ public sealed class AppHost : Form, IBridgeHost
     private void OnModuleNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
         _moduleWebLoading = false;
-        if (e.IsSuccess) _moduleWebError = "";
+        if (e.IsSuccess)
+        {
+            _moduleWebError = "";
+            RecordModuleWebVisit();
+        }
         else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled && string.IsNullOrEmpty(_moduleWebError))
             _moduleWebError = "Chargement impossible.";
         NotifyModuleWebState();
@@ -636,6 +655,52 @@ public sealed class AppHost : Form, IBridgeHost
         return BuildModuleWebState();
     }
 
+    public WebStateDto WebShow()
+    {
+        if (IsDisposed) return new WebStateDto();
+        if (InvokeRequired)
+        {
+            try { return (WebStateDto)Invoke(new Func<WebStateDto>(WebShow))!; }
+            catch { return new WebStateDto(); }
+        }
+        if (!_bridge.IsModuleEnabled(ModuleRegistry.WebId)) return BuildModuleWebState();
+        if (_moduleWeb?.CoreWebView2 == null || !ModuleWebPolicy.IsAllowed(_moduleWebSafeUrl)) return BuildModuleWebState();
+        _moduleWebVisible = true;
+        PositionModuleWeb();
+        return BuildModuleWebState();
+    }
+
+    public WebStateDto WebGoHome()
+    {
+        if (IsDisposed) return new WebStateDto();
+        if (InvokeRequired)
+        {
+            try { return (WebStateDto)Invoke(new Func<WebStateDto>(WebGoHome))!; }
+            catch { return new WebStateDto(); }
+        }
+        _moduleWebVisible = false;
+        if (_moduleWeb != null)
+        {
+            try { _moduleWeb.Visible = false; } catch { }
+        }
+        _moduleWebSafeUrl = "";
+        _moduleWebLoading = false;
+        _moduleWebError = "";
+        return BuildModuleWebState();
+    }
+
+    public void WebRelease()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(WebRelease)); } catch { }
+            return;
+        }
+        DisposeModuleWeb();
+        NotifyModuleWebState();
+    }
+
     public void WebDisable()
     {
         if (IsDisposed) return;
@@ -745,6 +810,37 @@ public sealed class AppHost : Form, IBridgeHost
         var msg = "Le protocole nxm:// est déjà utilisé par un autre gestionnaire :\n\n" + currentHandler
                   + "\n\nRemplacer ce gestionnaire par KiwiHub pour les liens nxm:// ?\n(Modification dans HKCU uniquement, sans droits administrateur.)";
         return MessageBox.Show(this, msg, "KiwiHub - Protocole nxm://", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    public bool ConfirmInstallerLaunch(string fileName, string sha256)
+    {
+        var msg = "Lancer l'installeur téléchargé ?\n\n"
+                  + "Fichier : " + fileName + "\n"
+                  + "SHA256 : " + sha256 + "\n\n"
+                  + "KiwiHub ne sait pas ce que l'installeur modifie. Vérifie l'éditeur avant de l'ouvrir.\n"
+                  + "L'installeur s'exécutera avec tes droits Windows habituels.";
+        return MessageBox.Show(this, msg, "KiwiHub - Lancer l'installeur", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    public void LaunchInstaller(string path)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path ?? "");
+            if (!ModManager.Inside(ModPackages.DownloadsFolder, full) || !File.Exists(full)
+                || !string.Equals(Path.GetExtension(full), ".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                AppPaths.Log("Lancement installeur refuse : chemin non valide.");
+                return;
+            }
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = full,
+                WorkingDirectory = Path.GetDirectoryName(full) ?? ModPackages.DownloadsFolder,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex) { AppPaths.Log("Lancement installeur impossible : " + ex.Message); }
     }
 
     public bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs)

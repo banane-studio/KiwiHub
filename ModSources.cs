@@ -183,6 +183,9 @@ public static class HttpDownloader
     /// <summary>Point d'injection utilise uniquement par les auto-tests (simulation sans reseau). Toujours null en usage normal.</summary>
     internal static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TestSenderOverride;
 
+    /// <summary>Point d'injection de telechargement utilise uniquement par les auto-tests (simulation sans reseau).</summary>
+    internal static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TestDownloadSenderOverride;
+
     private static async Task<string> GetApiTextAsync(string url, CancellationToken ct, Action<HttpRequestMessage>? configure, long maxBytes, HttpClient client)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
@@ -604,7 +607,7 @@ public static class HttpDownloader
         var tmp = path + ".part";
         try
         {
-            using var resp = await SendNoRedirectAsync(uri, allowedHosts, ct, sender);
+            using var resp = await SendNoRedirectAsync(uri, allowedHosts, ct, sender ?? TestDownloadSenderOverride);
             if (!resp.IsSuccessStatusCode)
                 throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour le telechargement de {safe}.");
             if (verifyThunderstoreMd5)
@@ -618,14 +621,18 @@ public static class HttpDownloader
                 }
                 if (md5Expected == null) md5Expected = etagMd5;
             }
-            var total = resp.Content.Headers.ContentLength ?? (expectedSize > 0 ? expectedSize : -1);
+            var declaredLength = resp.Content.Headers.ContentLength;
+            if (declaredLength is long dl && dl < 0)
+                throw new InvalidDownloadException("Téléchargement invalide : taille annoncée invalide.");
+            var total = declaredLength ?? (expectedSize > 0 ? expectedSize : -1);
             if (total > hardMax)
                 throw new InvalidOperationException($"Fichier trop volumineux (limite {hardMax} octets).");
-            await using (var input = await resp.Content.ReadAsStreamAsync(ct))
-            await using (var output = File.Create(tmp))
+            long readTotal = 0;
+            try
             {
+                await using var input = await resp.Content.ReadAsStreamAsync(ct);
+                await using var output = File.Create(tmp);
                 var buffer = new byte[81920];
-                long readTotal = 0;
                 int n;
                 var lastReport = DateTime.UtcNow;
                 while ((n = await input.ReadAsync(buffer, ct)) > 0)
@@ -643,10 +650,16 @@ public static class HttpDownloader
                     }
                 }
             }
+            catch (Exception ex) when ((ex is IOException || ex is HttpRequestException) && ex is not OperationCanceledException)
+            {
+                throw new InvalidDownloadException($"Téléchargement invalide : téléchargement interrompu ou tronqué ({readTotal} octets reçus).");
+            }
+            if (declaredLength.HasValue && readTotal != declaredLength.Value)
+                throw new InvalidDownloadException($"Téléchargement invalide : fichier tronqué ({readTotal} octets reçus au lieu de {declaredLength.Value} annoncés).");
 
             var len = new FileInfo(tmp).Length;
             if (expectedSize > 0 && len != expectedSize)
-                throw new InvalidOperationException($"Taille inattendue ({len} au lieu de {expectedSize}) pour {safe}.");
+                throw new InvalidDownloadException($"Taille inattendue ({len} au lieu de {expectedSize}) pour {safe}.");
             if (mustVerify && !HashVerifier.HashesMatch(tmp, hashes, "telechargement"))
                 throw new InvalidOperationException($"empreinte SHA-1/SHA-512 invalide ou absente pour {safe}.");
 

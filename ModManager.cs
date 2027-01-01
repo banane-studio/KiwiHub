@@ -1,5 +1,8 @@
 using System.IO.Compression;
 using System.Text.Json;
+using SharpCompress.Archives;
+using SharpCompress.Common;
+using SharpCompress.Readers;
 
 namespace KiwiHub;
 
@@ -16,10 +19,11 @@ public static class ModManager
 
     internal static string? SafeRelative(string entryName)
     {
-        var rel = entryName.Replace('\\', '/').TrimStart('/');
-        if (rel.Length == 0 || rel.Contains(':') || rel.StartsWith('/')) return null;
-        var parts = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Any(p => p == ".." || p == ".")) return null;
+        var raw = (entryName ?? "").Replace('\\', '/');
+        // Refuse les chemins absolus (racine, lecteur Windows, UNC) avant toute normalisation.
+        if (raw.Length == 0 || raw.StartsWith('/') || raw.Contains(':')) return null;
+        var parts = raw.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0 || parts.Any(p => p == ".." || p == ".")) return null;
         return string.Join('\\', parts);
     }
 
@@ -133,7 +137,7 @@ public static class ModManager
         foreach (var entry in zip.Entries)
         {
             if (string.IsNullOrEmpty(entry.Name)) continue; // dossier
-            var name = entry.FullName.Replace('\\', '/').TrimStart('/');
+            var name = entry.FullName.Replace('\\', '/');
             if (strip != null && name.StartsWith(strip.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase)) name = name[strip.Length..];
             var rel = SafeRelative(name);
             if (rel == null)
@@ -167,6 +171,134 @@ public static class ModManager
             files.Add(rel);
         }
         return files;
+    }
+
+    internal static long CopyStreamLimited(Stream input, string dest, string entryName, long remainingTotal)
+    {
+        long written = 0;
+        using (input)
+        using (var output = File.Create(dest))
+        {
+            var buffer = new byte[81920];
+            int n;
+            while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                written += n;
+                if (written > MaxZipEntryBytes)
+                    throw new InvalidOperationException("Archive refusee : fichier decompresse trop volumineux (" + entryName + ").");
+                if (written > remainingTotal)
+                    throw new InvalidOperationException("Archive refusee : taille decompressee superieure a 2 Go.");
+                output.Write(buffer, 0, n);
+            }
+        }
+        return written;
+    }
+
+    /// <summary>Extrait une archive 7z/RAR avec les memes limites et protections que les ZIP (zip-slip, zip-bomb, liste blanche).</summary>
+    internal static List<string> ExtractSevenZipOrRar(string archivePath, ModPackageKind kind, string destRoot, LoaderLayout? layout, string? flatDirName)
+    {
+        layout ??= Loaders.BepInExIL2CPP;
+        var label = ModPackages.TypeLabel(kind);
+        var files = new List<string>();
+        Directory.CreateDirectory(destRoot);
+
+        using var archive = ArchiveFactory.OpenArchive(archivePath, new ReaderOptions { LeaveStreamOpen = false });
+        if (archive.IsEncrypted)
+            throw new ModPackageFormatException(label, $"Archive chiffrée non prise en charge (type détecté : {label}).");
+        var entries = archive.Entries.Where(e => !e.IsDirectory).ToList();
+        if (entries.Count > MaxZipEntries)
+            throw new InvalidOperationException($"Archive trop volumineuse (plus de {MaxZipEntries} entrees).");
+        if (entries.Any(e => e.IsEncrypted))
+            throw new ModPackageFormatException(label, $"Archive chiffrée non prise en charge (type détecté : {label}).");
+        long declared = 0;
+        foreach (var e in entries)
+        {
+            if (e.Size > MaxZipEntryBytes)
+                throw new InvalidOperationException("Archive refusee : fichier decompresse trop volumineux (" + e.Key + ").");
+            declared += e.Size;
+            if (declared > MaxZipTotalBytes)
+                throw new InvalidOperationException("Archive refusee : taille decompressee superieure a 2 Go.");
+            if (e.CompressedSize > 0 && e.Size > MaxZipRatioBytes && e.Size / Math.Max(1, e.CompressedSize) > MaxZipRatio)
+                throw new InvalidOperationException("Archive refusee : taux de compression anormal (zip-bomb) sur " + e.Key + ".");
+        }
+
+        var relNames = entries.Select(e => (e.Key ?? "").Replace('\\', '/').TrimStart('/').Replace('/', '\\'))
+            .Where(n => n.Length > 0 && !n.EndsWith('\\')).ToList();
+        var dirTops = relNames.Where(n => n.Contains('\\')).Select(n => n.Split('\\')[0])
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        string? strip = null;
+        if (dirTops.Count == 1 && !IsKnownTop(layout, dirTops[0]))
+        {
+            var prefix = dirTops[0] + "\\";
+            bool revealsKnown = relNames.Any(n =>
+            {
+                if (!n.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+                var inner = n[prefix.Length..];
+                if (inner.Length == 0 || (!inner.Contains('\\') && IsMetadata(inner))) return false;
+                return layout.IsAllowed(MapEntry(layout, inner));
+            });
+            if (revealsKnown) strip = prefix;
+        }
+        bool keepManifest = layout.Id == Loaders.MelonLoader.Id && flatDirName != null
+            && !relNames.Any(n => layout.IsAllowed(MapEntry(layout, n)));
+
+        long totalActual = 0;
+        foreach (var entry in entries)
+        {
+            var name = (entry.Key ?? "").Replace('\\', '/');
+            if (strip != null && name.StartsWith(strip.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase)) name = name[strip.Length..];
+            var rel = SafeRelative(name);
+            if (rel == null)
+            {
+                AppPaths.Log("Entree archive refusee (" + label + ")");
+                throw new InvalidOperationException("Chemin dangereux dans l'archive (" + label + ").");
+            }
+            if (!rel.Contains('\\') && !(keepManifest && rel.Equals("manifest.json", StringComparison.OrdinalIgnoreCase)) && IsMetadata(rel)) continue;
+            rel = MapEntry(layout, rel);
+            if (!layout.IsAllowed(rel))
+            {
+                if (flatDirName != null) rel = Path.Combine(layout.FlatDir(flatDirName), rel);
+                else continue;
+            }
+            var dest = Full(destRoot, rel);
+            if (!Inside(destRoot, dest)) throw new InvalidOperationException("Chemin hors du dossier cible : " + rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            try
+            {
+                totalActual += CopyStreamLimited(entry.OpenEntryStream(), dest, entry.Key ?? rel, MaxZipTotalBytes - totalActual);
+            }
+            catch
+            {
+                try { if (File.Exists(dest)) File.Delete(dest); } catch { }
+                throw;
+            }
+            files.Add(rel);
+        }
+        return files;
+    }
+
+    /// <summary>Extrait une archive ZIP/7z/RAR vers destRoot ; toute archive invalide produit un message clair avec le type detecte.</summary>
+    internal static List<string> ExtractPackage(string archivePath, ModPackageKind kind, string destRoot, LoaderLayout? layout = null, string? flatDirName = null)
+    {
+        layout ??= Loaders.BepInExIL2CPP;
+        var label = ModPackages.TypeLabel(kind);
+        try
+        {
+            return kind switch
+            {
+                ModPackageKind.Zip => ExtractZip(archivePath, destRoot, layout, flatDirName),
+                ModPackageKind.SevenZip or ModPackageKind.Rar => ExtractSevenZipOrRar(archivePath, kind, destRoot, layout, flatDirName),
+                _ => throw new ModPackageFormatException(label, $"Mod téléchargé mais format non pris en charge / archive invalide (type détecté : {label}).")
+            };
+        }
+        catch (ModPackageFormatException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+        {
+            throw new ModPackageFormatException(label, $"Mod téléchargé mais format non pris en charge / archive invalide (type détecté : {label}). Détail : {ex.Message}");
+        }
     }
 
     public static List<string> TopLevelZipEntries(string zipPath)
@@ -268,10 +400,48 @@ public static class ModManager
             var zipPath = await source.DownloadAsync(ver, fileName, ver.FileSize, progressPct, ct);
 
             List<string> files;
-            if (layout.IsMinecraft)
+            var isMinecraft = layout.IsMinecraft;
+            if (isMinecraft)
+            {
                 files = InstallMinecraftFile(zipPath, fileName, profileDir, layout);
+            }
             else
-                files = ExtractZip(zipPath, profileDir, layout, flatDirName: mod.Name);
+            {
+                var kind = ModPackages.Detect(zipPath);
+                if (kind == ModPackageKind.Installer)
+                {
+                    var artifact = ModPackages.StoreInstaller(zipPath, fileName);
+                    AppPaths.Log($"Installeur détecté pour {mod.Name} : conservé dans downloads ({artifact.FileName}, {artifact.SizeBytes} octets), aucun lancement automatique.");
+                    throw new InstallerDetectedException(artifact);
+                }
+                if (kind == ModPackageKind.Html)
+                {
+                    ModPackages.DeleteQuietly(zipPath);
+                    throw new ModPackageFormatException(ModPackages.TypeHtml, "Téléchargement invalide : page HTML reçue au lieu d'un mod (type détecté : HTML).", "invalid");
+                }
+                if (kind == ModPackageKind.Empty)
+                {
+                    ModPackages.DeleteQuietly(zipPath);
+                    throw new ModPackageFormatException(ModPackages.TypeEmpty, "Téléchargement invalide : fichier vide (type détecté : VIDE).", "invalid");
+                }
+                if (kind == ModPackageKind.Unknown)
+                {
+                    ModPackages.DeleteQuietly(zipPath);
+                    throw new ModPackageFormatException(ModPackages.TypeUnknown, "Mod téléchargé mais format non pris en charge / archive invalide (type détecté : INCONNU).");
+                }
+                try
+                {
+                    files = ExtractPackage(zipPath, kind, profileDir, layout, flatDirName: mod.Name);
+                }
+                catch (ModPackageFormatException)
+                {
+                    ModPackages.DeleteQuietly(zipPath);
+                    throw;
+                }
+                if (files.Count == 0)
+                    throw new ModPackageFormatException(ModPackages.TypeLabel(kind),
+                        $"Mod téléchargé mais format non pris en charge / archive invalide (type détecté : {ModPackages.TypeLabel(kind)}). Aucun fichier installable dans {mod.Name} {ver.Version} (structure inattendue).");
+            }
 
             if (files.Count == 0)
                 throw new InvalidOperationException($"Aucun fichier installable dans {mod.Name} {ver.Version} (structure inattendue).");
