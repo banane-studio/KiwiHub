@@ -12,6 +12,7 @@ public interface IBridgeHost
     string? PickSaveZip(string suggestedName);
     string? PickOpenZip();
     string? PickModFile();
+    string[] PickModFiles() => Array.Empty<string>();
     string? PickSaveShare(string suggestedName);
     string? PickOpenShare();
     void OpenFolder(string path);
@@ -366,7 +367,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.20.3";
+    public const string AppVersion = "0.20.4";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -448,6 +449,8 @@ public sealed partial class AppBridge
 
     private async Task<object> DispatchAsync(string cmd, JsonElement a)
     {
+        if (cmd.StartsWith("localFiles", StringComparison.Ordinal))
+            return await DispatchLocalFilesAsync(cmd, a);
         switch (cmd)
         {
             case "init":
@@ -666,7 +669,10 @@ public sealed partial class AppBridge
                 var name = HttpDownloader.SafeFileName(ArgStr(a, "name"));
                 var b64 = ArgStr(a, "dataBase64");
                 var ext = Path.GetExtension(name).ToLowerInvariant();
-                if (ext != ".zip" && ext != ".jar" && ext != ".dll") throw new InvalidOperationException("Fichier non pris en charge (formats acceptés : .zip, .jar, .dll).");
+                if (ext != ".zip" && ext != ".7z" && ext != ".rar" && ext != ".jar" && ext != ".dll")
+                    throw new InvalidOperationException(ext == ".exe"
+                        ? "Les exécutables (.exe) ne sont jamais lancés ni importés. Utilise l'archive du mod (ZIP, 7z, RAR) ou sa DLL."
+                        : "Fichier non pris en charge (formats acceptés : .zip, .7z, .rar, .jar, .dll).");
                 byte[] bytes;
                 try { bytes = Convert.FromBase64String(b64); } catch { throw new InvalidOperationException("Fichier illisible."); }
                 if (bytes.Length == 0) throw new InvalidOperationException("Fichier vide.");
@@ -681,6 +687,38 @@ public sealed partial class AppBridge
                     return new ImportDropResultDto { Imported = res.Imported, Error = res.Error, State = res.State };
                 }
                 finally { try { Directory.Delete(tmpDir, true); } catch { } }
+            }
+
+            case "importDroppedFolder":
+            {
+                var folderName = ArgStr(a, "name");
+                if (!LocalFiles.IsSafeName(folderName, out var safeFolder, out _)) throw new InvalidOperationException("Nom de dossier invalide.");
+                if (!a.TryGetProperty("files", out var filesEl) || filesEl.ValueKind != JsonValueKind.Array || filesEl.GetArrayLength() == 0)
+                    throw new InvalidOperationException("Dossier vide.");
+                if (filesEl.GetArrayLength() > 300) throw new InvalidOperationException("Dossier trop volumineux (300 fichiers max par glisser-déposer).");
+                var tmpRoot = Path.Combine(Path.GetTempPath(), "kiwihub-drop-" + Guid.NewGuid().ToString("N"));
+                var baseDir = Path.Combine(tmpRoot, safeFolder);
+                long total = 0;
+                try
+                {
+                    Directory.CreateDirectory(baseDir);
+                    foreach (var f in filesEl.EnumerateArray())
+                    {
+                        if (!LocalFiles.TryDropRelative(ArgStr(f, "path"), out var safeRel)) throw new InvalidOperationException("Chemin de dossier refusé.");
+                        byte[] bytes;
+                        try { bytes = Convert.FromBase64String(ArgStr(f, "dataBase64")); } catch { throw new InvalidOperationException("Fichier illisible."); }
+                        total += bytes.Length;
+                        if (total > 64L * 1024 * 1024) throw new InvalidOperationException("Dossier trop volumineux (64 Mo max par glisser-déposer).");
+                        var dest = Path.Combine(baseDir, safeRel);
+                        if (!ModManager.Inside(baseDir, dest)) throw new InvalidOperationException("Chemin de dossier refusé.");
+                        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                        File.WriteAllBytes(dest, bytes);
+                    }
+                    if (total == 0) throw new InvalidOperationException("Dossier vide.");
+                    var res = await ImportLocalPathsAsync(new[] { baseDir });
+                    return new ImportDropResultDto { Imported = res.Imported, Error = res.Error, State = res.State };
+                }
+                finally { try { Directory.Delete(tmpRoot, true); } catch { } }
             }
 
             case "importLocalFile":

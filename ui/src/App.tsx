@@ -30,6 +30,7 @@ import {
   UserRound
 } from "lucide-react";
 import { call, hasHost, on } from "./bridge";
+import { banane } from "./banane";
 import type { AppState, AppUpdateInfo, CatalogPayload, CatalogSearchRequest, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmInstaller, NexusNxmResult, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
 import CatalogPage from "./CatalogPage";
 import GameConsole from "./GameConsole";
@@ -196,6 +197,7 @@ function fallbackCopy(text: string): void {
 
 export default function App() {
   const [state, setState] = useState<AppState | null>(null);
+  const [localTick, setLocalTick] = useState(0);
   const [bootError, setBootError] = useState<string | null>(null);
   const [page, setPage] = useState<PageId>("discover");
   const pages = useMemo(() => {
@@ -718,28 +720,120 @@ export default function App() {
         r.onerror = () => reject(new Error("Lecture impossible"));
         r.readAsDataURL(b);
       });
+    const entryFile = (entry: FileSystemEntry) =>
+      new Promise<File | null>((resolve) => {
+        if (!entry.isFile) {
+          resolve(null);
+          return;
+        }
+        (entry as FileSystemFileEntry).file(
+          (f) => resolve(f),
+          () => resolve(null)
+        );
+      });
+    const readBatch = (reader: FileSystemDirectoryReader) =>
+      new Promise<FileSystemEntry[]>((resolve) => reader.readEntries((batch) => resolve(batch), () => resolve([])));
+    const collectDirectory = async (dir: FileSystemDirectoryEntry, prefix: string, out: { path: string; file: File }[], depth: number): Promise<boolean> => {
+      if (depth > 8) return false;
+      const reader = dir.createReader();
+      while (true) {
+        const batch = await readBatch(reader);
+        if (batch.length === 0) break;
+        for (const child of batch) {
+          if (child.isDirectory) {
+            if (!(await collectDirectory(child as FileSystemDirectoryEntry, prefix + child.name + "/", out, depth + 1))) return false;
+          } else if (child.isFile) {
+            if (out.length >= 300) return false;
+            const f = await entryFile(child);
+            if (!f) return false;
+            out.push({ path: prefix + child.name, file: f });
+          }
+        }
+      }
+      return true;
+    };
     const onDrop = async (e: DragEvent) => {
       if (!hasFiles(e)) return;
       e.preventDefault();
-      const files = Array.from(e.dataTransfer?.files ?? []);
-      for (const f of files.slice(0, 5)) {
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      const entries: FileSystemEntry[] = [];
+      for (const it of Array.from(dt.items ?? [])) {
+        if (it.kind !== "file") continue;
+        const en = it.webkitGetAsEntry?.();
+        if (en) entries.push(en);
+      }
+      const handleFile = async (f: File) => {
         try {
           if (f.size > 128 * 1024 * 1024) {
             toast("error", "Fichier trop volumineux", f.name + " dépasse 128 Mo.");
-            continue;
+            return;
           }
-          const b64 = await blobToBase64(f.slice ? f.slice(0, f.size) : f);
+          const b64 = await blobToBase64(f);
           const res = await call<{ imported: string[]; error?: string | null; state: AppState }>("importDropped", { name: f.name, dataBase64: b64 });
           if (res.state) setState(res.state);
           if (res.imported.length > 0) {
             toast("success", res.imported.length === 1 ? "Mod importé" : `${res.imported.length} mods importés`, res.imported.join(", "));
-            if (res.error) toast("error", "Import partiel", res.error);
+            if (res.error) toast("warning", "Import partiel", res.error);
             await loadInstalled(false);
+            setLocalTick((t) => t + 1);
           } else if (res.error) {
             toast("error", "Import impossible", res.error);
           }
         } catch (err: any) {
           toast("error", "Import impossible", f.name + " : " + (err?.message ?? "erreur"));
+        }
+      };
+      if (entries.length === 0) {
+        const files = Array.from(dt.files ?? []);
+        if (files.length > 5) toast("warning", "Trop de fichiers déposés", "5 fichiers maximum à la fois (ou dépose un dossier).");
+        for (const f of files.slice(0, 5)) await handleFile(f);
+        return;
+      }
+      let fileCount = 0;
+      for (const entry of entries) {
+        if (entry.isDirectory) {
+          const dir = entry as FileSystemDirectoryEntry;
+          const out: { path: string; file: File }[] = [];
+          const ok = await collectDirectory(dir, "", out, 0);
+          if (!ok) {
+            toast("error", "Dossier trop volumineux", `${dir.name} dépasse les limites du glisser-déposer (300 fichiers, 8 niveaux). Utilise « Importer un dossier ».`);
+            continue;
+          }
+          if (out.length === 0) {
+            toast("warning", "Dossier vide", dir.name);
+            continue;
+          }
+          let total = 0;
+          for (const item of out) total += item.file.size;
+          if (total > 64 * 1024 * 1024) {
+            toast("error", "Dossier trop volumineux", `${dir.name} dépasse 64 Mo (glisser-déposer). Utilise « Importer un dossier ».`);
+            continue;
+          }
+          try {
+            const files: { path: string; dataBase64: string }[] = [];
+            for (const item of out) files.push({ path: item.path, dataBase64: await blobToBase64(item.file) });
+            const res = await call<{ imported: string[]; error?: string | null; state: AppState }>("importDroppedFolder", { name: dir.name, files });
+            if (res.state) setState(res.state);
+            if (res.imported.length > 0) {
+              toast("success", `Dossier importé : ${dir.name}`, res.imported.join(", "));
+              if (res.error) toast("warning", "Import partiel", res.error);
+              await loadInstalled(false);
+              setLocalTick((t) => t + 1);
+            } else if (res.error) {
+              toast("error", "Import impossible", res.error);
+            }
+          } catch (err: any) {
+            toast("error", "Import impossible", dir.name + " : " + (err?.message ?? "erreur"));
+          }
+        } else if (entry.isFile) {
+          if (fileCount >= 5) {
+            toast("warning", "Trop de fichiers déposés", "5 fichiers maximum à la fois (ou dépose un dossier).");
+            break;
+          }
+          fileCount++;
+          const f = await entryFile(entry);
+          if (f) await handleFile(f);
         }
       }
     };
@@ -927,8 +1021,9 @@ export default function App() {
         if (r.imported.length > 0) {
           toast("success", r.imported.length === 1 ? "Mod importé" : `${r.imported.length} mods importés`, r.imported.join(", "));
           await loadInstalled(false);
+          setLocalTick((t) => t + 1);
         }
-        if (r.error) toast("error", "Import partiel", r.error);
+        if (r.error) toast(r.imported.length > 0 ? "warning" : "error", r.imported.length > 0 ? "Import partiel" : "Import impossible", r.error);
       } catch (e: any) {
         toast("error", "Import impossible", e?.message);
       }
@@ -1272,6 +1367,7 @@ export default function App() {
       setState(s);
       setInstalled(inst);
       setUpdates(null);
+      setLocalTick((t) => t + 1);
     },
     []
   );
@@ -1609,7 +1705,7 @@ export default function App() {
         <main className="flex-1 min-h-0 overflow-y-auto px-7 py-5">
           {appUpdate?.available && (
             <div data-update-banner className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-card px-4 py-2.5 text-[12.5px]">
-              <RefreshCw size={14} className="text-accent shrink-0" />
+              <img src={banane.badgeEclair} alt="" draggable={false} data-asset="update-badge" className="w-[24px] h-[24px] object-contain shrink-0 select-none" />
               <span className="font-semibold whitespace-nowrap">Version {appUpdate.latestVersion} disponible</span>
               {!appUpdate.downloadable && appUpdate.message && <span className="text-muted min-w-0 flex-1">{appUpdate.message}</span>}
               <span className="flex-1" />
@@ -1740,12 +1836,16 @@ export default function App() {
                 game={game}
                 profile={activeProfile}
                 installed={installed}
+                refreshTick={localTick}
                 onImportFile={() => void importLocal(false)}
                 onImportFolder={() => void importLocal(true)}
                 onExportProfile={() => activeProfile && void exportProfile(activeProfile)}
                 onImportProfile={() => void importProfile()}
                 onUninstall={uninstall}
-                onRefresh={() => void loadInstalled(false)}
+                onRefresh={() => {
+                  void loadInstalled(false);
+                  setLocalTick((t) => t + 1);
+                }}
                 onToast={toast}
                 onImported={applyImported}
                 onStateChanged={() => void refreshAll()}
@@ -1898,6 +1998,7 @@ export default function App() {
           title={`Nouveautés de KiwiHub ${state.version}`}
           width={680}
           onClose={() => void closeAppNotes()}
+          icon={<img src={banane.stickerIdee} alt="" draggable={false} data-asset="notes-idee" className="w-9 h-9 object-contain shrink-0 select-none" />}
           footer={
             <button type="button" className="btn btn-primary" data-action="close-app-notes" onClick={() => void closeAppNotes()}>
               Fermer
@@ -1915,6 +2016,7 @@ export default function App() {
           title={`Nouveautés de KiwiHub ${appUpdate.latestVersion ?? ""}`}
           width={680}
           onClose={() => setShowUpdateNotes(false)}
+          icon={<img src={banane.stickerIdee} alt="" draggable={false} data-asset="update-notes-idee" className="w-9 h-9 object-contain shrink-0 select-none" />}
           footer={
             <button type="button" className="btn btn-primary" onClick={() => setShowUpdateNotes(false)}>
               Fermer
@@ -2154,6 +2256,7 @@ function OnboardingModal({
       }
     >
       <div className="flex flex-col gap-2.5">
+        <img src={banane.banniere} alt="" draggable={false} data-asset="onboarding-banner" className="w-full h-auto max-h-[104px] object-contain rounded-[10px] border border-line/70 select-none" />
         {steps.map((s) => (
           <div key={s.n} className="rounded-[12px] border border-line bg-white/[0.02] px-3.5 py-3 flex items-start gap-3">
             <span className="w-[24px] h-[24px] rounded-full bg-kiwi/12 border border-kiwi/25 text-kiwi text-[12px] font-extrabold flex items-center justify-center shrink-0 mt-[1px]">{s.n}</span>

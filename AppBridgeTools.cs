@@ -724,7 +724,7 @@ public sealed partial class AppBridge
                 var lst = UnityLoaders.Check(g, pname ?? "", dir);
                 if (lst.Status == "ok") Add("loader", "ok", "Loader installé", $"{layout.DisplayName}" + (lst.InstalledVersion.Length > 0 ? $" {lst.InstalledVersion}" : "") + " — complet et injecté dans le dossier du jeu.");
                 else if (lst.Status == "missing") Add("loader", "error", $"Loader {layout.DisplayName} absent", "Le loader n'est pas installé dans le profil : installe-le depuis Mods installés → Loader du profil (ou le pack loader du catalogue).");
-                else if (lst.Status == "mismatch") Add("loader", "error", $"Mauvais loader ({UnityLoaders.DisplayNameOf(lst.DetectedLoader)})", lst.Message);
+                else if (lst.Status == "mismatch") Add("loader", "error", $"Mauvais loader ({(lst.VariantName.Length > 0 ? lst.VariantName : UnityLoaders.DisplayNameOf(lst.DetectedLoader))})", lst.Message);
                 else Add("loader", "warn", $"Loader {layout.DisplayName} incomplet", lst.Message + " Répare-le depuis Mods installés → Loader du profil.");
             }
             else if (!g.IsMinecraft && layout.Id != Loaders.None.Id)

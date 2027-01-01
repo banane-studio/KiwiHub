@@ -1,4 +1,4 @@
-﻿KiwiHub 0.20.3 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
+﻿KiwiHub 0.20.4 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -13,7 +13,31 @@ Module Web : profil WebView2 separe dans %LOCALAPPDATA%\KiwiHub\WebView2Modules\
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
 Telechargements : dossier downloads de KiwiHub (les installeurs EXE detectes y sont conserves, jamais lances automatiquement).
 
-Nouveautés 0.20.3
+Nouveautés 0.20.4
+-----------------
+- Loader BepInEx 6 : vérification par variante réelle (BepInEx 5 Mono, BepInEx 6 Mono, BepInEx 6 IL2CPP, fichiers communs BepInEx 6, MelonLoader). Fini le faux « Loader BepInEx 6 IL2CPP incomplet » : seuls les fichiers attendus par la variante du profil sont contrôlés. doorstop_config.ini est lu avec target_assembly (Doorstop 4) comme avec targetAssembly (anciens packs 5.4.21xx).
+- Réparation du loader : Doorstop remplace aussi doorstop_config.ini, .doorstop_version et winhttp.dll (sauvegarde puis copie depuis le profil) ; les anciens packs loader du profil sont retirés avant réinstallation.
+- Lancement : la vérification « loader présent » utilise la même détection par variante ; un profil BepInEx 6 IL2CPP correctement installé n'est plus bloqué à tort.
+- Gestionnaire de fichiers dans « Mods locaux » : vue Liste ou Arborescence, recherche, filtres type/état, tri, multi-sélection, clavier (Suppr, F2, Ctrl+A, Entrée), nouveau dossier, renommer, déplacer, copier, activer/désactiver (.disabled), supprimer vers la Corbeille Windows. Conflits : Annuler, Conserver les deux (2), (3)… ou Remplacer, jamais d'écrasement silencieux. Fichiers verrouillés (jeu en cours) : message clair, fichier intact.
+- Import local : archives 7z et RAR en plus des ZIP, dépôt d'un dossier (300 fichiers, 64 Mo, 8 niveaux max), installeur EXE refusé clairement et jamais lancé. Les commandes localFiles* restent absentes du WebView2 isolé du module Web.
+- Interface enrichie avec les assets Banane Asset Library intégrés hors ligne : poses de la mascotte (états vides, chargements), icônes de toasts, bannière d'accueil (onboarding), illustrations du Guide, icônes des Réglages, carte À propos, notes de version, bannière de mise à jour. PNG compressés, métadonnées supprimées, aucune référence distante.
+- Version 0.20.4.
+
+Assets Banane 0.20.4 (ui/src/assets/mascot, intégrés dans l'exe, aucune URL distante)
+----------------------------------------------------------------------------------------
+Famille                         Fichiers  Source (assets-out)                 Poids
+Poses mascotte (<=320 px)       8         char-01..06,08,09 (PNG)              948 Ko
+Icônes in-app (96 px)           21        inapp-icon-01..24 (PNG)              338 Ko
+Stickers (128 px)               4         sticker-01,07,08,11 (PNG)           119 Ko
+Badges (128 px)                 4         ui-badge-01,04,05,08 (PNG)            91 Ko
+Décoration                      2         ui-mini-bananes, ui-banner-02         141 Ko
+Total nouveaux                  39                                             1 636 Ko
+Déjà intégrés 0.20.3            7         avatars, char-question/salut,         507 Ko
+                                          emote-reflexion
+- Les PNG sont réencodés sans métadonnée (iTXt/tEXt/eXIf supprimées), redimensionnés <= 512 px
+  (sauf la bannière 716x136), et servis uniquement depuis l'exe (imports Vite locaux).
+
+Nouveautes 0.20.3
 -----------------
 - Téléchargements nxm:// : détection du type réel du fichier (ZIP, 7z, RAR, installeur EXE, page HTML, fichier vide, archive invalide ou tronquée).
 - ZIP : installation inchangée. 7z et RAR : pris en charge via SharpCompress, avec liste blanche par loader, refus du zip-slip et des chemins absolus, limite de 20 000 entrées, 512 Mo par fichier, 2 Go au total, 64 Mo de ratio, taux de compression maximal 200 ; archives chiffrées refusées.
@@ -339,7 +363,7 @@ Auto-tests
 - --selftest-mc          : 31 OK (Modrinth, CurseForge, dependances, versions).
 - --selftest-games       : 130 OK (detection des jeux, scan, catalogues, filtres).
 - --selftest-scan        : 31 OK (communaute Thunderstore, faux candidats, doublons).
-- --selftest-bridge      : 270 OK (pont UI : etat, profils, lancement, Java, Mod Doctor, corbeille, stats, diagnostic,
+- --selftest-bridge      : 312 OK (pont UI : etat, profils, lancement, Java, Mod Doctor, corbeille, stats, diagnostic,
                             editeur de configs + .bak, packs, assistant de crash, collections, import/export .mrpack
                             valide / hash altere / chemin interdit, pre-telechargement, recherche universelle,
                             versions de loader, apercu de migration, comparaison de profils ; 0.13 : sauvegardes de
@@ -351,15 +375,19 @@ Auto-tests
                             conserves), option autoCheckUpdates desactivee par defaut / persistee, stats et
                             nettoyage du cache WebView2 ; 0.20 : MD5 Thunderstore, MAJ KiwiHub simulees (API, SHA256,
                             liste blanche d'hotes, redirections, notes de version, restauration apres echec,
-                            absence de jeton ; 0.20.1 : liste blanche a 3 hotes (dont release-assets) en egalite stricte, hotes usurpes / http / port inattendu refuses, redirection GitHub suivie, max 5 redirections, restauration apres echec ; 0.20.2 : helper copie dans un dossier temporaire dedie avec chemin et SHA256 verifies, processus reel de remplacement, nettoyage du dossier temporaire, echec -> restauration + relance de l'ancienne version + message clair ; 0.20.3 : detection ZIP/7z/RAR/EXE/HTML/vide/inconnu, extraction 7z/RAR, zip-slip et plafond 20 000 entrees, archive corrompue, troncature Content-Length, pipeline nxm simule (ZIP/7z/RAR/HTML/tronque/inconnu), installeur jamais lance automatiquement (dossier downloads, SHA256, alteration, confirmation, lancement unique), aucune fuite de cle ou d'URL signee, conservation de la page Web, pages recentes filtrees et limitees a 20, reglage persiste et liberation memoire).
+                            absence de jeton ; 0.20.1 : liste blanche a 3 hotes (dont release-assets) en egalite stricte, hotes usurpes / http / port inattendu refuses, redirection GitHub suivie, max 5 redirections, restauration apres echec ; 0.20.2 : helper copie dans un dossier temporaire dedie avec chemin et SHA256 verifies, processus reel de remplacement, nettoyage du dossier temporaire, echec -> restauration + relance de l'ancienne version + message clair ; 0.20.3 : detection ZIP/7z/RAR/EXE/HTML/vide/inconnu, extraction 7z/RAR, zip-slip et plafond 20 000 entrees, archive corrompue, troncature Content-Length, pipeline nxm simule (ZIP/7z/RAR/HTML/tronque/inconnu), installeur jamais lance automatiquement (dossier downloads, SHA256, alteration, confirmation, lancement unique), aucune fuite de cle ou d'URL signee, conservation de la page Web, pages recentes filtrees et limitees a 20, reglage persiste et liberation memoire ; 0.20.4 : variantes reelles BepInEx 5/6 Mono/6 IL2CPP/MelonLoader, fichiers manquants cibles, doorstop jeu remplace avec sauvegarde, lecture target_assembly/targetAssembly, mismatch docteur, HasLoader, gestionnaire de fichiers localFiles* (liste, mkdir, conflits Annuler/Conserver/Remplacer, noms et chemins interdits, jonction refusee, copie/renommage/deplacement, activer/desactiver fichier et dossier, reveal, verrou, corbeille Windows, imports 7z/RAR et dossier, refus EXE, jar hors MC, isolement module Web)).
 - --selftest-minecraft   : 9 OK (versions, Java requis, commandes de lancement, Quick Play).
 - --selftest-java        : 15 OK (correspondances majeur/composant, chemins, SHA-1, manifeste officiel Mojang,
                             installation reelle, detection, Java force, desinstallation refusee hors KiwiHub).
-- Vérification E2E sur l'exe local 0.20.3 (mode portable) : parcours existant, onglet Web isolé, mises à jour
-  KiwiHub et nouveaux parcours 0.20.3 (installeur jamais lancé automatiquement, conservation de la page Web,
-  pages récentes, XSS) OK, 0 échec, 0 erreur JS. Test réel du helper en processus séparé dans --selftest-bridge
-  (copie temporaire dédiée, chemin et SHA256 vérifiés, remplacement, nettoyage du dossier temporaire,
-  échec -> restauration + relance + message clair).
+- Vérification E2E sur l'exe local 0.20.4 (mode portable) : parcours existant, onglet Web isolé, mises à jour
+  KiwiHub, parcours 0.20.3 (installeur jamais lancé automatiquement, conservation de la page Web, pages récentes,
+  XSS) et nouveaux parcours 0.20.4 (modale notes 0.20.4, onboarding Banane, loader BepInEx 6 IL2CPP complet puis
+  rendu incomplet et réparé via l'interface, gestionnaire de fichiers Mods locaux avec activation, dossier, copie,
+  conflit conservé, renommage et Corbeille Windows, Guide et carte À propos enrichis, toast Banane) OK, 0 échec,
+  0 erreur JS. Le lancement non bloqué avec un loader complet est vérifié par --selftest-bridge (HasLoader et
+  LaunchCheck). Test réel du helper de mise à jour en processus séparé dans --selftest-bridge (copie temporaire
+  dédiée, chemin et SHA256 vérifiés, remplacement, nettoyage du dossier temporaire, échec -> restauration +
+  relance + message clair).
 - --launch=<jeu>/<profil> : lancement direct sans interface (utilise par le raccourci Bureau).
 
 Minecraft : notes
@@ -377,6 +405,8 @@ Developpement
 - Application : dotnet build KiwiHub.csproj -c Release ; publish single-file win-x64 dans dist\.
 - Pont UI : AppBridge.cs (commandes JSON) ; hote WebView2 : AppHost.cs ; ressources servies depuis l'exe (aucun fichier externe).
 - Ancienne interface WinForms : dossier legacy-winforms\ (hors compilation, reference).
+- Tests/E2E : KIWIHUB_INSTANCE_TAG isole le mutex d'instance unique et KIWIHUB_WEBVIEW_DATA le dossier WebView2
+  pour lancer des copies de test a cote d'une instance reelle sans la perturber.
 
 Onglets
 -------

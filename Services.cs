@@ -643,7 +643,11 @@ public static class LaunchCheck
             return list;
         }
         if (!HasLoader(profileDir, layout))
-            list.Add($"Le loader {layout.DisplayName} n'est pas installé dans le profil « {Path.GetFileName(profileDir)} » (installe le pack depuis le catalogue).");
+        {
+            var det = UnityLoaders.DetectVariant(profileDir);
+            var found = det.Variant.Length > 0 ? $" (variante détectée : {UnityLoaders.VariantName(det.Variant)})" : "";
+            list.Add($"Le loader {layout.DisplayName} est absent ou incomplet dans le profil « {Path.GetFileName(profileDir)} »{found} : installe ou répare le pack depuis Mods installés (le lancement reste possible).");
+        }
         if (active.Count == 0) list.Add("Aucun mod actif dans ce profil : le jeu se lancera sans mods.");
         else
         {
@@ -653,21 +657,13 @@ public static class LaunchCheck
         return list;
     }
 
+    /// <summary>Vrai si le profil contient une variante de loader complete (BepInEx 5/6 Mono, BepInEx 6 IL2CPP, MelonLoader).</summary>
     public static bool HasLoader(string profileDir, LoaderLayout layout)
     {
         try
         {
-            if (layout.Id == Loaders.MelonLoader.Id)
-            {
-                var dir = Path.Combine(profileDir, "MelonLoader");
-                return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.dll", SearchOption.AllDirectories).Any();
-            }
-            if (layout.IsBepInEx)
-            {
-                var core = Path.Combine(profileDir, layout.CoreDir);
-                return Directory.Exists(core) && Directory.EnumerateFiles(core, "*.dll", SearchOption.TopDirectoryOnly).Any();
-            }
-            return true;
+            if (!layout.InjectsGameDir) return true;
+            return UnityLoaders.IsComplete(profileDir, layout);
         }
         catch { return false; }
     }
@@ -1599,6 +1595,9 @@ public static class SelfTest
             Check(sb, ref errors, "pre-verification : aucun mod actif signale", p1.Any(p => p.Contains("Aucun mod actif")), "");
             Directory.CreateDirectory(Path.Combine(profile, "BepInEx", "core"));
             File.WriteAllText(Path.Combine(profile, "BepInEx", "core", "BepInEx.Preloader.dll"), "x");
+            File.WriteAllText(Path.Combine(profile, "BepInEx", "core", "BepInEx.dll"), "x");
+            File.WriteAllText(Path.Combine(profile, "winhttp.dll"), "x");
+            File.WriteAllText(Path.Combine(profile, "doorstop_config.ini"), "target_assembly=BepInEx\\core\\BepInEx.Preloader.dll\n");
             Directory.CreateDirectory(Path.Combine(profile, "BepInEx", "plugins"));
             InstalledStore.Save(profile, new List<InstalledMod>
             {
@@ -1678,11 +1677,13 @@ public static class SelfTest
     private sealed class BridgeTestHost : IBridgeHost
     {
         public string? NextExe = null, NextFolder = null, NextSaveZip = null, NextOpenZip = null, NextModFile = null, NextSaveShare = null, NextOpenShare = null, LastOpenedFolder = null, LastOpenedUrl = null;
+        public string[] NextModFiles = Array.Empty<string>();
         public string? PickExe(string? current) => NextExe;
         public string? PickFolder(string? start) => NextFolder;
         public string? PickSaveZip(string suggestedName) => NextSaveZip;
         public string? PickOpenZip() => NextOpenZip;
         public string? PickModFile() => NextModFile;
+        public string[] PickModFiles() => NextModFiles;
         public string? PickSaveShare(string suggestedName) => NextSaveShare;
         public string? PickOpenShare() => NextOpenShare;
         public void OpenFolder(string path) => LastOpenedFolder = path;
@@ -1804,7 +1805,7 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.20.3, 1 jeu, aucun profil", Str(st, "version") == "0.20.3" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.20.4, 1 jeu, aucun profil", Str(st, "version") == "0.20.4" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
 
@@ -1862,7 +1863,7 @@ public static class SelfTest
                 ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
             Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
                 webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
-                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.20.3" && Str(webModule, "entry") == "web" &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.20.4" && Str(webModule, "entry") == "web" &&
                 webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
                 webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
                 webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
@@ -3212,10 +3213,392 @@ public static class SelfTest
                 var ulv4 = await Call("unityLoaderVersions");
                 bool updated = Bool(ulNew, "ok") && Str(ulNew, "version") == Str(ulv2, "latestVersion") && Str(ulNew.GetProperty("status"), "status") == "ok" && !Bool(ulv4, "updateAvailable");
                 Check(sb, ref errors, "unityLoaderInstall (update) : ancienne version -> MAJ proposee -> derniere version installee", updateProposed && updated,
-                    $"ancienne={olderVer} proposee={updateProposed} derniere={Str(ulNew, "version")} aJour={!Bool(ulv4, "updateAvailable")}");
+                    $"ancienne={olderVer} proposee={updateProposed} okOld={Bool(ulOld, "ok")} vOld={Str(ulOld, "version")} instOld={Str(ulOld.GetProperty("status"), "installedVersion")} statusOld={Str(ulOld.GetProperty("status"), "status")} msgOld={Str(ulOld.GetProperty("status"), "message")} errOld={string.Join(" | ", ulOld.GetProperty("errors").EnumerateArray().Select(x => x.GetString()))} maj={Bool(ulv3, "updateAvailable")} derniere={Str(ulNew, "version")} aJour={!Bool(ulv4, "updateAvailable")}");
             }
             var ulf = await Call("unityLoaderStatus");
             Check(sb, ref errors, "unityLoaderStatus : etat final complet", Str(ulf, "status") == "ok" && Str(ulf, "installedVersion").Length > 0, $"v={Str(ulf, "installedVersion")} msg={Str(ulf, "message")}");
+
+            // ---- 0.20.4 : verification du loader par variante reelle (BepInEx 5, BepInEx 6 Mono, BepInEx 6 IL2CPP) ----
+            {
+                var simRoot = Path.Combine(testRoot, "loader-variants");
+                var simGameDir = Path.Combine(simRoot, "game");
+                Directory.CreateDirectory(simGameDir);
+                File.WriteAllText(Path.Combine(simGameDir, "Game.exe"), "dummy");
+                GameConfig SimGame(string loaderId) => new() { Key = "sim-" + loaderId, Name = "Sim " + loaderId, Exe = Path.Combine(simGameDir, "Game.exe"), Loader = loaderId, ProfileRoot = Path.Combine(simRoot, "profiles") };
+
+                string MakeVariantProfile(string name, string variant)
+                {
+                    var dir = Path.Combine(simRoot, "profiles", name);
+                    Directory.CreateDirectory(dir);
+                    void Put(string rel, string content = "stub")
+                    {
+                        var f = Path.Combine(dir, rel);
+                        Directory.CreateDirectory(Path.GetDirectoryName(f)!);
+                        File.WriteAllText(f, content);
+                    }
+                    if (variant == "be6-il2cpp")
+                    {
+                        Put("BepInEx\\core\\BepInEx.Core.dll");
+                        Put("BepInEx\\core\\BepInEx.Preloader.Core.dll");
+                        Put("BepInEx\\core\\BepInEx.Unity.IL2CPP.dll");
+                        Put("dotnet\\coreclr.dll");
+                        Put("dotnet\\hostpolicy.dll");
+                        Put("winhttp.dll");
+                        Put("doorstop_config.ini", "[General]\ntarget_assembly=BepInEx\\core\\BepInEx.Unity.IL2CPP.dll\n[Il2Cpp]\ncoreclr_path=dotnet\\coreclr.dll\ncorlib_dir=dotnet\n");
+                    }
+                    else if (variant == "be6-mono")
+                    {
+                        Put("BepInEx\\core\\BepInEx.Core.dll");
+                        Put("BepInEx\\core\\BepInEx.Preloader.Core.dll");
+                        Put("BepInEx\\core\\BepInEx.Unity.Mono.dll");
+                        Put("BepInEx\\core\\BepInEx.Unity.Mono.Preloader.dll");
+                        Put("winhttp.dll");
+                        Put("doorstop_config.ini", "[General]\ntarget_assembly=BepInEx\\core\\BepInEx.Unity.Mono.Preloader.dll\n");
+                    }
+                    else if (variant == "be5")
+                    {
+                        Put("BepInEx\\core\\BepInEx.dll");
+                        Put("BepInEx\\core\\BepInEx.Preloader.dll");
+                        Put("winhttp.dll");
+                        Put("doorstop_config.ini", "[General]\ntarget_assembly = BepInEx\\core\\BepInEx.Preloader.dll\n");
+                    }
+                    return dir;
+                }
+                void InjectToGame(string profileDir, string gameDir)
+                {
+                    foreach (var f in new[] { "winhttp.dll", "doorstop_config.ini" })
+                        File.Copy(Path.Combine(profileDir, f), Path.Combine(gameDir, f), true);
+                    foreach (var sub in new[] { "BepInEx", "dotnet" })
+                    {
+                        var src = Path.Combine(profileDir, sub);
+                        if (!Directory.Exists(src)) continue;
+                        foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+                        {
+                            var dst = Path.Combine(gameDir, sub, Path.GetRelativePath(src, f));
+                            Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+                            File.Copy(f, dst, true);
+                        }
+                    }
+                }
+                void ClearInjection(string gameDir)
+                {
+                    foreach (var f in new[] { "winhttp.dll", "doorstop_config.ini" })
+                        try { File.Delete(Path.Combine(gameDir, f)); } catch { }
+                    foreach (var d in new[] { "BepInEx", "dotnet" })
+                        try { if (Directory.Exists(Path.Combine(gameDir, d))) Directory.Delete(Path.Combine(gameDir, d), true); } catch { }
+                }
+
+                var gIl2 = SimGame(Loaders.BepInExIL2CPP.Id);
+                var p6i = MakeVariantProfile("be6il2cpp", "be6-il2cpp");
+                InjectToGame(p6i, simGameDir);
+                var st6i = UnityLoaders.Check(gIl2, "be6il2cpp", p6i);
+                Check(sb, ref errors, "BepInEx 6 IL2CPP complet : statut ok, variante bepinex6-il2cpp, aucune exigence BepInEx 5",
+                    st6i.Status == "ok" && st6i.Variant == UnityLoaders.VariantBepInEx6Il2Cpp && st6i.MissingFiles.Count == 0 && st6i.DoorstopMissing.Count == 0 && st6i.InvalidFiles.Count == 0,
+                    $"status={st6i.Status} variant={st6i.Variant} missing={string.Join(",", st6i.MissingFiles)} msg={st6i.Message}");
+
+                File.Delete(Path.Combine(p6i, "BepInEx", "core", "BepInEx.Core.dll"));
+                var st6iMissing = UnityLoaders.Check(gIl2, "be6il2cpp", p6i);
+                bool missingCoreOk = st6iMissing.Status == "incomplete"
+                    && st6iMissing.MissingFiles.Any(f => f.EndsWith("BepInEx.Core.dll"))
+                    && !st6iMissing.MissingFiles.Any(f => f.EndsWith("BepInEx.dll") || f.EndsWith("BepInEx.Preloader.dll"))
+                    && !st6iMissing.Message.Contains("BepInEx.dll") && !st6iMissing.Message.Contains("BepInEx.Preloader.dll");
+                Check(sb, ref errors, "BepInEx 6 IL2CPP : BepInEx.Core.dll supprime -> incomplete + nom exact, jamais BepInEx.dll/BepInEx.Preloader.dll", missingCoreOk, st6iMissing.Message);
+                File.WriteAllText(Path.Combine(p6i, "BepInEx", "core", "BepInEx.Core.dll"), "stub");
+
+                File.Delete(Path.Combine(p6i, "dotnet", "coreclr.dll"));
+                var st6iNoClr = UnityLoaders.Check(gIl2, "be6il2cpp", p6i);
+                Check(sb, ref errors, "BepInEx 6 IL2CPP : runtime dotnet\\coreclr.dll manquant -> incomplete cible",
+                    st6iNoClr.Status == "incomplete" && st6iNoClr.MissingFiles.Any(f => f.Contains("dotnet\\coreclr.dll") || f.Contains("dotnet\\hostpolicy.dll")), st6iNoClr.Message);
+                File.WriteAllText(Path.Combine(p6i, "dotnet", "coreclr.dll"), "stub");
+
+                File.WriteAllText(Path.Combine(p6i, "doorstop_config.ini"), "[General]\ntarget_assembly=BepInEx\\core\\BepInEx.Preloader.dll\n");
+                var st6iBadIni = UnityLoaders.Check(gIl2, "be6il2cpp", p6i);
+                Check(sb, ref errors, "BepInEx 6 IL2CPP : doorstop_config.ini ciblant BepInEx 5 -> incomplete + invalidFiles",
+                    st6iBadIni.Status == "incomplete" && st6iBadIni.InvalidFiles.Contains("doorstop_config.ini") && st6iBadIni.Variant == UnityLoaders.VariantBepInEx6Il2Cpp, st6iBadIni.Message);
+                File.WriteAllText(Path.Combine(p6i, "doorstop_config.ini"), "[General]\ntarget_assembly=BepInEx\\core\\BepInEx.Unity.IL2CPP.dll\n[Il2Cpp]\ncoreclr_path=dotnet\\coreclr.dll\ncorlib_dir=dotnet\n");
+
+                ClearInjection(simGameDir);
+                var st6iNoInject = UnityLoaders.Check(gIl2, "be6il2cpp", p6i);
+                bool hasLoader6i = LaunchCheck.HasLoader(p6i, Loaders.BepInExIL2CPP);
+                Check(sb, ref errors, "BepInEx 6 IL2CPP : profil complet mais injection absente -> incomplete (doorstopMissing) et HasLoader non bloquant",
+                    st6iNoInject.Status == "incomplete" && st6iNoInject.DoorstopMissing.Count > 0 && hasLoader6i,
+                    $"status={st6iNoInject.Status} doorstop={string.Join(",", st6iNoInject.DoorstopMissing)} hasLoader={hasLoader6i}");
+                var problemsNoInject = LaunchCheck.Problems(gIl2, p6i, false);
+                Check(sb, ref errors, "BepInEx 6 IL2CPP : lancement non bloque par une injection absente (avertissement seulement)",
+                    LaunchCheck.HasLoader(p6i, Loaders.BepInExIL2CPP) && !problemsNoInject.Any(p => p.Contains("absent ou incomplet")), string.Join(" | ", problemsNoInject));
+
+                // EnsureDoorstop remplace un doorstop_config.ini jeu errone (cible BepInEx 5) par celui du profil.
+                var simGame2 = Path.Combine(simRoot, "game2");
+                Directory.CreateDirectory(simGame2);
+                File.WriteAllText(Path.Combine(simGame2, "Game.exe"), "dummy");
+                File.WriteAllText(Path.Combine(simGame2, "doorstop_config.ini"), "[General]\ntarget_assembly=BepInEx\\core\\BepInEx.Preloader.dll\n");
+                File.WriteAllText(Path.Combine(simGame2, "winhttp.dll"), "ancien");
+                var gIl2b = new GameConfig { Key = "sim-il2b", Name = "Sim IL2CPP 2", Exe = Path.Combine(simGame2, "Game.exe"), Loader = Loaders.BepInExIL2CPP.Id, ProfileRoot = Path.Combine(simRoot, "profiles") };
+                bool inj = InjectionManager.EnsureDoorstop(gIl2b, p6i, Loaders.BepInExIL2CPP);
+                var gameIniTarget = UnityLoaders.ReadDoorstopTarget(Path.Combine(simGame2, "doorstop_config.ini"));
+                Check(sb, ref errors, "EnsureDoorstop : doorstop_config.ini jeu errone remplace par la cible BepInEx 6 IL2CPP du profil (sauvegarde) et runtime dotnet copie",
+                    inj && gameIniTarget.EndsWith("BepInEx\\core\\BepInEx.Unity.IL2CPP.dll", StringComparison.OrdinalIgnoreCase)
+                    && File.Exists(Path.Combine(simGame2, "dotnet", "coreclr.dll")) && File.Exists(Path.Combine(simGame2, "dotnet", "hostpolicy.dll"))
+                    && File.ReadAllText(Path.Combine(simGame2, "doorstop_config.ini")).Contains("BepInEx.Unity.IL2CPP.dll", StringComparison.Ordinal),
+                    $"inj={inj} cible={gameIniTarget}");
+                var st6iInjected = UnityLoaders.Check(gIl2b, "be6il2cpp", p6i);
+                Check(sb, ref errors, "BepInEx 6 IL2CPP apres EnsureDoorstop : statut ok", st6iInjected.Status == "ok", st6iInjected.Message);
+
+                // BepInEx 6 Mono dans un layout Mono
+                var gMono = SimGame(Loaders.BepInExMono.Id);
+                var p6m = MakeVariantProfile("be6mono", "be6-mono");
+                InjectToGame(p6m, simGameDir);
+                var st6m = UnityLoaders.Check(gMono, "be6mono", p6m);
+                Check(sb, ref errors, "BepInEx 6 Mono : statut ok, variante bepinex6-mono, aucun faux fichier BepInEx 5 exige",
+                    st6m.Status == "ok" && st6m.Variant == UnityLoaders.VariantBepInEx6Mono && st6m.MissingFiles.Count == 0 && st6m.InvalidFiles.Count == 0, $"{st6m.Status} {st6m.Variant} {st6m.Message}");
+                // Suppression d'un fichier coeur Mono 6 -> incomplete cible
+                File.Delete(Path.Combine(p6m, "BepInEx", "core", "BepInEx.Unity.Mono.dll"));
+                var st6mMissing = UnityLoaders.Check(gMono, "be6mono", p6m);
+                Check(sb, ref errors, "BepInEx 6 Mono : BepInEx.Unity.Mono.dll supprime -> incomplete (pas BepInEx.dll)",
+                    st6mMissing.Status == "incomplete" && st6mMissing.MissingFiles.Any(f => f.EndsWith("BepInEx.Unity.Mono.dll")) && !st6mMissing.Message.Contains("BepInEx.Preloader.dll") && !st6mMissing.Message.Contains("BepInEx.dll"), st6mMissing.Message);
+                File.WriteAllText(Path.Combine(p6m, "BepInEx", "core", "BepInEx.Unity.Mono.dll"), "stub");
+
+                // BepInEx 5 Mono
+                var p5 = MakeVariantProfile("be5", "be5");
+                ClearInjection(simGameDir);
+                InjectToGame(p5, simGameDir);
+                var st5 = UnityLoaders.Check(gMono, "be5", p5);
+                Check(sb, ref errors, "BepInEx 5 Mono : statut ok, variante bepinex5-mono", st5.Status == "ok" && st5.Variant == UnityLoaders.VariantBepInEx5Mono, $"{st5.Status} {st5.Variant} {st5.Message}");
+
+                // Mauvais loader : BepInEx 5 dans un layout IL2CPP, BepInEx 6 Mono dans un layout IL2CPP
+                var st5InIl2 = UnityLoaders.Check(gIl2, "be5", p5);
+                var st6mInIl2 = UnityLoaders.Check(gIl2, "be6mono", p6m);
+                Check(sb, ref errors, "Mauvais loader : BepInEx 5 ou BepInEx 6 Mono dans un jeu IL2CPP -> mismatch",
+                    st5InIl2.Status == "mismatch" && st6mInIl2.Status == "mismatch", $"{st5InIl2.Status} / {st6mInIl2.Status}");
+                var st5InMono = UnityLoaders.Check(gMono, "be5", p5);
+                Check(sb, ref errors, "BepInEx 5 Mono accepte dans un layout BepInEx Mono", st5InMono.Status == "ok", st5InMono.Message);
+
+                // BepInEx 6 IL2CPP sans DLL specifique : variante coeur partiel -> incomplete cible
+                var p6partial = MakeVariantProfile("be6partiel", "be6-il2cpp");
+                File.Delete(Path.Combine(p6partial, "BepInEx", "core", "BepInEx.Unity.IL2CPP.dll"));
+                var st6partial = UnityLoaders.Check(gIl2, "be6partiel", p6partial);
+                Check(sb, ref errors, "BepInEx 6 IL2CPP sans BepInEx.Unity.IL2CPP.dll : incomplete cible (variante coeur)",
+                    st6partial.Status == "incomplete" && st6partial.MissingFiles.Any(f => f.EndsWith("BepInEx.Unity.IL2CPP.dll")) && !st6partial.Message.Contains("BepInEx.Preloader.dll"), st6partial.Message);
+                Check(sb, ref errors, "HasLoader refuse un profil BepInEx 6 IL2CPP incomplet", !LaunchCheck.HasLoader(p6partial, Loaders.BepInExIL2CPP));
+            }
+
+            // ---- 0.20.4 : gestionnaire de fichiers du module Mods locaux ----
+            {
+                var lfRoot = Path.Combine(testProfileDir, "BepInEx", "plugins");
+                Directory.CreateDirectory(lfRoot);
+
+                var lfList0 = await Call("localFilesList");
+                Check(sb, ref errors, "localFilesList : racine BepInEx\\plugins du profil actif, entrees exposees",
+                    Bool(lfList0, "ok") && Bool(lfList0, "exists") && Str(lfList0, "root") == "BepInEx\\plugins" && Str(lfList0, "profile") == "test",
+                    $"root={Str(lfList0, "root")} ok={Bool(lfList0, "ok")}");
+
+                var mk = await Call("localFilesMkdir", new { parent = "", name = "MonDossier", conflict = "" });
+                Check(sb, ref errors, "localFilesMkdir : dossier cree dans la racine", Bool(mk, "ok") && Directory.Exists(Path.Combine(lfRoot, "MonDossier")), Str(mk, "message"));
+                var mkAgain = await Call("localFilesMkdir", new { parent = "", name = "MonDossier", conflict = "" });
+                Check(sb, ref errors, "localFilesMkdir : doublon -> conflit sans ecrasement", Bool(mkAgain, "conflict") && Str(mkAgain, "conflictPath") == "MonDossier" && !Bool(mkAgain, "ok"), Str(mkAgain, "message"));
+                var mkKeep = await Call("localFilesMkdir", new { parent = "", name = "MonDossier", conflict = "keepBoth" });
+                Check(sb, ref errors, "localFilesMkdir : keepBoth -> « MonDossier (2) »",
+                    Bool(mkKeep, "ok") && Str(mkKeep, "path") == "MonDossier (2)" && Directory.Exists(Path.Combine(lfRoot, "MonDossier (2)")), Str(mkKeep, "path"));
+
+                var evilNames = new[] { "../evade", "..\\evade", "a/b", "a\\b", "CON", "NUL.txt", "COM1", "LPT9", "a:b", "nom.", "nom ", "x*y", "x?y", "a\u0001b", new string('a', 130) };
+                var acceptedEvil = new List<string>();
+                foreach (var nm in evilNames)
+                {
+                    var r = await Call("localFilesMkdir", new { parent = "", name = nm, conflict = "keepBoth" });
+                    if (Bool(r, "ok")) acceptedEvil.Add(nm);
+                }
+                Check(sb, ref errors, "localFiles : noms interdits, reserves Windows, caracteres speciaux et trop longs refuses", acceptedEvil.Count == 0, string.Join(" | ", acceptedEvil));
+
+                var badPaths = new[] { "../outside", "..\\outside", "C:\\Windows", "\\\\serveur\\partage", "/etc", "MonDossier/../../x", "a//b", "MonDossier\\..\\..\\x", "\\\\?\\C:\\Windows" };
+                var acceptedBadPaths = new List<string>();
+                foreach (var bp in badPaths)
+                {
+                    var r = await Call("localFilesRename", new { path = bp, newName = "x", conflict = "replace" });
+                    if (Bool(r, "ok") || Str(r, "message").Length == 0) acceptedBadPaths.Add(bp);
+                }
+                Check(sb, ref errors, "localFiles : chemins .., absolus, UNC, lecteurs et prefixes refuses (jamais hors racine)", acceptedBadPaths.Count == 0, string.Join(" | ", acceptedBadPaths));
+                Check(sb, ref errors, "localFiles : aucun dossier cree hors de la racine", !Directory.Exists(Path.Combine(testProfileDir, "BepInEx", "outside")) && !Directory.Exists(Path.Combine(testRoot, "outside")));
+
+                // Jonction Windows (mklink /J, sans privileges admin) : signalee isLink, non traversee, operations refusees.
+                var junction = Path.Combine(lfRoot, "LienTest");
+                var junctionTarget = Path.Combine(testRoot, "cible-jonction");
+                Directory.CreateDirectory(junctionTarget);
+                File.WriteAllText(Path.Combine(junctionTarget, "secret-jonction.txt"), "ne pas lister");
+                bool junctionMade = false;
+                try
+                {
+                    var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{junctionTarget}\"")
+                    { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+                    using var proc = Process.Start(psi);
+                    proc?.WaitForExit(5000);
+                    junctionMade = Directory.Exists(junction);
+                }
+                catch { junctionMade = false; }
+                if (junctionMade)
+                {
+                    var listLink = await Call("localFilesList");
+                    var entriesLink = listLink.GetProperty("entries").EnumerateArray().ToList();
+                    bool listedAsLink = entriesLink.Any(e => Str(e, "name") == "LienTest" && Bool(e, "isLink"));
+                    bool traversed = entriesLink.Any(e => Str(e, "path").StartsWith("LienTest\\", StringComparison.OrdinalIgnoreCase));
+                    var rLink = await Call("localFilesRename", new { path = "LienTest", newName = "LienTest2", conflict = "replace" });
+                    var rLinkChild = await Call("localFilesRename", new { path = "LienTest\\secret-jonction.txt", newName = "x.txt", conflict = "replace" });
+                    Check(sb, ref errors, "localFiles : jonction signalee isLink, contenu non traverse, renommage/suppression refuses",
+                        listedAsLink && !traversed && !Bool(rLink, "ok") && !Bool(rLinkChild, "ok") && Directory.Exists(junction) && File.Exists(Path.Combine(junctionTarget, "secret-jonction.txt")),
+                        $"link={listedAsLink} traverse={traversed} msg={Str(rLink, "message")} / {Str(rLinkChild, "message")}");
+                    try { Directory.Delete(junction); } catch { }
+                }
+                else sb.AppendLine("  (jonction non testee : mklink /J indisponible)");
+
+                // Ajout DLL puis operations de fichiers
+                var dllSrc = Path.Combine(testRoot, "ModMaison.dll");
+                File.WriteAllText(dllSrc, "stub-dll-content");
+                var impDll = await Call("importLocalPath", new { path = dllSrc });
+                Check(sb, ref errors, "importLocalPath DLL : mod local importe dans BepInEx\\plugins\\ModMaison\\ModMaison.dll",
+                    Len(impDll, "imported") == 1 && IsNull(impDll, "error") && File.Exists(Path.Combine(lfRoot, "ModMaison", "ModMaison.dll")), Str(impDll, "error"));
+                var listDll = await Call("localFilesList");
+                bool listedDll = listDll.GetProperty("entries").EnumerateArray().Any(e => Str(e, "path") == "ModMaison\\ModMaison.dll" && Bool(e, "isDir") == false && Str(e, "kind") == "dll" && !Bool(e, "disabled"));
+                Check(sb, ref errors, "localFilesList : DLL importee listee (chemin relatif, type, etat actif)", listedDll);
+
+                // Copie interne + suffixes (2), (3)...
+                var cp1 = await Call("localFilesCopy", new { paths = new[] { "ModMaison\\ModMaison.dll" }, dest = "MonDossier", conflict = "" });
+                var cp2 = await Call("localFilesCopy", new { paths = new[] { "ModMaison\\ModMaison.dll" }, dest = "MonDossier", conflict = "keepBoth" });
+                var cpConflict = await Call("localFilesCopy", new { paths = new[] { "ModMaison\\ModMaison.dll" }, dest = "MonDossier", conflict = "" });
+                Check(sb, ref errors, "localFilesCopy : copie, keepBoth -> « ModMaison (2).dll », doublon -> conflit sans ecrasement",
+                    Bool(cp1, "ok") && File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison.dll"))
+                    && Bool(cp2, "ok") && File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison (2).dll"))
+                    && Bool(cpConflict, "conflict") && Str(cpConflict, "conflictPath") == "MonDossier\\ModMaison.dll" && File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison.dll")),
+                    $"{Str(cp1, "message")} | {Str(cp2, "message")} | {Str(cpConflict, "message")}");
+
+                // Renommage : conflit Annuler -> rien; keepBoth -> (3); replace -> remplace explicitement
+                var rnConflict = await Call("localFilesRename", new { path = "MonDossier\\ModMaison (2).dll", newName = "ModMaison.dll", conflict = "" });
+                bool rnNoChange = Bool(rnConflict, "conflict") && File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison (2).dll")) && File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison.dll"));
+                var rnKeep = await Call("localFilesRename", new { path = "MonDossier\\ModMaison (2).dll", newName = "ModMaison.dll", conflict = "keepBoth" });
+                bool rnKeepOk = Bool(rnKeep, "ok") && Str(rnKeep, "path") == "MonDossier\\ModMaison (3).dll" && File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison (3).dll"));
+                var rnReplace = await Call("localFilesRename", new { path = "MonDossier\\ModMaison (3).dll", newName = "ModMaison.dll", conflict = "replace" });
+                bool rnReplaceOk = Bool(rnReplace, "ok") && File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison.dll")) && !File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison (3).dll"));
+                Check(sb, ref errors, "localFilesRename : conflit (Annuler/Conserver les deux/Remplacer) sans ecrasement silencieux", rnNoChange && rnKeepOk && rnReplaceOk,
+                    $"{Str(rnConflict, "message")} | {Str(rnKeep, "path")} | {Str(rnReplace, "message")}");
+
+                // Deplacement, deplacement dans lui-meme refuse
+                var mkSub = await Call("localFilesMkdir", new { parent = "MonDossier (2)", name = "Sous", conflict = "" });
+                var mv = await Call("localFilesMove", new { paths = new[] { "MonDossier\\ModMaison.dll" }, dest = "MonDossier (2)", conflict = "" });
+                var mvSame = await Call("localFilesMove", new { paths = new[] { "MonDossier (2)\\ModMaison.dll" }, dest = "MonDossier (2)", conflict = "" });
+                var mvIntoItself = await Call("localFilesMove", new { paths = new[] { "MonDossier (2)" }, dest = "MonDossier (2)\\Sous", conflict = "keepBoth" });
+                Check(sb, ref errors, "localFilesMove : deplacement, meme dossier sans effet, dossier dans lui-meme refuse",
+                    Bool(mkSub, "ok") && Bool(mv, "ok") && File.Exists(Path.Combine(lfRoot, "MonDossier (2)", "ModMaison.dll")) && !File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison.dll"))
+                    && Bool(mvSame, "ok") && Int(mvSame, "affected") == 0 && !Bool(mvIntoItself, "ok")
+                    , $"{Str(mv, "message")} | {Str(mvSame, "message")} | {Str(mvIntoItself, "message")}");
+
+                // Activer / desactiver un fichier et un dossier
+                var dis = await Call("localFilesSetEnabled", new { paths = new[] { "MonDossier (2)\\ModMaison.dll" }, enabled = false, conflict = "" });
+                bool disOk = Bool(dis, "ok") && File.Exists(Path.Combine(lfRoot, "MonDossier (2)", "ModMaison.dll.disabled")) && !File.Exists(Path.Combine(lfRoot, "MonDossier (2)", "ModMaison.dll"));
+                var listDis = await Call("localFilesList");
+                bool disListed = listDis.GetProperty("entries").EnumerateArray().Any(e => Str(e, "path") == "MonDossier (2)\\ModMaison.dll.disabled" && Bool(e, "disabled"));
+                var ena = await Call("localFilesSetEnabled", new { paths = new[] { "MonDossier (2)\\ModMaison.dll.disabled" }, enabled = true, conflict = "" });
+                bool enaOk = Bool(ena, "ok") && File.Exists(Path.Combine(lfRoot, "MonDossier (2)", "ModMaison.dll")) && !File.Exists(Path.Combine(lfRoot, "MonDossier (2)", "ModMaison.dll.disabled"));
+                Check(sb, ref errors, "localFilesSetEnabled fichier : desactiver -> .dll.disabled (liste disabled), activer -> .dll", disOk && disListed && enaOk, $"{Str(dis, "message")} | {Str(ena, "message")}");
+
+                var disDir = await Call("localFilesSetEnabled", new { paths = new[] { "ModMaison" }, enabled = false, conflict = "" });
+                bool disDirOk = Bool(disDir, "ok") && File.Exists(Path.Combine(lfRoot, "ModMaison", "ModMaison.dll.disabled")) && Int(disDir, "affected") == 1;
+                var enaDir = await Call("localFilesSetEnabled", new { paths = new[] { "ModMaison" }, enabled = true, conflict = "" });
+                bool enaDirOk = Bool(enaDir, "ok") && File.Exists(Path.Combine(lfRoot, "ModMaison", "ModMaison.dll"));
+                Check(sb, ref errors, "localFilesSetEnabled dossier : .dll internes renommes .dll.disabled puis restaures", disDirOk && enaDirOk, $"{Str(disDir, "message")} | {Str(enaDir, "message")}");
+
+                // Conflit a l'activation : un fichier actif du meme nom existe -> conflit sans ecrasement silencieux
+                var cp3 = await Call("localFilesCopy", new { paths = new[] { "ModMaison\\ModMaison.dll" }, dest = "MonDossier", conflict = "" });
+                var cp4 = await Call("localFilesCopy", new { paths = new[] { "MonDossier\\ModMaison.dll" }, dest = "MonDossier", conflict = "keepBoth" });
+                var dis2 = await Call("localFilesSetEnabled", new { paths = new[] { "MonDossier\\ModMaison (2).dll" }, enabled = false, conflict = "" });
+                var cp5 = await Call("localFilesCopy", new { paths = new[] { "MonDossier\\ModMaison.dll" }, dest = "MonDossier", conflict = "keepBoth" });
+                var enaConflict = await Call("localFilesSetEnabled", new { paths = new[] { "MonDossier\\ModMaison (2).dll.disabled" }, enabled = true, conflict = "" });
+                bool enaConflictOk = Bool(cp3, "ok") && Bool(cp4, "ok") && Bool(dis2, "ok") && Bool(cp5, "ok") && Bool(enaConflict, "conflict")
+                    && File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison (2).dll.disabled")) && File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison (2).dll"))
+                    && File.Exists(Path.Combine(lfRoot, "MonDossier", "ModMaison.dll"));
+                Check(sb, ref errors, "localFilesSetEnabled : conflit d'activation sans ecrasement silencieux", enaConflictOk, $"{Str(enaConflict, "message")}");
+
+                // Copie vers soi-meme : conflit, jamais de remplacement de soi-meme
+                var cpSelf = await Call("localFilesCopy", new { paths = new[] { "ModMaison\\ModMaison.dll" }, dest = "ModMaison", conflict = "replace" });
+                Check(sb, ref errors, "localFilesCopy : copier un fichier sur lui-meme avec replace -> refuse sans perte",
+                    !Bool(cpSelf, "ok") && File.Exists(Path.Combine(lfRoot, "ModMaison", "ModMaison.dll")), Str(cpSelf, "message"));
+
+                // Reveal : dossier confine, chemin hors racine refuse et aucun appel hote
+                host.LastOpenedFolder = null;
+                await Call("localFilesReveal", new { path = "MonDossier" });
+                bool revealOk = host.LastOpenedFolder == Path.Combine(lfRoot, "MonDossier");
+                host.LastOpenedFolder = null;
+                var revealBad = await CallError("localFilesReveal", new { path = "..\\..\\.." });
+                bool revealBadOk = revealBad.Length > 0 && host.LastOpenedFolder == null;
+                Check(sb, ref errors, "localFilesReveal : ouvre le dossier dans l'Explorateur, refuse tout chemin hors racine", revealOk && revealBadOk, $"folder={host.LastOpenedFolder} bad={revealBad}");
+
+                // Import 7z et RAR (fixtures minuscules embarquees) + JAR Minecraft + EXE jamais lance
+                var fx7z = Path.Combine(testRoot, "Fixture7z.7z");
+                File.WriteAllBytes(fx7z, Convert.FromBase64String("N3q8ryccAAR2B+w2nwAAAAAAAAAiAAAAAAAAAJq+ZhwBABdraXdpLW54bS1maXh0dXJlLXBheWxvYWQAAACBMweuD8/Hr2gP6+qcvzY9/nXb5igBE5gAiblUDHyEIDg/3VMCY3W/YMnPcbmGUOaZ3dTlGXFHc25/KZBJGKMsuAcHSfhIuisClX8bh+TQ4hAjMNuJU19b+oVDpyeY9FNV2Ve5Nl1pjJT4bbtEZmP2Bmi4aFjm3LTBUESR9X2WSQAXBhwBCYCDAAcLAQABIwMBAQVdABAAAAyA0goB4R8RugAA"));
+                var fxRar = Path.Combine(testRoot, "FixtureRar.rar");
+                File.WriteAllBytes(fxRar, Convert.FromBase64String("UmFyIRoHAQAzkrXlCgEFBgAFAQGAgAAEpf0IOgIDC5gABJgAIJ60cpuAAAAeQmVwSW5FeC9wbHVnaW5zL054bUZpeHR1cmUuZGxsCgMCNRP7EAGa3QFraXdpLW54bS1maXh0dXJlLXBheWxvYWQ7kbv8JQIDCwABABCAAAAPQmVwSW5FeC9wbHVnaW5zCgMCNRP7EAGa3QF5IVdgHQIDCwABABCAAAAHQmVwSW5FeAoDAqA5+hABmt0BHXdWUQMFBAA="));
+                var imp7z = await Call("importLocalPath", new { path = fx7z });
+                var impRar = await Call("importLocalPath", new { path = fxRar });
+                Check(sb, ref errors, "import local 7z et RAR : archives extraites dans BepInEx\\plugins du profil",
+                    Len(imp7z, "imported") == 1 && IsNull(imp7z, "error") && Len(impRar, "imported") == 1 && IsNull(impRar, "error") && File.Exists(Path.Combine(lfRoot, "NxmFixture.dll")),
+                    $"7z={Str(imp7z, "error")} rar={Str(impRar, "error")}");
+
+                var exePath = Path.Combine(testRoot, "EvilInstaller.exe");
+                File.WriteAllBytes(exePath, Encoding.ASCII.GetBytes("MZfake"));
+                var impExe = await Call("importLocalPath", new { path = exePath });
+                string impExeErr = Str(impExe, "error");
+                var dropExeErr = await CallError("importDropped", new { name = "EvilInstaller.exe", dataBase64 = Convert.ToBase64String(Encoding.ASCII.GetBytes("MZfake")) });
+                bool exeRefused = Len(impExe, "imported") == 0 && impExeErr.Contains("exécutables") && impExeErr.Contains("jamais") && dropExeErr.Contains("exécutables") && dropExeErr.Contains("jamais");
+                Check(sb, ref errors, "EXE : jamais lance ni importe (fichier ou glisser-deposer), message clair", exeRefused, $"imp={impExeErr} drop={dropExeErr}");
+
+                var dllB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("stub-dropped"));
+                var drop7z = await Call("importDropped", new { name = "ModDepose.7z", dataBase64 = Convert.ToBase64String(File.ReadAllBytes(fx7z)) });
+                var dropDir = await Call("importDroppedFolder", new { name = "DossierDepose", files = new[] { new { path = "sous\\DllDeposee.dll", dataBase64 = dllB64 } } });
+                bool dropOk = Len(drop7z, "imported") == 1 && IsNull(drop7z, "error") && Len(dropDir, "imported") == 1 && File.Exists(Path.Combine(lfRoot, "DossierDepose", "sous", "DllDeposee.dll"));
+                Check(sb, ref errors, "glisser-deposer : archive 7z et dossier (structure conservee) importes comme mods locaux", dropOk, $"{Str(drop7z, "error")} | {Str(dropDir, "error")}");
+                var dropFolderTraversal = await CallError("importDroppedFolder", new { name = "DossierEvil", files = new[] { new { path = "..\\evade.dll", dataBase64 = dllB64 } } });
+                Check(sb, ref errors, "glisser-deposer dossier : chemin .. refuse", dropFolderTraversal.Contains("refusé"), dropFolderTraversal);
+
+                var jarSrc = Path.Combine(testRoot, "ModJar.jar");
+                File.WriteAllText(jarSrc, "stub-jar");
+                var impJarNonMc = await Call("importLocalPath", new { path = jarSrc });
+                Check(sb, ref errors, "import local .jar refuse hors Minecraft", Len(impJarNonMc, "imported") == 0 && Str(impJarNonMc, "error").Length > 0, Str(impJarNonMc, "error"));
+
+                // Fichier verrouille : message clair, original intact
+                var lockFile = Path.Combine(lfRoot, "MonDossier", "Verrou.dll");
+                File.Copy(dllSrc, lockFile, true);
+                using (var fsLock = new FileStream(lockFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var rl = await Call("localFilesRename", new { path = "MonDossier\\Verrou.dll", newName = "Verrou2.dll", conflict = "" });
+                    var dl = await Call("localFilesDelete", new { paths = new[] { "MonDossier\\Verrou.dll" } });
+                    string rnMsg = Str(rl, "message"), dlMsg = Str(dl, "message");
+                    Check(sb, ref errors, "fichier verrouille : renommage et suppression refuses avec message clair (jeu en cours), fichier intact",
+                        !Bool(rl, "ok") && rnMsg.Contains("verrouillé") && !Bool(dl, "ok") && (dlMsg.Contains("verrouillé") || dlMsg.Contains("jeu en cours")) && File.Exists(lockFile),
+                        $"rename={rnMsg} delete={dlMsg} exists={File.Exists(lockFile)}");
+                }
+
+                // Ajout via dialogue hote (multi-selection simulee) + validation du mode
+                host.NextModFiles = new[] { fx7z };
+                var pickAdd = await Call("localFilesPickAdd", new { mode = "files" });
+                host.NextModFiles = Array.Empty<string>();
+                var badMode = await CallError("localFilesPickAdd", new { mode = "exe" });
+                Check(sb, ref errors, "localFilesPickAdd : ajout de fichiers via l'hote (multi-selection) + mode invalide refuse",
+                    Len(pickAdd, "imported") == 1 && IsNull(pickAdd, "error") && badMode.Contains("invalide"), $"{Str(pickAdd, "error")} | {badMode}");
+
+                // Suppression vers la Corbeille Windows
+                var trashFile = Path.Combine(lfRoot, "MonDossier", "VersCorbeille.dll");
+                File.Copy(dllSrc, trashFile, true);
+                var delOne = await Call("localFilesDelete", new { paths = new[] { "MonDossier\\VersCorbeille.dll" } });
+                var trashDir = Path.Combine(lfRoot, "DossierCorbeille");
+                Directory.CreateDirectory(trashDir);
+                File.WriteAllText(Path.Combine(trashDir, "x.txt"), "x");
+                var delDir = await Call("localFilesDelete", new { paths = new[] { "DossierCorbeille" } });
+                Check(sb, ref errors, "localFilesDelete : fichier et dossier envoyes a la Corbeille Windows (disparus de la racine)",
+                    Bool(delOne, "ok") && !File.Exists(trashFile) && Bool(delDir, "ok") && !Directory.Exists(trashDir), $"{Str(delOne, "message")} | {Str(delDir, "message")}");
+
+                // Nouvelles commandes hors module Web (second WebView2 sans pont) et hors commandes web
+                var isWebMethod = typeof(AppBridge).GetMethod("IsWebCommand", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                bool lfNotWeb = isWebMethod != null && !(bool)(isWebMethod.Invoke(null, new object[] { "localFilesList" }) ?? true)
+                    && !(bool)(isWebMethod.Invoke(null, new object[] { "localFilesDelete" }) ?? true);
+                Check(sb, ref errors, "localFiles* : commandes du pont principal uniquement, absentes des commandes du module Web", lfNotWeb);
+            }
 
             // Reglages + erreurs
             var stSet = await Call("saveSettings", new { autoScan = false, autoCheckUpdates = true });
@@ -3326,7 +3709,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.20.3" && (s.Ua ?? "").StartsWith("KiwiHub/0.20"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.20.4" && (s.Ua ?? "").StartsWith("KiwiHub/0.20"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 
@@ -4243,7 +4626,7 @@ public static class SelfTest
                     await persistBridge.HandleMessageAsync(JsonSerializer.Serialize(new { id = "persist-1", cmd = "markAppNotesSeen", args = new { } }));
                     var upSeenReload = SettingsStore.Load();
                     Check(sb, ref errors, "MAJ notes : markAppNotesSeen mémorise la version vue dans les reglages (persistant)",
-                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.20.3" && copy.LastSeenAppNotesVersion == "0.20.3" && upSeenReload.LastSeenAppNotesVersion == "0.20.3",
+                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.20.4" && copy.LastSeenAppNotesVersion == "0.20.4" && upSeenReload.LastSeenAppNotesVersion == "0.20.4",
                         $"etat={Str(upSeenSettings, "lastSeenAppNotesVersion")} disque={upSeenReload.LastSeenAppNotesVersion}");
 
                     string rawCheck = await RawCall("checkAppUpdate", new { auto = true });

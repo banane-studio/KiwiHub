@@ -301,6 +301,41 @@ public static class ModManager
         }
     }
 
+    internal static List<string> ArchiveEntryNames(string archivePath)
+    {
+        using var archive = ArchiveFactory.OpenArchive(archivePath, new ReaderOptions { LeaveStreamOpen = false });
+        return archive.Entries.Where(e => !e.IsDirectory)
+            .Select(e => (e.Key ?? "").Replace('\\', '/').TrimStart('/').Replace('/', '\\'))
+            .Where(n => n.Length > 0 && !n.EndsWith('\\')).ToList();
+    }
+
+    private static List<string> CopyArchiveFilesByName(string archivePath, string destRoot, string destRelDir, string[] exts, string noMatchError)
+    {
+        var files = new List<string>();
+        Directory.CreateDirectory(destRoot);
+        using var archive = ArchiveFactory.OpenArchive(archivePath, new ReaderOptions { LeaveStreamOpen = false });
+        var entries = archive.Entries.Where(e => !e.IsDirectory).ToList();
+        if (entries.Count > MaxZipEntries)
+            throw new InvalidOperationException($"Archive trop volumineuse (plus de {MaxZipEntries} entrees).");
+        long total = 0;
+        foreach (var e in entries)
+        {
+            var fn = Path.GetFileName((e.Key ?? "").Replace('\\', '/'));
+            if (string.IsNullOrEmpty(fn) || !exts.Any(x => fn.EndsWith(x, StringComparison.OrdinalIgnoreCase))) continue;
+            if (e.Size > MaxZipEntryBytes)
+                throw new InvalidOperationException("Archive refusee : fichier decompresse trop volumineux (" + e.Key + ").");
+            var safeName = HttpDownloader.SafeFileName(fn);
+            var rel = Path.Combine(destRelDir, safeName);
+            var dest = Full(destRoot, rel);
+            if (!Inside(destRoot, dest)) throw new InvalidOperationException("Chemin hors du profil : " + rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            total += CopyStreamLimited(e.OpenEntryStream(), dest, e.Key ?? rel, MaxZipTotalBytes - total);
+            files.Add(rel);
+        }
+        if (files.Count == 0) throw new InvalidOperationException(noMatchError);
+        return files;
+    }
+
     public static List<string> TopLevelZipEntries(string zipPath)
     {
         using var zip = ZipFile.OpenRead(zipPath);
@@ -629,6 +664,11 @@ public static class ModManager
         var name = Path.GetFileNameWithoutExtension(path.TrimEnd('\\', '/'));
         if (Directory.Exists(path)) name = new DirectoryInfo(path).Name;
         var fullName = "local-" + name;
+        if (File.Exists(path) && (Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase)
+            || Path.GetExtension(path).Equals(".7z", StringComparison.OrdinalIgnoreCase)
+            || Path.GetExtension(path).Equals(".rar", StringComparison.OrdinalIgnoreCase))
+            && ModPackages.Detect(path) == ModPackageKind.Installer)
+            throw new InvalidOperationException("Les exécutables (.exe) ne sont jamais lancés ni importés.");
 
         var mods = InstalledStore.Load(profileDir);
         var existing = mods.FirstOrDefault(m => m.Source == "local" && m.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
@@ -688,6 +728,38 @@ public static class ModManager
                 }
             }
         }
+        else if (File.Exists(path) && (Path.GetExtension(path).Equals(".7z", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(path).Equals(".rar", StringComparison.OrdinalIgnoreCase)))
+        {
+            var kind = ModPackages.Detect(path);
+            if (kind == ModPackageKind.Installer)
+                throw new InvalidOperationException("Les exécutables (.exe) ne sont jamais lancés ni importés.");
+            if (kind is not (ModPackageKind.Zip or ModPackageKind.SevenZip or ModPackageKind.Rar))
+                throw new InvalidOperationException("Archive invalide ou illisible (formats acceptés : ZIP, 7z, RAR).");
+            var label = ModPackages.TypeLabel(kind);
+            List<string> entryNames;
+            try { entryNames = ArchiveEntryNames(path); }
+            catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+            {
+                throw new ModPackageFormatException(label, $"Archive {label} illisible ou corrompue.");
+            }
+            if (layout.IsMinecraft)
+            {
+                if (entryNames.Any(e => layout.IsAllowed(e)))
+                    files = ExtractPackage(path, kind, profileDir, layout);
+                else
+                    files = CopyArchiveFilesByName(path, profileDir, layout.PluginDir, new[] { ".jar", ".zip" },
+                        $"Archive {label} sans .jar ni dossier mods/config.");
+            }
+            else
+            {
+                bool hasBepInEx = entryNames.Any(e => e.StartsWith("BepInEx\\", StringComparison.OrdinalIgnoreCase));
+                if (hasBepInEx || entryNames.Any(e => layout.IsAllowed(e)))
+                    files = ExtractPackage(path, kind, profileDir, layout, flatDirName: name);
+                else
+                    files = CopyArchiveFilesByName(path, profileDir, layout.FlatDir(name), new[] { ".dll" },
+                        $"Archive {label} sans DLL ni dossier BepInEx.");
+            }
+        }
         else if (File.Exists(path) && (Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase) || (layout.IsMinecraft && Path.GetExtension(path).Equals(".jar", StringComparison.OrdinalIgnoreCase))))
         {
             var rel = layout.IsMinecraft ? Path.Combine(layout.PluginDir, HttpDownloader.SafeFileName(Path.GetFileName(path))) : Path.Combine(layout.FlatDir(name), Path.GetFileName(path));
@@ -710,7 +782,9 @@ public static class ModManager
                 files.Add(rel);
             }
         }
-        else throw new InvalidOperationException("Format non gere (zip, dll ou dossier attendu).");
+        else if (File.Exists(path) && Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Les exécutables (.exe) ne sont jamais lancés ni importés. Utilise l'archive du mod (ZIP, 7z, RAR) ou sa DLL.");
+        else throw new InvalidOperationException("Format non pris en charge (formats acceptés : .zip, .7z, .rar, .dll, dossier" + (layout.IsMinecraft ? ", .jar" : "") + "). Les exécutables (.exe) ne sont jamais lancés.");
 
         var mod = new InstalledMod
         {

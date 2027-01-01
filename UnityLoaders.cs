@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace KiwiHub;
 
 // ---------------------------------------------------------------------------
-// DTOs : loaders Unity par profil (BepInEx 5 Mono, BepInEx 6 IL2CPP, MelonLoader)
+// DTOs : loaders Unity par profil (BepInEx 5 Mono, BepInEx 6 IL2CPP, BepInEx 6 Mono, MelonLoader)
 // ---------------------------------------------------------------------------
 
 public sealed class UnityLoaderStatusDto
@@ -14,13 +16,20 @@ public sealed class UnityLoaderStatusDto
     public string LoaderId { get; set; } = "";
     public string LoaderName { get; set; } = "";
     public string DetectedLoader { get; set; } = "";
+    public string Variant { get; set; } = "";
+    public string VariantName { get; set; } = "";
+    public string ExpectedVariant { get; set; } = "";
+    public string ExpectedVariantName { get; set; } = "";
     public string InstalledVersion { get; set; } = "";
     public string Status { get; set; } = "unsupported"; // ok | update | missing | incomplete | mismatch | unsupported
     public string Message { get; set; } = "";
     public string PackageId { get; set; } = "";
     public bool CanRepair { get; set; }
     public List<string> MissingFiles { get; set; } = new();
+    public List<string> InvalidFiles { get; set; } = new();
     public List<string> DoorstopMissing { get; set; } = new();
+    public string DoorstopTarget { get; set; } = "";
+    public string ExpectedTarget { get; set; } = "";
 }
 
 public sealed class UnityLoaderVersionsDto
@@ -52,6 +61,19 @@ public sealed class UnityLoaderActionDto
 
 public static class UnityLoaders
 {
+    // Variantes reelles verifiees a partir des archives officielles (BepInEx 5.4.x, BepInEx 6 be.x, MelonLoader).
+    public const string VariantBepInEx5Mono = "bepinex5-mono";
+    public const string VariantBepInEx6Mono = "bepinex6-mono";
+    public const string VariantBepInEx6Il2Cpp = "bepinex6-il2cpp";
+    public const string VariantBepInEx6Core = "bepinex6-core"; // fichiers communs BepInEx 6 seuls (variante indeterminee)
+    public const string VariantMelonLoader = "melonloader";
+
+    private sealed class Requirement
+    {
+        public string Label { get; init; } = "";
+        public string[] AnyOf { get; init; } = Array.Empty<string>();
+    }
+
     public static string LoaderPackageId(string loaderId) => loaderId switch
     {
         "BepInExIL2CPP" => "BepInEx-BepInExPack_IL2CPP",
@@ -62,12 +84,40 @@ public static class UnityLoaders
 
     public static string PackageIdFor(GameConfig g) => g.IsMinecraft ? "" : LoaderPackageId(Loaders.For(g).Id);
 
+    public static string VariantName(string variant) => variant switch
+    {
+        VariantBepInEx5Mono => "BepInEx 5 Mono",
+        VariantBepInEx6Mono => "BepInEx 6 Mono",
+        VariantBepInEx6Il2Cpp => "BepInEx 6 IL2CPP",
+        VariantMelonLoader => "MelonLoader",
+        VariantBepInEx6Core => "BepInEx 6 (fichiers communs seuls)",
+        _ => ""
+    };
+
     public static bool IsLoaderMod(InstalledMod m, string packageId)
     {
         if (!m.Source.Equals("thunderstore", StringComparison.OrdinalIgnoreCase)) return false;
-        if (packageId.Length > 0 && m.EffectiveProjectId.Equals(packageId, StringComparison.OrdinalIgnoreCase)) return true;
-        var hay = (m.Name + " " + m.FullName + " " + m.EffectiveProjectId).ToLowerInvariant();
+        var id = m.EffectiveProjectId ?? "";
+        if (packageId.Length > 0 && id.Length > 0 && !id.Equals(packageId, StringComparison.OrdinalIgnoreCase)
+            && (id.Contains("BepInExPack", StringComparison.OrdinalIgnoreCase) || id.StartsWith("LavaGang-MelonLoader", StringComparison.OrdinalIgnoreCase) || id.Equals("MelonLoader", StringComparison.OrdinalIgnoreCase)))
+            return false;
+        if (packageId.Length > 0 && id.Equals(packageId, StringComparison.OrdinalIgnoreCase)) return true;
+        var hay = (m.Name + " " + m.FullName + " " + id).ToLowerInvariant();
         return hay.Contains("bepinexpack") || hay.Contains("melonloader");
+    }
+
+    /// <summary>Vrai si l'entree est un pack loader Thunderstore connu (BepInEx 5, BepInEx 6 IL2CPP, MelonLoader).</summary>
+    public static bool IsAnyLoaderPack(InstalledMod m)
+    {
+        if (!m.Source.Equals("thunderstore", StringComparison.OrdinalIgnoreCase)) return false;
+        var id = (m.EffectiveProjectId ?? "").Trim();
+        if (id.Equals("BepInEx-BepInExPack", StringComparison.OrdinalIgnoreCase)
+            || id.Equals("BepInEx-BepInExPack_IL2CPP", StringComparison.OrdinalIgnoreCase)
+            || id.Equals("LavaGang-MelonLoader", StringComparison.OrdinalIgnoreCase))
+            return true;
+        var name = ((m.Name ?? "") + " " + (m.FullName ?? "")).Trim();
+        return name.Contains("BepInExPack", StringComparison.OrdinalIgnoreCase)
+               || name.Equals("MelonLoader", StringComparison.OrdinalIgnoreCase);
     }
 
     public static InstalledMod? FindLoaderEntry(string profileDir, string packageId)
@@ -94,24 +144,172 @@ public static class UnityLoaders
         catch { return ""; }
     }
 
-    /// <summary>Detecte le loader present dans le profil (d'apres ses fichiers) et sa version (info fichier).</summary>
-    public static (string Id, string Version) Detect(string profileDir)
+    /// <summary>Version BepInEx 6 : ProductVersion « 6.0.0-be.794+hash » -> « 6.0.794 », sinon FileVersion.</summary>
+    private static string Be6VersionOf(string path)
     {
-        var bep = Path.Combine(profileDir, "BepInEx", "core");
-        var il2 = Path.Combine(bep, "BepInEx.Unity.IL2CPP.dll");
-        if (File.Exists(il2))
+        try
         {
-            var v = FileVersionOf(Path.Combine(bep, "BepInEx.dll"));
-            if (v.Length == 0) v = FileVersionOf(il2);
-            return ("BepInExIL2CPP", v);
+            if (!File.Exists(path)) return "";
+            var info = FileVersionInfo.GetVersionInfo(path);
+            var m = Regex.Match(info.ProductVersion ?? "", @"-be\.(\d+)", RegexOptions.IgnoreCase);
+            if (m.Success) return "6.0." + m.Groups[1].Value;
+            var fv = CleanVersion(info.FileVersion ?? "");
+            return fv;
         }
-        var pre = Path.Combine(bep, "BepInEx.Preloader.dll");
-        var core = Path.Combine(bep, "BepInEx.dll");
-        if (File.Exists(core) && File.Exists(pre))
+        catch { return ""; }
+    }
+
+    /// <summary>Lit target_assembly dans un doorstop_config.ini (lecture seule, sans verrou).</summary>
+    public static string ReadDoorstopTarget(string iniPath)
+    {
+        try
         {
-            var v = FileVersionOf(core);
-            if (v.Length == 0) v = FileVersionOf(pre);
-            return ("BepInExMono", v);
+            if (!File.Exists(iniPath)) return "";
+            using var fs = new FileStream(iniPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var sr = new StreamReader(fs, Encoding.UTF8, true);
+            for (int i = 0; i < 400; i++)
+            {
+                var line = sr.ReadLine();
+                if (line == null) break;
+                var t = line.Trim();
+                if (t.Length == 0 || t.StartsWith('#') || t.StartsWith(';')) continue;
+                int eq = t.IndexOf('=');
+                if (eq <= 0) continue;
+                // Doorstop 4 : target_assembly ; anciens Doorstop 3 (BepInExPack 5.4.21xx) : targetAssembly.
+                var key = t[..eq].Trim().Replace("_", "").Replace("-", "");
+                if (!key.Equals("targetassembly", StringComparison.OrdinalIgnoreCase)) continue;
+                return NormalizeTarget(t[(eq + 1)..]);
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    private static string NormalizeTarget(string? raw)
+    {
+        var v = (raw ?? "").Trim().Trim('"').Trim().Replace('/', '\\');
+        while (v.StartsWith(".\\", StringComparison.Ordinal)) v = v[2..];
+        return v;
+    }
+
+    private static bool TargetMatches(string? actual, string expected)
+    {
+        if (expected.Length == 0) return true;
+        var a = NormalizeTarget(actual);
+        if (a.Length == 0) return false;
+        return a.Equals(expected, StringComparison.OrdinalIgnoreCase)
+               || a.EndsWith("\\" + expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string TargetForVariant(string variant) => variant switch
+    {
+        VariantBepInEx5Mono => @"BepInEx\core\BepInEx.Preloader.dll",
+        VariantBepInEx6Mono => @"BepInEx\core\BepInEx.Unity.Mono.Preloader.dll",
+        VariantBepInEx6Il2Cpp => @"BepInEx\core\BepInEx.Unity.IL2CPP.dll",
+        _ => ""
+    };
+
+    private static List<Requirement> RequirementsFor(string variant)
+    {
+        Requirement R(string label, params string[] anyOf) => new() { Label = label, AnyOf = anyOf };
+        var list = new List<Requirement>();
+        switch (variant)
+        {
+            case VariantBepInEx6Il2Cpp:
+                // Arborescence officielle BepInEx 6 IL2CPP (be.x) : coeur BepInEx.*.dll + runtime .NET (dotnet\).
+                // Les anciens packs be.x sans dotnet\ utilisaient baselib.dll : accepte en solution de repli.
+                list.Add(R(@"BepInEx\core\BepInEx.Unity.IL2CPP.dll", @"BepInEx\core\BepInEx.Unity.IL2CPP.dll"));
+                list.Add(R(@"BepInEx\core\BepInEx.Preloader.Core.dll", @"BepInEx\core\BepInEx.Preloader.Core.dll"));
+                list.Add(R(@"BepInEx\core\BepInEx.Core.dll", @"BepInEx\core\BepInEx.Core.dll"));
+                list.Add(R(@"dotnet\coreclr.dll", @"dotnet\coreclr.dll", "baselib.dll"));
+                list.Add(R(@"dotnet\hostpolicy.dll", @"dotnet\hostpolicy.dll", "baselib.dll"));
+                list.Add(R("winhttp.dll", "winhttp.dll"));
+                list.Add(R("doorstop_config.ini", "doorstop_config.ini"));
+                break;
+            case VariantBepInEx6Mono:
+                // Arborescence officielle BepInEx 6 Mono (be.x) : pas de dossier dotnet\.
+                list.Add(R(@"BepInEx\core\BepInEx.Unity.Mono.Preloader.dll", @"BepInEx\core\BepInEx.Unity.Mono.Preloader.dll"));
+                list.Add(R(@"BepInEx\core\BepInEx.Unity.Mono.dll", @"BepInEx\core\BepInEx.Unity.Mono.dll"));
+                list.Add(R(@"BepInEx\core\BepInEx.Preloader.Core.dll", @"BepInEx\core\BepInEx.Preloader.Core.dll"));
+                list.Add(R(@"BepInEx\core\BepInEx.Core.dll", @"BepInEx\core\BepInEx.Core.dll"));
+                list.Add(R("winhttp.dll", "winhttp.dll"));
+                list.Add(R("doorstop_config.ini", "doorstop_config.ini"));
+                break;
+            case VariantBepInEx5Mono:
+                // Arborescence officielle BepInEx 5.4.x (BepInExPack Thunderstore 5.4.2305).
+                list.Add(R(@"BepInEx\core\BepInEx.dll", @"BepInEx\core\BepInEx.dll"));
+                list.Add(R(@"BepInEx\core\BepInEx.Preloader.dll", @"BepInEx\core\BepInEx.Preloader.dll"));
+                list.Add(R("winhttp.dll", "winhttp.dll"));
+                list.Add(R("doorstop_config.ini", "doorstop_config.ini"));
+                break;
+            case VariantMelonLoader:
+                list.Add(R(@"MelonLoader\MelonLoader.dll", @"MelonLoader\MelonLoader.dll", @"MelonLoader\net6\MelonLoader.dll", @"MelonLoader\net35\MelonLoader.dll"));
+                list.Add(R("winhttp.dll", "winhttp.dll"));
+                break;
+        }
+        return list;
+    }
+
+    private static bool IsBepInExVariant(string variant) =>
+        variant == VariantBepInEx5Mono || variant == VariantBepInEx6Mono || variant == VariantBepInEx6Il2Cpp;
+
+    private static List<string> MissingRequirements(string profileDir, string variant)
+    {
+        var missing = new List<string>();
+        foreach (var req in RequirementsFor(variant))
+        {
+            bool ok = req.AnyOf.Any(rel => File.Exists(Path.Combine(profileDir, rel)));
+            if (!ok) missing.Add(req.Label);
+        }
+        return missing;
+    }
+
+    private static bool ProfileTargetOk(string profileDir, string variant)
+    {
+        var expected = TargetForVariant(variant);
+        if (expected.Length == 0) return true;
+        var ini = Path.Combine(profileDir, "doorstop_config.ini");
+        if (!File.Exists(ini)) return false; // deja signale dans les fichiers manquants
+        return TargetMatches(ReadDoorstopTarget(ini), expected);
+    }
+
+    /// <summary>Detecte la variante reelle presente dans le profil (fichiers + cible doorstop) et sa version.</summary>
+    public static (string Variant, string LoaderId, string Version) DetectVariant(string profileDir)
+    {
+        var core = Path.Combine(profileDir, "BepInEx", "core");
+        bool Core(string name) => File.Exists(Path.Combine(core, name));
+        var target = ReadDoorstopTarget(Path.Combine(profileDir, "doorstop_config.ini"));
+        bool tIl2 = target.EndsWith("BepInEx.Unity.IL2CPP.dll", StringComparison.OrdinalIgnoreCase);
+        bool tMono6 = target.EndsWith("BepInEx.Unity.Mono.Preloader.dll", StringComparison.OrdinalIgnoreCase);
+        bool tMono5 = target.EndsWith("BepInEx.Preloader.dll", StringComparison.OrdinalIgnoreCase);
+
+        bool il2 = Core("BepInEx.Unity.IL2CPP.dll") || tIl2;
+        bool be6Mono = Core("BepInEx.Unity.Mono.Preloader.dll") || Core("BepInEx.Unity.Mono.dll") || tMono6;
+        bool be5 = Core("BepInEx.dll") || Core("BepInEx.Preloader.dll") || tMono5;
+        bool be6Core = Core("BepInEx.Core.dll") || Core("BepInEx.Preloader.Core.dll");
+
+        string Be6Version(string preferred)
+        {
+            foreach (var name in new[] { preferred, "BepInEx.Core.dll", "BepInEx.Preloader.Core.dll", "BepInEx.Unity.IL2CPP.dll", "BepInEx.Unity.Mono.dll", "BepInEx.Unity.Mono.Preloader.dll" })
+            {
+                var v = Be6VersionOf(Path.Combine(core, name));
+                if (v.Length > 0) return v;
+            }
+            return "";
+        }
+
+        if (il2) return (VariantBepInEx6Il2Cpp, "BepInExIL2CPP", Be6Version("BepInEx.Unity.IL2CPP.dll"));
+        if (be6Mono) return (VariantBepInEx6Mono, "BepInExMono", Be6Version("BepInEx.Unity.Mono.Preloader.dll"));
+        if (be5)
+        {
+            var v = FileVersionOf(Path.Combine(core, "BepInEx.dll"));
+            if (v.Length == 0) v = FileVersionOf(Path.Combine(core, "BepInEx.Preloader.dll"));
+            return (VariantBepInEx5Mono, "BepInExMono", v);
+        }
+        if (be6Core)
+        {
+            bool il2Runtime = Directory.Exists(Path.Combine(profileDir, "dotnet")) || File.Exists(Path.Combine(profileDir, "baselib.dll"));
+            return (VariantBepInEx6Core, il2Runtime ? "BepInExIL2CPP" : "BepInExMono", Be6Version("BepInEx.Preloader.Core.dll"));
         }
         foreach (var cand in new[]
                  {
@@ -120,14 +318,50 @@ public static class UnityLoaders
                      Path.Combine(profileDir, "MelonLoader", "net35", "MelonLoader.dll")
                  })
         {
-            if (File.Exists(cand)) return ("MelonLoader", FileVersionOf(cand));
+            if (File.Exists(cand)) return (VariantMelonLoader, "MelonLoader", FileVersionOf(cand));
         }
         if (Directory.Exists(Path.Combine(profileDir, "MelonLoader")) && Directory.Exists(Path.Combine(profileDir, "MelonLoader", "Dependencies")))
-            return ("MelonLoader", "");
-        return ("", "");
+            return (VariantMelonLoader, "MelonLoader", "");
+        return ("", "", "");
+    }
+
+    /// <summary>Detecte le loader present dans le profil et sa version (compatibilite API).</summary>
+    public static (string Id, string Version) Detect(string profileDir)
+    {
+        var d = DetectVariant(profileDir);
+        return (d.LoaderId, d.Version);
     }
 
     public static string DisplayNameOf(string loaderId) => loaderId.Length == 0 ? "aucun" : Loaders.Get(loaderId).DisplayName;
+
+    /// <summary>Vrai si le profil contient une variante de loader complete pour ce layout (sans verifier l'injection jeu).</summary>
+    public static bool IsComplete(string profileDir, LoaderLayout layout)
+    {
+        try
+        {
+            var det = DetectVariant(profileDir);
+            if (layout.Id == Loaders.MelonLoader.Id)
+            {
+                if (det.Variant != VariantMelonLoader) return false;
+                return MissingRequirements(profileDir, VariantMelonLoader).Count == 0;
+            }
+            if (!layout.IsBepInEx) return true;
+            string variant;
+            if (layout.Id == Loaders.BepInExIL2CPP.Id)
+            {
+                if (det.Variant != VariantBepInEx6Il2Cpp && det.Variant != VariantBepInEx6Core) return false;
+                variant = VariantBepInEx6Il2Cpp;
+            }
+            else
+            {
+                if (det.Variant == VariantBepInEx5Mono) variant = VariantBepInEx5Mono;
+                else if (det.Variant == VariantBepInEx6Mono || det.Variant == VariantBepInEx6Core) variant = VariantBepInEx6Mono;
+                else return false;
+            }
+            return MissingRequirements(profileDir, variant).Count == 0 && ProfileTargetOk(profileDir, variant);
+        }
+        catch { return false; }
+    }
 
     public static UnityLoaderStatusDto Check(GameConfig g, string profile, string profileDir)
     {
@@ -149,35 +383,66 @@ public static class UnityLoaders
             return dto;
         }
         dto.Applicable = true;
-        var (detected, dllVersion) = Detect(profileDir);
-        dto.DetectedLoader = detected;
+        var det = DetectVariant(profileDir);
+        dto.Variant = det.Variant;
+        dto.VariantName = VariantName(det.Variant);
+        dto.DetectedLoader = det.LoaderId;
         var entry = FindLoaderEntry(profileDir, packageId);
-        dto.InstalledVersion = !string.IsNullOrWhiteSpace(entry?.VersionNumber) ? entry!.VersionNumber : dllVersion;
+        dto.InstalledVersion = !string.IsNullOrWhiteSpace(entry?.VersionNumber) ? entry!.VersionNumber : det.Version;
         dto.CanRepair = packageId.Length > 0;
 
-        var checks = new List<(string Label, bool Ok)>();
-        if (layout.Id == Loaders.BepInExIL2CPP.Id)
+        // Variante attendue par le layout du jeu.
+        string family = layout.Id == Loaders.BepInExIL2CPP.Id ? VariantBepInEx6Il2Cpp
+            : layout.Id == Loaders.BepInExMono.Id ? "bepinex-mono"
+            : layout.Id == Loaders.MelonLoader.Id ? VariantMelonLoader : "";
+        dto.ExpectedVariant = family == "bepinex-mono" ? "" : family;
+        dto.ExpectedVariantName = family == VariantBepInEx6Il2Cpp ? "BepInEx 6 IL2CPP"
+            : family == "bepinex-mono" ? "BepInEx 5 Mono ou BepInEx 6 Mono"
+            : family == VariantMelonLoader ? "MelonLoader" : "";
+
+        // Variante a valider, ou mismatch si un autre loader est clairement present.
+        string validate = "";
+        string mismatchDetected = "";
+        if (family == VariantBepInEx6Il2Cpp)
         {
-            checks.Add(("BepInEx\\core\\BepInEx.Unity.IL2CPP.dll", File.Exists(Path.Combine(profileDir, "BepInEx", "core", "BepInEx.Unity.IL2CPP.dll"))));
-            checks.Add(("BepInEx\\core\\BepInEx.Preloader.dll", File.Exists(Path.Combine(profileDir, "BepInEx", "core", "BepInEx.Preloader.dll"))));
-            checks.Add(("BepInEx\\core\\BepInEx.dll", File.Exists(Path.Combine(profileDir, "BepInEx", "core", "BepInEx.dll"))));
-            checks.Add(("winhttp.dll", File.Exists(Path.Combine(profileDir, "winhttp.dll"))));
-            checks.Add(("doorstop_config.ini", File.Exists(Path.Combine(profileDir, "doorstop_config.ini"))));
+            if (det.Variant == VariantBepInEx6Il2Cpp || det.Variant == "" || det.Variant == VariantBepInEx6Core)
+                validate = VariantBepInEx6Il2Cpp;
+            else mismatchDetected = det.Variant;
         }
-        else if (layout.Id == Loaders.BepInExMono.Id)
+        else if (family == "bepinex-mono")
         {
-            checks.Add(("BepInEx\\core\\BepInEx.dll", File.Exists(Path.Combine(profileDir, "BepInEx", "core", "BepInEx.dll"))));
-            checks.Add(("BepInEx\\core\\BepInEx.Preloader.dll", File.Exists(Path.Combine(profileDir, "BepInEx", "core", "BepInEx.Preloader.dll"))));
-            checks.Add(("winhttp.dll", File.Exists(Path.Combine(profileDir, "winhttp.dll"))));
-            checks.Add(("doorstop_config.ini", File.Exists(Path.Combine(profileDir, "doorstop_config.ini"))));
+            if (det.Variant == VariantBepInEx5Mono || det.Variant == VariantBepInEx6Mono) validate = det.Variant;
+            else if (det.Variant == "") validate = VariantBepInEx5Mono;
+            else if (det.Variant == VariantBepInEx6Core) validate = VariantBepInEx6Mono;
+            else mismatchDetected = det.Variant;
         }
-        else if (layout.Id == Loaders.MelonLoader.Id)
+        else if (family == VariantMelonLoader)
         {
-            var ml = new[] { "MelonLoader.dll", "net6\\MelonLoader.dll", "net35\\MelonLoader.dll" }.Any(rel => File.Exists(Path.Combine(profileDir, "MelonLoader", rel)));
-            checks.Add(("MelonLoader\\MelonLoader.dll", ml));
-            checks.Add(("winhttp.dll", File.Exists(Path.Combine(profileDir, "winhttp.dll"))));
+            if (det.Variant == VariantMelonLoader || det.Variant == "") validate = VariantMelonLoader;
+            else mismatchDetected = det.Variant;
         }
-        dto.MissingFiles = checks.Where(c => !c.Ok).Select(c => c.Label).ToList();
+
+        var expectedDisplay = dto.ExpectedVariantName.Length > 0 ? dto.ExpectedVariantName : layout.DisplayName;
+        if (mismatchDetected.Length > 0)
+        {
+            dto.Status = "mismatch";
+            dto.Message = $"Le profil contient {VariantName(mismatchDetected)} alors que le jeu attend {expectedDisplay}. Répare pour installer le bon loader.";
+            return dto;
+        }
+
+        var checks = RequirementsFor(validate);
+        dto.MissingFiles = MissingRequirements(profileDir, validate);
+
+        if (IsBepInExVariant(validate))
+        {
+            dto.ExpectedTarget = TargetForVariant(validate);
+            var ini = Path.Combine(profileDir, "doorstop_config.ini");
+            if (File.Exists(ini))
+            {
+                dto.DoorstopTarget = ReadDoorstopTarget(ini);
+                if (!TargetMatches(dto.DoorstopTarget, dto.ExpectedTarget)) dto.InvalidFiles.Add("doorstop_config.ini");
+            }
+        }
 
         var gameDir = string.IsNullOrWhiteSpace(g.Exe) ? "" : (Path.GetDirectoryName(g.Exe) ?? "");
         if (gameDir.Length > 0 && Directory.Exists(gameDir))
@@ -188,7 +453,8 @@ public static class UnityLoaders
                 if (Directory.Exists(src))
                 {
                     var dst = Path.Combine(gameDir, item);
-                    bool ok = Directory.Exists(dst) && Directory.EnumerateFiles(dst, "*", SearchOption.AllDirectories).Any();
+                    bool ok = Directory.Exists(dst) && Directory.EnumerateFiles(src, "*", SearchOption.AllDirectories)
+                        .All(f => File.Exists(Path.Combine(dst, Path.GetRelativePath(src, f))));
                     if (!ok) dto.DoorstopMissing.Add(item + "\\");
                 }
                 else if (File.Exists(src))
@@ -196,27 +462,34 @@ public static class UnityLoaders
                     if (!File.Exists(Path.Combine(gameDir, item))) dto.DoorstopMissing.Add(item);
                 }
             }
+            if (IsBepInExVariant(validate) && dto.ExpectedTarget.Length > 0)
+            {
+                var gameIni = Path.Combine(gameDir, "doorstop_config.ini");
+                if (File.Exists(gameIni) && !TargetMatches(ReadDoorstopTarget(gameIni), dto.ExpectedTarget)
+                    && !dto.DoorstopMissing.Contains("doorstop_config.ini"))
+                    dto.DoorstopMissing.Add("doorstop_config.ini (cible incorrecte)");
+            }
         }
 
-        if (detected.Length == 0 && dto.MissingFiles.Count >= checks.Count)
+        if (det.Variant.Length == 0 && dto.MissingFiles.Count >= checks.Count)
         {
             dto.Status = "missing";
             dto.Message = $"Loader {layout.DisplayName} absent du profil : installe-le pour charger les mods.";
-        }
-        else if (detected.Length > 0 && !detected.Equals(layout.Id, StringComparison.OrdinalIgnoreCase))
-        {
-            dto.Status = "mismatch";
-            dto.Message = $"Le profil contient {DisplayNameOf(detected)} alors que le jeu attend {layout.DisplayName}. Répare pour installer le bon loader.";
         }
         else if (dto.MissingFiles.Count > 0)
         {
             dto.Status = "incomplete";
             dto.Message = "Fichiers du loader manquants : " + string.Join(", ", dto.MissingFiles.Take(4)) + ".";
         }
+        else if (dto.InvalidFiles.Count > 0)
+        {
+            dto.Status = "incomplete";
+            dto.Message = $"Configuration Doorstop incorrecte : doorstop_config.ini cible « {(dto.DoorstopTarget.Length > 0 ? dto.DoorstopTarget : "?")} » au lieu de « {dto.ExpectedTarget} ». Répare le loader.";
+        }
         else if (dto.DoorstopMissing.Count > 0)
         {
             dto.Status = "incomplete";
-            dto.Message = "Injection absente du dossier du jeu (" + string.Join(", ", dto.DoorstopMissing.Take(4)) + ") : répare le loader.";
+            dto.Message = "Injection absente ou incorrecte dans le dossier du jeu (" + string.Join(", ", dto.DoorstopMissing.Take(4)) + ") : répare le loader.";
         }
         else
         {
@@ -297,9 +570,15 @@ public sealed partial class AppBridge
             ver = versions[0];
         else
             ver = (existing != null ? versions.FirstOrDefault(v => v.Version.Equals(existing.VersionNumber, StringComparison.OrdinalIgnoreCase)) : null) ?? versions[0];
-        if (existing != null)
+
+        // Retire tous les anciens packs loaders Thunderstore du profil (y compris un pack d'une autre variante)
+        // pour que la reparation reparte d'une base propre ; les mods et configurations ne sont pas touches.
+        List<InstalledMod> stale;
+        try { stale = InstalledStore.Load(profileDir).Where(UnityLoaders.IsAnyLoaderPack).ToList(); }
+        catch { stale = new List<InstalledMod>(); }
+        foreach (var old in stale)
         {
-            try { ModManager.Uninstall(profileDir, existing); }
+            try { ModManager.Uninstall(profileDir, old); }
             catch (Exception ex) { AppPaths.Log("Retrait ancien loader : " + ex.Message); }
         }
         var pname = Path.GetFileName(profileDir);
@@ -323,7 +602,7 @@ public sealed partial class AppBridge
         if (exeDir.Length == 0 || !Directory.Exists(exeDir)) errors.Add("Dossier du jeu introuvable : injection non effectuée.");
         else if (!injected) errors.Add("Injection dans le dossier du jeu incomplète.");
         if (status.Status != "ok") errors.Add(status.Message);
-        var verb = action == "update" ? "mis à jour" : (existing == null ? "installé" : "réparé");
+        var verb = action == "update" ? "mis à jour" : (existing == null && stale.Count == 0 ? "installé" : "réparé");
         var msg = $"{layout.DisplayName} {ver.Version} {verb} dans « {pname} » ({(entry?.Files.Count ?? 0)} fichier(s))" + (status.Status == "ok" ? ", injecté dans le dossier du jeu." : ".");
         AppPaths.Log("Loader Unity : " + msg + (errors.Count > 0 ? " | " + string.Join(" | ", errors.Take(2)) : ""));
         return new UnityLoaderActionDto { Ok = errors.Count == 0, Action = action, Version = ver.Version, Message = msg, Errors = errors, Status = status, State = BuildState(), InstalledPayload = BuildInstalled() };

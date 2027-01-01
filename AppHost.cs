@@ -113,7 +113,10 @@ public sealed class AppHost : Form, IBridgeHost
     {
         try
         {
-            var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KiwiHub", "WebView2");
+            var overrideData = Environment.GetEnvironmentVariable("KIWIHUB_WEBVIEW_DATA");
+            var userData = !string.IsNullOrWhiteSpace(overrideData)
+                ? Path.GetFullPath(overrideData!)
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KiwiHub", "WebView2");
             Directory.CreateDirectory(userData);
             var options = new CoreWebView2EnvironmentOptions();
             if (_debugPort is int port) options.AdditionalBrowserArguments = $"--remote-debugging-port={port}";
@@ -326,7 +329,10 @@ public sealed class AppHost : Form, IBridgeHost
             if (IsDisposed || !_bridge.IsModuleEnabled(ModuleRegistry.WebId)) return null;
             if (_moduleWeb?.CoreWebView2 is { } existing) return existing;
             DisposeModuleWeb(resetError: false, resetUi: false);
-            var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KiwiHub", "WebView2Modules", "web");
+            var overrideModuleData = Environment.GetEnvironmentVariable("KIWIHUB_WEBVIEW_DATA");
+            var userData = !string.IsNullOrWhiteSpace(overrideModuleData)
+                ? Path.Combine(Path.GetFullPath(overrideModuleData!), "module-web")
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KiwiHub", "WebView2Modules", "web");
             Directory.CreateDirectory(userData);
             // Protection contre les traqueurs activee des la creation de l'environnement.
             var options = new CoreWebView2EnvironmentOptions { EnableTrackingPrevention = true };
@@ -769,9 +775,20 @@ public sealed class AppHost : Form, IBridgeHost
         using var dlg = new OpenFileDialog
         {
             Title = "Importer un mod local",
-            Filter = "Mods (*.zip;*.dll;*.jar)|*.zip;*.dll;*.jar|Tous les fichiers|*.*"
+            Filter = "Mods (*.zip;*.7z;*.rar;*.dll;*.jar)|*.zip;*.7z;*.rar;*.dll;*.jar|Tous les fichiers|*.*"
         };
         return dlg.ShowDialog(this) == DialogResult.OK ? dlg.FileName : null;
+    }
+
+    public string[] PickModFiles()
+    {
+        using var dlg = new OpenFileDialog
+        {
+            Title = "Ajouter des mods locaux",
+            Multiselect = true,
+            Filter = "Mods (*.zip;*.7z;*.rar;*.dll;*.jar)|*.zip;*.7z;*.rar;*.dll;*.jar|Archives (*.zip;*.7z;*.rar)|*.zip;*.7z;*.rar|Tous les fichiers|*.*"
+        };
+        return dlg.ShowDialog(this) == DialogResult.OK ? dlg.FileNames : Array.Empty<string>();
     }
 
     public string? PickSaveShare(string suggestedName)

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Check, Loader2, Star, X } from "lucide-react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
+import { POSE_ASSETS } from "./banane";
 
 export function cn(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
@@ -205,9 +206,10 @@ export function Spinner({ size = 16, className }: { size?: number; className?: s
 export function PoseImg({ pose, size = 84, className }: { pose: number; size?: number; className?: string }) {
   return (
     <img
-      src={`mascot/pose-0${pose}.png`}
+      src={POSE_ASSETS[pose] ?? POSE_ASSETS[1]}
       alt=""
       draggable={false}
+      data-asset={`banane-pose-${pose}`}
       className={cn("select-none object-contain drop-shadow-[0_10px_25px_rgba(0,0,0,0.45)]", className)}
       style={{ width: size, height: size }}
     />

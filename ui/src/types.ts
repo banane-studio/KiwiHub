@@ -670,13 +670,20 @@ export interface UnityLoaderStatus {
   loaderId: string;
   loaderName: string;
   detectedLoader: string;
+  variant: string;
+  variantName: string;
+  expectedVariant: string;
+  expectedVariantName: string;
   installedVersion: string;
   status: string;
   message: string;
   packageId: string;
   canRepair: boolean;
   missingFiles: string[];
+  invalidFiles: string[];
   doorstopMissing: string[];
+  doorstopTarget: string;
+  expectedTarget: string;
 }
 
 export interface UnityLoaderVersions {
@@ -698,6 +705,40 @@ export interface UnityLoaderAction {
   status: UnityLoaderStatus;
   state: AppState;
   installedPayload: InstalledPayload;
+}
+
+export interface LocalFileEntry {
+  path: string;
+  name: string;
+  parent: string;
+  isDir: boolean;
+  isLink: boolean;
+  disabled: boolean;
+  kind: string;
+  size: number;
+  modifiedUtc: string;
+}
+
+export interface LocalFilesList {
+  ok: boolean;
+  root: string;
+  profile: string;
+  exists: boolean;
+  truncated: boolean;
+  count: number;
+  disabledCount: number;
+  entries: LocalFileEntry[];
+  message: string;
+}
+
+export interface LocalFilesResult {
+  ok: boolean;
+  conflict: boolean;
+  canReplace: boolean;
+  message: string;
+  path: string;
+  conflictPath: string;
+  affected: number;
 }
 
 export interface UpdateInfo {

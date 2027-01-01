@@ -6,42 +6,41 @@ public static class ReleaseNotes
     public const string Current = """
 ## Nouveautés
 
-- Téléchargements nxm:// : KiwiHub détecte le type réel du fichier téléchargé (ZIP, 7z, RAR, installeur EXE, page HTML, fichier vide, archive invalide ou tronquée) avant toute installation.
-- Archives 7z et RAR : installation prise en charge via SharpCompress, avec les mêmes contrôles que les ZIP (chemins sûrs contre le zip-slip, liste blanche par loader, limites de taille, de ratio et de nombre d'entrées, archives chiffrées refusées).
-- Installeur EXE : jamais lancé automatiquement. Le fichier est conservé dans le dossier `downloads` de KiwiHub, la fenêtre « Installeur détecté » affiche son nom, sa taille et son SHA256, et propose « Ouvrir le dossier » ou « Lancer l'installeur » avec une confirmation KiwiHub à chaque fois.
-- Onglet Web : au changement d'onglet, la page est masquée sans détruire WebView2 (URL, historique et position conservés) puis restaurée au retour. Le réglage « Conserver la page Web en arrière-plan » (activé par défaut) libère la mémoire et ramène à l'accueil quand il est désactivé.
-- Onglet Web : section « Pages récentes » limitée à 20 entrées (titre et domaine autorisé), en mémoire uniquement, vidée avec WebView2 ; un clic rouvre la page.
-- Nouveaux assets Banane Asset Library : icône de l'application, badge KiwiHub, mascottes et avatars de secours intégrés au thème sombre et vert.
+- Loader BepInEx 6 : la vérification tient compte de la variante réelle (BepInEx 5 Mono, BepInEx 6 Mono, BepInEx 6 IL2CPP, fichiers communs BepInEx 6, MelonLoader). Le faux message « Loader BepInEx 6 IL2CPP incomplet » est corrigé : seuls les fichiers réellement attendus par la variante du profil sont contrôlés, et `doorstop_config.ini` est lu avec `target_assembly` (Doorstop 4) comme avec `targetAssembly` (anciens packs 5.4.21xx).
+- Réparation du loader : `Doorstop` remplace aussi `doorstop_config.ini`, `.doorstop_version` et `winhttp.dll` (sauvegarde puis copie de la version du profil), et retire les anciens packs loader du profil avant réinstallation.
+- Lancement : la vérification « loader présent » délègue à la même détection par variante ; un profil BepInEx 6 IL2CPP correctement installé n'est plus bloqué à tort.
+- Gestionnaire de fichiers dans « Mods locaux » : vue Liste ou Arborescence, recherche, filtres par type et par état, tri, multi-sélection, clavier (Suppr, F2, Ctrl+A, Entrée), création de dossier, renommage, déplacement, copie, activation/désactivation (`.disabled`), suppression vers la Corbeille Windows.
+- Conflits du gestionnaire : Annuler, Conserver les deux (`(2)`, `(3)`…) ou Remplacer, jamais d'écrasement silencieux. Les fichiers verrouillés (jeu en cours) affichent un message clair et restent intacts.
+- Import local étendu : archives 7z et RAR en plus des ZIP, import d'un dossier déposé (limites 300 fichiers, 64 Mo, 8 niveaux) et refus clair des installeurs EXE, jamais lancés.
+- Interface enrichie avec les assets Banane Asset Library intégrés hors ligne : poses de la mascotte dans les états vides et chargements, icônes de toasts (succès, erreur, avertissement, information), bannière d'accueil, illustrations du Guide, icônes des Réglages, carte À propos, notes de version et bannière de mise à jour. PNG compressés, métadonnées supprimées, aucune référence distante.
 
 ## Modifications
 
-- Les réponses nxm:// indiquent clairement « Téléchargement invalide » (HTML, fichier vide, tronqué) ou « Format non pris en charge » (type détecté) au lieu d'un refus générique.
-- Les téléchargements sont contrôlés en taille : une réponse HTTP tronquée par rapport au `Content-Length` annoncé est refusée et le fichier temporaire est supprimé.
-- L'onglet Web affiche une mascotte sur l'accueil, un état vide sans jeu et une illustration pour une recherche sans résultat ; les cartes sans jaquette utilisent un avatar KiwiHub au lieu d'initiales.
-- Guide, notes de version, idées et LISEZ-MOI mis à jour.
+- Les commandes du gestionnaire de fichiers (`localFiles*`) ne sont disponibles que sur le pont principal ; le WebView2 isolé du module Web reste sans aucun accès au pont.
+- La suppression utilise la Corbeille Windows (annulation possible) ; les jonctions et liens symboliques ne sont jamais suivis.
+- Guide, notes de version, idées et LISEZ-MOI mis à jour (tableau des assets intégrés).
 
 ## Sécurité et confidentialité
 
-- Aucune clé nxm, clé API ou URL signée n'apparaît dans les messages, l'état ou les journaux.
-- L'allowlist de téléchargement Nexus reste `files.nexus-cdn.com` (HTTPS uniquement, redirections refusées).
-- Le second WebView2 du module Web reste sans aucun accès au pont AppBridge ; allowlist HTTPS inchangée ; permissions, téléchargements, mots de passe et autofill toujours désactivés.
-- Les pages récentes ne quittent jamais la mémoire : aucun stockage sur disque, aucune URL complète dans les journaux.
+- Aucune clé API, clé nxm ou URL signée dans les messages, l'état ou les journaux.
+- Les noms et chemins du gestionnaire sont validés (refus des chemins absolus, `..`, noms réservés Windows, lecteurs et UNC) et confinés au dossier de plugins du profil actif.
+- Les archives et dossiers importés restent contrôlés (formats, EXE refusé, limites de taille et de fichiers) ; aucune exécution automatique.
 
 ## Corrections
 
-- Nettoyage du helper de mise à jour : le dossier temporaire est supprimé par une boucle de réessai (20 tentatives) après la mise à jour, pour éviter de laisser un dossier vide dans `%TEMP%\KiwiHub\UpdateHelper`.
+- Faux « incomplet » sur BepInEx 6 IL2CPP : variantes réelles, fichiers de variante, lecture des deux formats de `doorstop_config.ini`, réparation complète de Doorstop.
+- Le lancement n'est plus bloqué par une vérification de loader trop stricte.
 
 ## Limites connues
 
-- KiwiHub ne sait pas ce que l'installeur EXE modifie ; vérifie l'éditeur avant de l'ouvrir. Aucun lancement automatique n'est effectué.
-- Les pages récentes du module Web sont limitées à la session en cours et disparaissent à la fermeture de WebView2 ou à la désactivation du module.
+- Le gestionnaire de fichiers agit dans le dossier de plugins du profil actif (`BepInEx\plugins`, `Mods`, `mods` ou `plugins`) ; il ne modifie pas le contenu des mods.
 - Canal stable uniquement ; les pré-releases sont ignorées.
 - Exécutable non signé : SmartScreen peut afficher un avertissement.
 
 ## Tests
 
 - `npm run build` et `dotnet build -c Release` : 0 erreur.
-- `--selftest-bridge` : 270 OK, 0 échec (dont détection ZIP/7z/RAR/EXE/HTML/tronqué, zip-slip, plafond, installeur non lancé automatiquement, aucune fuite de clé, conservation et pages récentes du module Web).
-- 9 auto-tests portables et parcours E2E (existant, Web, mises à jour et 0.20.3) : validés.
+- `--selftest-bridge` : 312 OK, 0 échec (dont variantes BepInEx 5/6 Mono/6 IL2CPP, réparation Doorstop, lancement, gestionnaire de fichiers, conflits, verrous, corbeille, imports 7z/RAR et dossier, refus EXE, isolement du module Web).
+- 9 auto-tests portables et parcours E2E (existant, Web, mises à jour, 0.20.3 et 0.20.4) : validés.
 """;
 }
