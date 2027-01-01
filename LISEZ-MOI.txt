@@ -1,4 +1,4 @@
-﻿KiwiHub 0.20.1 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
+﻿KiwiHub 0.20.2 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -12,6 +12,22 @@ WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
 Module Web : profil WebView2 separe dans %LOCALAPPDATA%\KiwiHub\WebView2Modules\web (cookies de session conserves pour rester connecte a Nexus Mods ; mots de passe et remplissage automatique desactives).
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
 
+Nouveautes 0.20.2
+-----------------
+- Correction du processus auxiliaire de mise a jour : il est copie dans un dossier temporaire dedie
+  (%TEMP%\KiwiHub\UpdateHelper, nom unique) et lance depuis cette copie. Il ne s'execute plus depuis KiwiHub.exe,
+  donc Windows ne verrouille plus l'executable a remplacer ; l'installation automatique fonctionne.
+- Le chemin et l'empreinte SHA256 du helper sont verifies avant son lancement ; le dossier temporaire est supprime
+  apres usage.
+- En cas d'echec du remplacement : l'ancienne version est restauree ET relancee ; un message clair indique ce qui
+  s'est passe (journal et fichier update-failed.txt).
+- Utilisateurs de la 0.20.0 et de la 0.20.1 : installer la 0.20.2 a la main depuis la release GitHub
+  (https://github.com/banane-studio/KiwiHub/releases/tag/v0.20.2), car leur mise a jour automatique echoue
+  (redirection refusee en 0.20.0, helper verrouille en 0.20.1).
+- Securite inchangee : liste blanche stricte des hotes, HTTPS et port 443, SHA256 obligatoire, sauvegarde
+  KiwiHub.exe.old, restauration en cas d'echec.
+- Version 0.20.2.
+
 Nouveautes 0.20.1
 -----------------
 - Correction du telechargement des mises a jour : l'hote officiel release-assets.githubusercontent.com (redirection des
@@ -21,7 +37,7 @@ Nouveautes 0.20.1
 - Securite inchangee : SHA256 obligatoire compare au digest de l'API, plafond 256 Mo, fichier temporaire supprime si le
   hash differe, sauvegarde KiwiHub.exe.old et restauration en cas d'echec.
 - Utilisateurs de la 0.20.0 : installer la 0.20.1 a la main depuis la release GitHub, car leur mise a jour automatique
-  est bloquee (redirection refusee). Les mises a jour suivantes fonctionnent normalement.
+  est bloquee (redirection refusee). Mise a jour 0.20.1 defectueuse a l'installation : installer la 0.20.2 a la main.
 - Version 0.20.1.
 
 Nouveautes 0.20.0
@@ -309,7 +325,7 @@ Auto-tests
 - --selftest-mc          : 31 OK (Modrinth, CurseForge, dependances, versions).
 - --selftest-games       : 130 OK (detection des jeux, scan, catalogues, filtres).
 - --selftest-scan        : 31 OK (communaute Thunderstore, faux candidats, doublons).
-- --selftest-bridge      : 236 OK (pont UI : etat, profils, lancement, Java, Mod Doctor, corbeille, stats, diagnostic,
+- --selftest-bridge      : 241 OK (pont UI : etat, profils, lancement, Java, Mod Doctor, corbeille, stats, diagnostic,
                             editeur de configs + .bak, packs, assistant de crash, collections, import/export .mrpack
                             valide / hash altere / chemin interdit, pre-telechargement, recherche universelle,
                             versions de loader, apercu de migration, comparaison de profils ; 0.13 : sauvegardes de
@@ -321,14 +337,15 @@ Auto-tests
                             conserves), option autoCheckUpdates desactivee par defaut / persistee, stats et
                             nettoyage du cache WebView2 ; 0.20 : MD5 Thunderstore, MAJ KiwiHub simulees (API, SHA256,
                             liste blanche d'hotes, redirections, notes de version, restauration apres echec,
-                            absence de jeton ; 0.20.1 : liste blanche a 3 hotes (dont release-assets) en egalite stricte, hotes usurpes / http / port inattendu refuses, redirection GitHub suivie, max 5 redirections, restauration apres echec).
+                            absence de jeton ; 0.20.1 : liste blanche a 3 hotes (dont release-assets) en egalite stricte, hotes usurpes / http / port inattendu refuses, redirection GitHub suivie, max 5 redirections, restauration apres echec ; 0.20.2 : helper copie dans un dossier temporaire dedie avec chemin et SHA256 verifies, processus reel de remplacement, nettoyage du dossier temporaire, echec -> restauration + relance de l'ancienne version + message clair).
 - --selftest-minecraft   : 9 OK (versions, Java requis, commandes de lancement, Quick Play).
 - --selftest-java        : 15 OK (correspondances majeur/composant, chemins, SHA-1, manifeste officiel Mojang,
                             installation reelle, detection, Java force, desinstallation refusee hors KiwiHub).
-- Verification E2E sur l'exe local 0.20.1 (mode portable) : parcours existant, onglet Web isole et
-  mises a jour KiwiHub OK (notes de version nettoyees, banniere, confirmation d'installation, reglage
-  autoCheckAppUpdates persiste), 0 echec, 0 erreur JS ; telechargement reseau reel 0.20.0 -> 0.20.1
-  verifie (redirection release-assets suivie, SHA256, remplacement avec sauvegarde .old, relance).
+- Verification E2E sur l'exe local 0.20.2 (mode portable) : parcours existant, onglet Web isole et
+  mises a jour KiwiHub OK (notes de version nettoyees avec lien vers la release, banniere, confirmation
+  d'installation, reglage autoCheckAppUpdates persiste), 0 echec, 0 erreur JS. Test reel du helper en
+  processus separe dans --selftest-bridge (copie temporaire dediee, chemin et SHA256 verifies, remplacement,
+  nettoyage du dossier temporaire, echec -> restauration + relance + message clair).
 - --launch=<jeu>/<profil> : lancement direct sans interface (utilise par le raccourci Bureau).
 
 Minecraft : notes
