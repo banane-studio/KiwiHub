@@ -24,6 +24,10 @@ public interface IBridgeHost
     bool ConfirmInstallerLaunch(string fileName, string sha256) => false;
     void LaunchInstaller(string path) { }
 
+    // Bibliotheque multi-lanceurs : lancement via protocole whitelist ou executable externe.
+    bool LaunchProtocolUri(string uri) => false;
+    bool LaunchExecutableFile(string exe, string? workingDirectory = null) => false;
+
     // Module Web (navigateur isole, sans pont vers l'UI)
     Task<WebStateDto> WebOpenAsync(string url);
     WebStateDto WebBack();
@@ -367,7 +371,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.20.4";
+    public const string AppVersion = "0.21.0";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -784,22 +788,7 @@ public sealed partial class AppBridge
             case "launch":
             {
                 var g = NeedGame();
-                bool vanilla = ArgBool(a, "vanilla");
-                bool force = ArgBool(a, "force");
-                if (g.IsMinecraft) return LaunchMinecraft(g, vanilla, force, ArgStr(a, "world"));
-                // L'autorisation de l'executable est verifiee avant et independamment de force :
-                // force=true ne fait que confirmer les avertissements de LaunchCheck (anti-triche, mods...).
-                if (!BridgeSecurity.IsSafeExecutablePath(g.Exe, out _)) return new LaunchDto { Launched = false, Error = "Exécutable refusé : " + g.Exe, Blocking = true, Problems = new List<string> { "Exécutable refusé : " + g.Exe } };
-                if (!File.Exists(g.Exe)) return new LaunchDto { Launched = false, Error = "Exécutable introuvable : " + g.Exe, Blocking = true, Problems = new List<string> { "Exécutable introuvable : " + g.Exe } };
-                string profileDir = vanilla ? (ActiveProfileDir(g) ?? "") : EnsureProfileDir(g);
-                var problems = LaunchCheck.Problems(g, profileDir.Length > 0 ? profileDir : null, vanilla);
-                if (problems.Count > 0 && !force) return new LaunchDto { Launched = false, Problems = problems };
-                var command = Launcher.Describe(g, profileDir, vanilla);
-                var proc = Launcher.Launch(g, profileDir, vanilla);
-                var unityLog = new[] { Path.Combine(profileDir, "BepInEx", "LogOutput.log"), Path.Combine(profileDir, "MelonLoader", "Latest.log") }.FirstOrDefault(File.Exists)
-                               ?? Path.Combine(profileDir, "BepInEx", "LogOutput.log");
-                StartGameWatch(proc, g.Name, Path.GetFileName(profileDir), unityLog);
-                return new LaunchDto { Launched = true, Command = command };
+                return LaunchConfigured(g, ArgBool(a, "vanilla"), ArgBool(a, "force"), ArgStr(a, "world"));
             }
 
             case "importMrpack":
@@ -1280,6 +1269,24 @@ public sealed partial class AppBridge
             case "markAppNotesSeen":
                 return MarkAppNotesSeen();
 
+            case "library":
+                return BuildLibraryState();
+
+            case "libraryLaunch":
+                return LibraryLaunchCommand(a);
+
+            case "libraryOpenFolder":
+                return LibraryOpenFolderCommand(a);
+
+            case "libraryOpenInLauncher":
+                return LibraryOpenInLauncherCommand(a);
+
+            case "libraryInstall":
+                return LibraryInstallCommand(a);
+
+            case "librarySetFavorite":
+                return LibrarySetFavoriteCommand(a);
+
             default:
                 if (IsWebCommand(cmd)) return await DispatchWebAsync(cmd, a);
                 throw new InvalidOperationException("Commande inconnue : " + cmd);
@@ -1293,6 +1300,24 @@ public sealed partial class AppBridge
     private GameConfig NeedGame() => ActiveGame() ?? throw new InvalidOperationException("Aucun jeu sélectionné.");
     private GameConfig? ActiveGame() => _settings.Games.FirstOrDefault(g => g.Key == _settings.LastGameKey) ?? _settings.Games.FirstOrDefault();
     private void Save() { try { _save(_settings); } catch (Exception ex) { AppPaths.Log("Sauvegarde settings : " + ex.Message); } }
+
+    private LaunchDto LaunchConfigured(GameConfig g, bool vanilla, bool force, string? world)
+    {
+        if (g.IsMinecraft) return LaunchMinecraft(g, vanilla, force, world ?? "");
+        // L'autorisation de l'executable est verifiee avant et independamment de force :
+        // force=true ne fait que confirmer les avertissements de LaunchCheck (anti-triche, mods...).
+        if (!BridgeSecurity.IsSafeExecutablePath(g.Exe, out _)) return new LaunchDto { Launched = false, Error = "Exécutable refusé : " + g.Exe, Blocking = true, Problems = new List<string> { "Exécutable refusé : " + g.Exe } };
+        if (!File.Exists(g.Exe)) return new LaunchDto { Launched = false, Error = "Exécutable introuvable : " + g.Exe, Blocking = true, Problems = new List<string> { "Exécutable introuvable : " + g.Exe } };
+        string profileDir = vanilla ? (ActiveProfileDir(g) ?? "") : EnsureProfileDir(g);
+        var problems = LaunchCheck.Problems(g, profileDir.Length > 0 ? profileDir : null, vanilla);
+        if (problems.Count > 0 && !force) return new LaunchDto { Launched = false, Problems = problems };
+        var command = Launcher.Describe(g, profileDir, vanilla);
+        var proc = Launcher.Launch(g, profileDir, vanilla);
+        var unityLog = new[] { Path.Combine(profileDir, "BepInEx", "LogOutput.log"), Path.Combine(profileDir, "MelonLoader", "Latest.log") }.FirstOrDefault(File.Exists)
+                       ?? Path.Combine(profileDir, "BepInEx", "LogOutput.log");
+        StartGameWatch(proc, g.Name, Path.GetFileName(profileDir), unityLog);
+        return new LaunchDto { Launched = true, Command = command };
+    }
 
     private string? NormalizeActiveProfile(GameConfig g)
     {
