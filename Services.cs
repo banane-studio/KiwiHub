@@ -231,7 +231,8 @@ public static class SettingsStore
             }
         }
 
-        var normalizedWebFavorites = WebPrivacy.NormalizeFavoriteKeys(s.WebFavoriteGames, s.Games.Select(g => g.Key));
+        var validWebFavorites = s.Games.Select(g => g.Key).Concat(GameLibrary.LibraryFavoriteKeys(s.WebFavoriteGames));
+        var normalizedWebFavorites = WebPrivacy.NormalizeFavoriteKeys(s.WebFavoriteGames, validWebFavorites);
         if (s.WebFavoriteGames == null || !normalizedWebFavorites.SequenceEqual(s.WebFavoriteGames, StringComparer.Ordinal))
         {
             s.WebFavoriteGames = normalizedWebFavorites;
@@ -1698,6 +1699,11 @@ public static class SelfTest
         public string LastInstallerName = "", LastInstallerSha = "", LastLaunchedInstaller = "";
         public bool ConfirmInstallerLaunch(string fileName, string sha256) { ConfirmInstallerCalls++; LastInstallerName = fileName; LastInstallerSha = sha256; return NextConfirmInstaller; }
         public void LaunchInstaller(string path) { LaunchInstallerCalls++; LastLaunchedInstaller = path; }
+        public string LastLaunchedProtocol = "", LastLaunchedExe = "", LastExternalWorkDir = "";
+        public int ProtocolLaunchCalls, ExternalExeCalls;
+        public bool NextProtocolLaunchOk = true, NextExternalExeOk = true;
+        public bool LaunchProtocolUri(string uri) { ProtocolLaunchCalls++; LastLaunchedProtocol = uri; return NextProtocolLaunchOk; }
+        public bool LaunchExecutableFile(string exe, string? workingDirectory = null) { ExternalExeCalls++; LastLaunchedExe = exe; LastExternalWorkDir = workingDirectory ?? ""; return NextExternalExeOk; }
         public int WebView2Clears;
         public Task<bool> ClearWebView2CacheAsync() { WebView2Clears++; return Task.FromResult(true); }
 
@@ -1805,7 +1811,7 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.20.4, 1 jeu, aucun profil", Str(st, "version") == "0.20.4" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.21.0, 1 jeu, aucun profil", Str(st, "version") == "0.21.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
 
@@ -1863,7 +1869,7 @@ public static class SelfTest
                 ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
             Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
                 webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
-                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.20.4" && Str(webModule, "entry") == "web" &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.21.0" && Str(webModule, "entry") == "web" &&
                 webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
                 webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
                 webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
@@ -3709,7 +3715,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.20.4" && (s.Ua ?? "").StartsWith("KiwiHub/0.20"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.21.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.21"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 
@@ -4626,7 +4632,7 @@ public static class SelfTest
                     await persistBridge.HandleMessageAsync(JsonSerializer.Serialize(new { id = "persist-1", cmd = "markAppNotesSeen", args = new { } }));
                     var upSeenReload = SettingsStore.Load();
                     Check(sb, ref errors, "MAJ notes : markAppNotesSeen mémorise la version vue dans les reglages (persistant)",
-                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.20.4" && copy.LastSeenAppNotesVersion == "0.20.4" && upSeenReload.LastSeenAppNotesVersion == "0.20.4",
+                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.21.0" && copy.LastSeenAppNotesVersion == "0.21.0" && upSeenReload.LastSeenAppNotesVersion == "0.21.0",
                         $"etat={Str(upSeenSettings, "lastSeenAppNotesVersion")} disque={upSeenReload.LastSeenAppNotesVersion}");
 
                     string rawCheck = await RawCall("checkAppUpdate", new { auto = true });
@@ -5227,6 +5233,387 @@ public static class SelfTest
                     sotfDomain && sotfSources && raftUnlinked && capsOk,
                     $"sotf={sotf?.NexusGameDomain} sources={sotfSources} raftNexus={!raftUnlinked} caps={capsOk}");
                 AppPaths.RootOverride = previousRoot;
+            }
+
+            // ---- 0.21.0 : bibliotheque multi-lanceurs (detection simulee, lecture seule, protocoles whitelist) ----
+            {
+                var libRoot = Path.Combine(testRoot, "library-synthetic");
+                var steamRoot = Path.Combine(libRoot, "steam-root");
+                var steamLib2 = Path.Combine(libRoot, "steam-lib2");
+                var steamApps1 = Path.Combine(steamRoot, "steamapps");
+                var steamApps2 = Path.Combine(steamLib2, "steamapps");
+                var gameOneDir = Path.Combine(steamApps1, "common", "Game One");
+                var gameTwoDir = Path.Combine(steamApps2, "common", "Second Game");
+                Directory.CreateDirectory(gameOneDir);
+                Directory.CreateDirectory(gameTwoDir);
+                var gameOneExe = Path.Combine(gameOneDir, "GameOne.exe");
+                var gameTwoExe = Path.Combine(gameTwoDir, "SecondGame.exe");
+                File.WriteAllText(gameOneExe, "MZ-dummy");
+                File.WriteAllText(gameTwoExe, "MZ-dummy");
+
+                var nonGameDir = Path.Combine(steamApps1, "common", "Steamworks Shared");
+                Directory.CreateDirectory(nonGameDir);
+                File.WriteAllText(Path.Combine(steamApps1, "appmanifest_228980.acf"), "\"AppState\"\n{\n\t\"appid\"\t\"228980\"\n\t\"name\"\t\"Steamworks Common Redistributables\"\n\t\"installdir\"\t\"Steamworks Shared\"\n}\n");
+                File.WriteAllText(Path.Combine(steamApps1, "appmanifest_1001.acf"), "\"AppState\"\n{\n\t\"appid\"\t\"1001\"\n\t\"name\"\t\"Game One\"\n\t\"installdir\"\t\"Game One\"\n\t\"SecretNote\"\t\"LIB-STEAM-SECRET-9271\"\n}\n");
+                File.WriteAllText(Path.Combine(steamApps1, "appmanifest_3003.acf"), "\"AppState\"\n{\n\t\"appid\"\t\"3003\"\n\t\"name\"\t\"Traversal Test\"\n\t\"installdir\"\t\"..\\..\\evil\"\n}\n");
+                File.WriteAllText(Path.Combine(steamApps1, "appmanifest_9999.acf"), "\"AppState\"\n{\n\t\"appid\"\t\"9999&calc\"\n\t\"name\"\t\"Bad AppId\"\n\t\"installdir\"\t\"Second Game\"\n}\n");
+                File.WriteAllText(Path.Combine(steamApps2, "appmanifest_2002.acf"), "\"AppState\"\n{\n\t\"appid\"\t\"2002\"\n\t\"name\"\t\"Second Game\"\n\t\"installdir\"\t\"Second Game\"\n}\n");
+                var vdfText = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"" + steamRoot.Replace("\\", "\\\\") + "\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"" + steamLib2.Replace("\\", "\\\\") + "\"\n\t}\n}\n";
+                File.WriteAllText(Path.Combine(steamApps1, "libraryfolders.vdf"), vdfText);
+
+                var epicDir = Path.Combine(libRoot, "epic-manifests");
+                var epicAlphaDir = Path.Combine(libRoot, "epic-alpha");
+                var epicBetaDir = Path.Combine(libRoot, "epic-beta");
+                var epicToolDir = Path.Combine(libRoot, "epic-tool");
+                Directory.CreateDirectory(epicDir);
+                Directory.CreateDirectory(epicAlphaDir);
+                Directory.CreateDirectory(epicBetaDir);
+                Directory.CreateDirectory(epicToolDir);
+                var epicAlphaExe = Path.Combine(epicAlphaDir, "GameAlpha.exe");
+                File.WriteAllText(epicAlphaExe, "MZ-dummy");
+                static string EscJson(string s) => s.Replace("\\", "\\\\");
+                File.WriteAllText(Path.Combine(epicDir, "alpha.item"), "{ \"DisplayName\": \"Epic Game Alpha\", \"InstallLocation\": \"" + EscJson(epicAlphaDir) + "\", \"LaunchExecutable\": \"GameAlpha.exe\", \"AppName\": \"Alpha-App-1\", \"CatalogItemId\": \"cat-123\", \"SecretToken\": \"LIB-EPIC-SECRET-9271\" }");
+                File.WriteAllText(Path.Combine(epicDir, "beta.item"), "{ \"DisplayName\": \"Epic Game Beta\", \"InstallLocation\": \"" + EscJson(epicBetaDir) + "\", \"AppName\": \"bad&app\", \"CatalogItemId\": \"cat-456\" }");
+                File.WriteAllText(Path.Combine(epicDir, "tool.item"), "{ \"DisplayName\": \"Epic Games Launcher\", \"InstallLocation\": \"" + EscJson(epicToolDir) + "\", \"AppName\": \"Launcher-App\", \"CatalogItemId\": \"tool-cat\" }");
+                File.WriteAllText(Path.Combine(epicDir, "broken.item"), "{ not json LIB-BAD-MARKER-9271");
+
+                var ubisoftDir = Path.Combine(libRoot, "ubisoft-game");
+                var ubisoftToolDir = Path.Combine(libRoot, "ubisoft-tool");
+                var rockstarDir = Path.Combine(libRoot, "rockstar-game");
+                var eaDir = Path.Combine(libRoot, "ea-game");
+                var eaNoExeDir = Path.Combine(libRoot, "ea-noexe");
+                Directory.CreateDirectory(ubisoftDir);
+                Directory.CreateDirectory(ubisoftToolDir);
+                Directory.CreateDirectory(rockstarDir);
+                Directory.CreateDirectory(eaDir);
+                Directory.CreateDirectory(eaNoExeDir);
+                File.WriteAllText(Path.Combine(ubisoftDir, "UbisoftGame.exe"), "MZ-dummy");
+                File.WriteAllText(Path.Combine(rockstarDir, "RockstarTest.exe"), "MZ-dummy");
+                var eaExe = Path.Combine(eaDir, "EaTest.exe");
+                File.WriteAllText(eaExe, "MZ-dummy");
+
+                var launcherDir = Path.Combine(libRoot, "launchers");
+                Directory.CreateDirectory(launcherDir);
+                var fakeSteamLauncher = Path.Combine(launcherDir, "steam.exe");
+                var fakeUbisoftLauncher = Path.Combine(launcherDir, "UbisoftConnect.exe");
+                File.WriteAllText(fakeSteamLauncher, "MZ-dummy");
+                File.WriteAllText(fakeUbisoftLauncher, "MZ-dummy");
+                var launcherExes = new Dictionary<string, string> { ["steam"] = fakeSteamLauncher, ["ubisoft"] = fakeUbisoftLauncher };
+
+                string SnapshotDir(string root)
+                {
+                    var sb2 = new StringBuilder();
+                    try
+                    {
+                        foreach (var d in Directory.GetDirectories(root, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.OrdinalIgnoreCase)) sb2.Append("D|").Append(d).Append('\n');
+                        foreach (var f in Directory.GetFiles(root, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                        {
+                            var fi = new FileInfo(f);
+                            sb2.Append("F|").Append(f).Append('|').Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append('|').Append(Convert.ToBase64String(File.ReadAllBytes(f))).Append('\n');
+                        }
+                    }
+                    catch { }
+                    return sb2.ToString();
+                }
+
+                var snapBefore = SnapshotDir(libRoot);
+                var detectedSteam = LauncherDetection.DetectSteamFromRoots(new[] { steamRoot });
+                var detectedEpic = LauncherDetection.DetectEpic(epicDir);
+                var detectedUbisoft = LauncherDetection.DetectUbisoftFromEntries(new[]
+                {
+                    new LauncherRegistryEntry("635", "Ubisoft Test Game", ubisoftDir),
+                    new LauncherRegistryEntry("bad&id", "Doublon", ubisoftDir),
+                    new LauncherRegistryEntry("999", "Social Club", ubisoftToolDir)
+                });
+                var detectedRockstar = LauncherDetection.DetectRockstarFromEntries(new[]
+                {
+                    new LauncherRegistryEntry("Grand Theft Auto Test", "", rockstarDir),
+                    new LauncherRegistryEntry("Launcher", "", launcherDir)
+                });
+                var detectedEa = LauncherDetection.DetectEaFromEntries(new[]
+                {
+                    new LauncherRegistryEntry("12345", "EA Test Game", eaDir),
+                    new LauncherRegistryEntry("Social Club", "EA Service", ubisoftToolDir)
+                });
+                var detectedEaNoExe = LauncherDetection.DetectEaFromEntries(new[] { new LauncherRegistryEntry("777", "EA Sans Exe", eaNoExeDir) });
+
+                Check(sb, ref errors, "bibliotheque Steam : libraryfolders.vdf multi-bibliotheques + appmanifest, IDs valides, jeux non-jeux et traversee ignores",
+                    detectedSteam.Count == 2 && detectedSteam.Any(g => g.Id == "1001" && GameLibrary.NormalizeDirKey(g.InstallDir) == GameLibrary.NormalizeDirKey(gameOneDir))
+                    && detectedSteam.Any(g => g.Id == "2002" && GameLibrary.NormalizeDirKey(g.InstallDir) == GameLibrary.NormalizeDirKey(gameTwoDir))
+                    && !detectedSteam.Any(g => g.Name.Contains("Steamworks", StringComparison.OrdinalIgnoreCase) || g.Name.Contains("Traversal", StringComparison.OrdinalIgnoreCase) || g.Name.Contains("Bad AppId", StringComparison.OrdinalIgnoreCase)),
+                    $"nb={detectedSteam.Count} ids={string.Join(",", detectedSteam.Select(g => g.Id))}");
+                Check(sb, ref errors, "bibliotheque Epic : manifestes locaux, AppName + CatalogItemId, identifiant invalide non conserve, outils et manifeste casse ignores",
+                    detectedEpic.Count == 2
+                    && detectedEpic.Any(g => g.Id == "Alpha-App-1" && g.CatalogItemId == "cat-123" && g.Exe == epicAlphaExe && g.Name == "Epic Game Alpha")
+                    && detectedEpic.Any(g => g.Id == "" && g.CatalogItemId == "cat-456" && g.Name == "Epic Game Beta")
+                    && !detectedEpic.Any(g => g.Name.Contains("Launcher", StringComparison.OrdinalIgnoreCase)),
+                    $"nb={detectedEpic.Count} ids={string.Join(",", detectedEpic.Select(g => g.Id + "/" + g.CatalogItemId))}");
+                Check(sb, ref errors, "bibliotheque Ubisoft : identifiant de registre valide, doublon de dossier et nom non-jeu ignores",
+                    detectedUbisoft.Count == 1 && detectedUbisoft[0].Id == "635" && detectedUbisoft[0].Launcher == "ubisoft" && !string.IsNullOrWhiteSpace(detectedUbisoft[0].Exe),
+                    $"nb={detectedUbisoft.Count} id={(detectedUbisoft.Count > 0 ? detectedUbisoft[0].Id : "")}");
+                Check(sb, ref errors, "bibliotheque Rockstar : detection par dossier, aucun protocole active, lanceur non-jeu ignore",
+                    detectedRockstar.Count == 1 && detectedRockstar[0].Id == "" && detectedRockstar[0].Launcher == "rockstar" && !string.IsNullOrWhiteSpace(detectedRockstar[0].Exe),
+                    $"nb={detectedRockstar.Count}");
+                Check(sb, ref errors, "bibliotheque EA : detection par dossier, exe optionnel, identifiant de protocole non conserve",
+                    detectedEa.Count == 1 && detectedEa[0].Id == "" && detectedEa[0].Launcher == "ea" && !string.IsNullOrWhiteSpace(detectedEa[0].Exe)
+                    && detectedEaNoExe.Count == 1 && string.IsNullOrWhiteSpace(detectedEaNoExe[0].Exe),
+                    $"nb={detectedEa.Count} sansExe={detectedEaNoExe.Count}");
+
+                // Protocoles : liste blanche fermee + validation stricte des identifiants
+                var badIds = new[] { "480&calc", "../480", "48 0", "480\n", "480/../1", "a.b", "a_b", "é480", new string('1', 65) };
+                bool allBadSteamRejected = badIds.All(id => !LauncherProtocol.TrySteamRun(id, out var u) && u.Length == 0 && !LauncherProtocol.IsSteamAppId(id));
+                bool badUbiEpicRejected = !LauncherProtocol.TryUbisoftLaunch("635&calc", out _) && !LauncherProtocol.TryEpicLaunch("a?x=1", "cat&x", out _)
+                    && !LauncherProtocol.TryEpicLaunch("", "", out _) && !LauncherProtocol.TryEpicLaunch("a/b", "c d", out _);
+                Check(sb, ref errors, "bibliotheque : identifiants invalides (injection, chemins, espaces, controles, trop longs) refuses avant toute URL",
+                    allBadSteamRejected && badUbiEpicRejected);
+                string steamRunUri = "", steamInstallUri = "", epicUri = "", epicFallbackUri = "", ubiUri = "";
+                bool builtProtocols = LauncherProtocol.TrySteamRun("480", out steamRunUri) && steamRunUri == "steam://run/480"
+                    && LauncherProtocol.TrySteamInstall("480", out steamInstallUri) && steamInstallUri == "steam://install/480"
+                    && LauncherProtocol.TryEpicLaunch("Alpha-App-1", "cat-123", out epicUri) && epicUri == "com.epicgames.launcher://apps/Alpha-App-1?action=launch&silent=true"
+                    && LauncherProtocol.TryEpicLaunch("", "cat-456", out epicFallbackUri) && epicFallbackUri == "com.epicgames.launcher://apps/cat-456?action=launch&silent=true"
+                    && LauncherProtocol.TryUbisoftLaunch("635", out ubiUri) && ubiUri == "uplay://launch/635/0";
+                Check(sb, ref errors, "bibliotheque : protocoles verifies construits exactement (Steam run/install, Epic AppName/CatalogItemId, Ubisoft)",
+                    builtProtocols, $"steam={steamRunUri} epic={epicUri} ubi={ubiUri}");
+                bool badLaunchers = LauncherProtocol.TryBuildLaunch("ea", "123", "", out _, out var eaReason) == false && eaReason.Length > 0
+                    && LauncherProtocol.TryBuildLaunch("rockstar", "gta", "", out _, out var rsReason) == false && rsReason.Length > 0
+                    && LauncherProtocol.TryBuildLaunch("steam", "480&calc", "", out _, out _) == false;
+                Check(sb, ref errors, "bibliotheque : protocoles EA et Rockstar non verifies refuses, identifiant Steam invalide refuse", badLaunchers, eaReason);
+                var whitelistRejects = new[]
+                {
+                    "http://evil.example/run/480", "steam://run/480&calc", "steam://run/480/../1", "steam://open/480", "steam://install/480/extra",
+                    "STEAM://run/480", "com.epicgames.launcher://apps/a?action=launch&silent=false", "com.epicgames.launcher://apps/a.b?action=launch&silent=true",
+                    "uplay://launch/635/1", "uplay://launch/635/0/extra", "com.epicgames.launcher://apps/ok?action=launch&silent=true&x=1",
+                    "steam://run/480\n", " steam://run/480", "steam://run/", "steam://run/99999999999", "uplay://launch/bad&id/0", "rockstar://launch/gta", "origin2://game/launch?offerIds=1"
+                };
+                bool whitelistOk = whitelistRejects.All(u => !LauncherProtocol.IsWhitelistedProtocolUri(u, out _))
+                    && LauncherProtocol.IsWhitelistedProtocolUri("steam://run/480", out var scheme1) && scheme1 == "steam"
+                    && LauncherProtocol.IsWhitelistedProtocolUri("steam://install/480", out scheme1) && scheme1 == "steam"
+                    && LauncherProtocol.IsWhitelistedProtocolUri("com.epicgames.launcher://apps/Alpha-App-1?action=launch&silent=true", out var scheme2) && scheme2 == "com.epicgames.launcher"
+                    && LauncherProtocol.IsWhitelistedProtocolUri("uplay://launch/635/0", out var scheme3) && scheme3 == "uplay";
+                Check(sb, ref errors, "bibliotheque : liste blanche fermee (steam, com.epicgames.launcher, uplay uniquement), formes strictes, aucun autre schema",
+                    whitelistOk);
+
+                // Fusion bibliotheque : jeux configures + detection, dedoublonnage par dossier normalise
+                var cfgSteam = new GameConfig
+                {
+                    Key = "steamfit", Name = "Game One (KiwiHub)", Exe = gameOneExe, Origin = "steam", SteamAppId = 1001,
+                    Kind = "thunderstore", SteamMode = SteamMode.Never, Loader = Loaders.None.Id, ProfileRoot = Path.Combine(testRoot, "profiles-steamfit")
+                };
+                var cfgEpic = new GameConfig
+                {
+                    Key = "epicfit", Name = "Epic Game Alpha (KiwiHub)", Exe = epicAlphaExe, Origin = "epic",
+                    Kind = "thunderstore", SteamMode = SteamMode.Never, Loader = Loaders.None.Id, ProfileRoot = Path.Combine(testRoot, "profiles-epicfit")
+                };
+                Directory.CreateDirectory(cfgSteam.ProfileRoot!);
+                var steamProfileDir = ProfileManager.Dir(cfgSteam, "Test");
+                InstalledStore.Save(steamProfileDir, new List<InstalledMod> { new() { Source = "local", FullName = "mod-test", ProjectId = "mod-test", Name = "mod-test", VersionNumber = "1", Files = new List<string> { "mods\\mod-test.dll" } } });
+                cfgSteam.LastProfile = "Test";
+                copy.Games.Add(cfgSteam);
+                copy.Games.Add(cfgEpic);
+                copy.WebFavoriteGames = new List<string> { "bridge-test", "lib:steam:2002", "lib:epic:cat-456", "inconnu", "lib:bad key!" };
+                var allDetected = new List<LauncherGame>();
+                allDetected.AddRange(detectedSteam);
+                allDetected.AddRange(detectedEpic);
+                allDetected.AddRange(detectedUbisoft);
+                allDetected.AddRange(detectedRockstar);
+                allDetected.AddRange(detectedEa);
+                var ownedIds = new HashSet<int> { 2002 };
+                var libModel = GameLibrary.Build(copy, allDetected, launcherExes, ownedIds);
+                LibraryEntryDto? LibEntry(LibraryDto d, string key) => d.Entries.FirstOrDefault(e => e.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+                var eSteamFit = LibEntry(libModel, "steamfit");
+                var eSecond = LibEntry(libModel, "lib:steam:2002");
+                var eEpicFit = LibEntry(libModel, "epicfit");
+                var eEpicBeta = LibEntry(libModel, "lib:epic:cat-456");
+                var eUbisoft = LibEntry(libModel, "lib:ubisoft:635");
+                var eRockstar = libModel.Entries.FirstOrDefault(e => e.Launcher == "rockstar");
+                var eEa = libModel.Entries.FirstOrDefault(e => e.Launcher == "ea");
+                var eBridgeCfg = LibEntry(libModel, "bridge-test");
+                var dirKeys = libModel.Entries.Where(e => !string.IsNullOrWhiteSpace(e.InstallDir)).Select(e => GameLibrary.NormalizeDirKey(e.InstallDir)).ToList();
+                Check(sb, ref errors, "bibliotheque : fusion sans doublon par dossier normalise (casse, jeu configure + detection, 8 entrees uniques)",
+                    libModel.Entries.Count == 8 && libModel.Total == 8 && libModel.Entries.Select(e => e.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 8
+                    && dirKeys.Distinct(StringComparer.OrdinalIgnoreCase).Count() == dirKeys.Count
+                    && eSteamFit != null && eSteamFit.IsConfigured && eSteamFit.Name == "Game One (KiwiHub)" && eSteamFit.Launcher == "steam"
+                    && !libModel.Entries.Any(e => e.Key == "lib:steam:1001")
+                    && eEpicFit != null && eEpicFit.IsConfigured && eEpicFit.Launcher == "epic" && !libModel.Entries.Any(e => e.Key == "lib:epic:alpha-app-1")
+                    && eSteamFit.Mods == 1 && eSteamFit.ActiveProfile == "Test"
+                    && eBridgeCfg != null && eBridgeCfg.IsConfigured && eBridgeCfg.Launcher == "manual",
+                    $"nb={libModel.Entries.Count} uniques={libModel.Entries.Select(e => e.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count()} dirs={dirKeys.Count}/{dirKeys.Distinct(StringComparer.OrdinalIgnoreCase).Count()} mods={eSteamFit?.Mods} profil={eSteamFit?.ActiveProfile} bridge={eBridgeCfg?.Launcher}");
+                Check(sb, ref errors, "bibliotheque : capacites par jeu (protocol Steam/Epic/Ubisoft, exe direct Rockstar/EA, configure KiwiHub)",
+                    eSteamFit != null && eSteamFit.CanLaunch && eSteamFit.LaunchMethod == "game"
+                    && eSecond != null && eSecond.CanLaunch && eSecond.LaunchMethod == "protocol" && eSecond.LaunchUri == "steam://run/2002"
+                    && eEpicFit != null && eEpicFit.CanLaunch && eEpicFit.LaunchMethod == "game"
+                    && eEpicBeta != null && eEpicBeta.CanLaunch && eEpicBeta.LaunchMethod == "protocol" && eEpicBeta.LaunchUri == "com.epicgames.launcher://apps/cat-456?action=launch&silent=true"
+                    && eUbisoft != null && eUbisoft.CanLaunch && eUbisoft.LaunchMethod == "protocol" && eUbisoft.LaunchUri == "uplay://launch/635/0"
+                    && eRockstar != null && eRockstar.CanLaunch && eRockstar.LaunchMethod == "exe" && !string.IsNullOrWhiteSpace(eRockstar.LaunchExe)
+                    && eEa != null && eEa.CanLaunch && eEa.LaunchMethod == "exe" && eEa.LaunchExe == eaExe,
+                    $"steamfit={eSteamFit?.LaunchMethod} second={eSecond?.LaunchMethod}/{eSecond?.LaunchUri} epic={eEpicBeta?.LaunchUri} ubi={eUbisoft?.LaunchUri} rs={eRockstar?.LaunchMethod} ea={eEa?.LaunchMethod}");
+                var noOwnedLib = GameLibrary.Build(copy, allDetected, launcherExes, null);
+                var eSecondNoOwned = LibEntry(noOwnedLib, "lib:steam:2002");
+                var emptyOwnedLib = GameLibrary.Build(copy, allDetected, launcherExes, new HashSet<int>());
+                var eSecondEmptyOwned = LibEntry(emptyOwnedLib, "lib:steam:2002");
+                Check(sb, ref errors, "bibliotheque : installation Steam seulement avec liste locale des jeux possedes (synthetique), sinon masquee/refusee",
+                    eSecond != null && eSecond.CanInstall && eSecond.InstallReason.Length > 0
+                    && eSteamFit != null && !eSteamFit.CanInstall && eSteamFit.InstallReason.Length > 0
+                    && eUbisoft != null && !eUbisoft.CanInstall
+                    && eSecondNoOwned != null && !eSecondNoOwned.CanInstall && eSecondNoOwned.InstallReason.Contains("indisponible", StringComparison.OrdinalIgnoreCase)
+                    && eSecondEmptyOwned != null && !eSecondEmptyOwned.CanInstall);
+                var eEaNoExe = GameLibrary.Build(new AppSettings(), new[] { new LauncherGame { Launcher = "ea", Name = "EA Sans Exe", InstallDir = eaNoExeDir } }, launcherExes, null).Entries.FirstOrDefault();
+                var eRockNoExe = GameLibrary.Build(new AppSettings(), new[] { new LauncherGame { Launcher = "rockstar", Name = "Rockstar Sans Exe", InstallDir = ubisoftToolDir } }, launcherExes, null).Entries.FirstOrDefault();
+                Check(sb, ref errors, "bibliotheque : jeu sans protocole verifie et sans executable marque « non pris en charge » (raison claire)",
+                    eEaNoExe != null && !eEaNoExe.CanLaunch && eEaNoExe.LaunchMethod == "none" && eEaNoExe.Status == "unsupported" && eEaNoExe.LaunchReason.Contains("non verifie", StringComparison.OrdinalIgnoreCase)
+                    && eRockNoExe != null && !eRockNoExe.CanLaunch && eRockNoExe.LaunchReason.Contains("non verifie", StringComparison.OrdinalIgnoreCase),
+                    $"ea={eEaNoExe?.Status}/{eEaNoExe?.LaunchReason} rockstar={eRockNoExe?.Status}");
+                Check(sb, ref errors, "bibliotheque : favoris existants (jeux configures + cles lib:) reconnus, cles inconnues ou invalides ignorees",
+                    eBridgeCfg != null && eBridgeCfg.Favorite && eSecond != null && eSecond.Favorite && eEpicBeta != null && eEpicBeta.Favorite
+                    && eSteamFit != null && !eSteamFit.Favorite
+                    && GameLibrary.LibraryFavoriteKeys(new[] { "lib:steam:2002", "LIB:STEAM:2002", "lib:bad key!", "bridge-test", "lib:" }).SequenceEqual(new[] { "lib:steam:2002" }));
+                var invalidDetected = new[] { new LauncherGame { Launcher = "steam", Id = "480&calc", Name = "Injection Test", InstallDir = eaNoExeDir, Exe = "" } };
+                var libInvalid = GameLibrary.Build(new AppSettings(), invalidDetected, launcherExes, ownedIds);
+                var invEntry = libInvalid.Entries.FirstOrDefault();
+                var invJson = JsonSerializer.Serialize(libInvalid);
+                Check(sb, ref errors, "bibliotheque : identifiant detecte invalide -> aucun lancement, aucune URL, identifiant brut absent de l'etat",
+                    invEntry != null && !invEntry.CanLaunch && invEntry.LaunchMethod == "none" && invEntry.LaunchUri == "" && invEntry.LaunchReason.Length > 0
+                    && !invJson.Contains("480&calc", StringComparison.Ordinal) && !invEntry.LaunchReason.Contains("480&calc", StringComparison.Ordinal),
+                    $"etat={invEntry?.Status} raison={invEntry?.LaunchReason}");
+
+                // Commandes du pont avec hote simule (aucun processus lance)
+                var oldLibEnv = bridge.LibraryEnv;
+                try
+                {
+                    copy.WebFavoriteGames.Clear();
+                    bridge.LibraryEnv = new LibraryEnvironment
+                    {
+                        DetectGames = () => allDetected,
+                        DetectLauncherExes = () => launcherExes,
+                        OwnedSteamAppIds = () => ownedIds
+                    };
+                    async Task<JsonElement> LibCmd(string cmd, object? args = null) => await Call(cmd, args);
+                    JsonElement? LibEntryJson(JsonElement lb, string key)
+                    {
+                        foreach (var x in lb.GetProperty("entries").EnumerateArray())
+                            if (Str(x, "key") == key) return x;
+                        return null;
+                    }
+                    var lb1 = await LibCmd("library");
+                    var lbSteamFit = LibEntryJson(lb1, "steamfit");
+                    var lbSecond = LibEntryJson(lb1, "lib:steam:2002");
+                    var lbEpicBeta = LibEntryJson(lb1, "lib:epic:cat-456");
+                    var lbUbi = LibEntryJson(lb1, "lib:ubisoft:635");
+                    var lbEa = lb1.GetProperty("entries").EnumerateArray().FirstOrDefault(x => Str(x, "launcher") == "ea");
+                    var lbRock = lb1.GetProperty("entries").EnumerateArray().FirstOrDefault(x => Str(x, "launcher") == "rockstar");
+                    Check(sb, ref errors, "library : etat complet via le pont (8 entrees, lanceurs detectes, aucune ecriture dans les dossiers lanceurs)",
+                        Len(lb1, "entries") == 8 && Int(lb1, "total") == 8
+                        && lbSteamFit.HasValue && Bool(lbSteamFit.Value, "isConfigured") && Bool(lbSteamFit.Value, "canLaunch")
+                        && lbSecond.HasValue && Str(lbSecond.Value, "launchMethod") == "protocol" && Bool(lbSecond.Value, "canInstall")
+                        && lbUbi.HasValue && Str(lbUbi.Value, "launchMethod") == "protocol" && lbEa.ValueKind == JsonValueKind.Object && lbRock.ValueKind == JsonValueKind.Object
+                        && lb1.GetProperty("launchers").EnumerateArray().Any(l => Str(l, "id") == "steam" && Bool(l, "detected") && Bool(l, "supported") && Bool(l, "protocol"))
+                        && lb1.GetProperty("launchers").EnumerateArray().Any(l => Str(l, "id") == "ea" && !Bool(l, "protocol")),
+                        $"entrees={Len(lb1, "entries")} total={Int(lb1, "total")} steamfit={lbSteamFit?.GetProperty("launchMethod").GetString()} second={lbSecond?.GetProperty("launchMethod").GetString()}");
+
+                    host.LastLaunchedProtocol = "";
+                    int protoBefore = host.ProtocolLaunchCalls;
+                    var rSteam = await LibCmd("libraryLaunch", new { key = "lib:steam:2002" });
+                    Check(sb, ref errors, "libraryLaunch Steam (jeu detecte non configure) : protocole steam://run/2002 via l'hote",
+                        Bool(rSteam, "ok") && Str(rSteam, "status") == "launched" && host.LastLaunchedProtocol == "steam://run/2002" && host.ProtocolLaunchCalls == protoBefore + 1,
+                        $"status={Str(rSteam, "status")} uri={host.LastLaunchedProtocol}");
+                    var rEpic = await LibCmd("libraryLaunch", new { key = "lib:epic:cat-456" });
+                    var epicProtocolSent = host.LastLaunchedProtocol;
+                    var rUbi = await LibCmd("libraryLaunch", new { key = "lib:ubisoft:635" });
+                    Check(sb, ref errors, "libraryLaunch Epic (CatalogItemId valide) et Ubisoft : protocoles exacts via l'hote",
+                        Bool(rEpic, "ok") && epicProtocolSent == "com.epicgames.launcher://apps/cat-456?action=launch&silent=true"
+                        && Bool(rUbi, "ok") && host.LastLaunchedProtocol == "uplay://launch/635/0" && host.ProtocolLaunchCalls == protoBefore + 3,
+                        $"epic={Str(rEpic, "status")}/{epicProtocolSent} ubi={Str(rUbi, "status")} dernier={host.LastLaunchedProtocol}");
+                    int exeBefore = host.ExternalExeCalls;
+                    var rEa = await LibCmd("libraryLaunch", new { key = Str(lbEa, "key") });
+                    var eaExeSent = host.LastLaunchedExe;
+                    var rRock = await LibCmd("libraryLaunch", new { key = Str(lbRock, "key") });
+                    Check(sb, ref errors, "libraryLaunch EA et Rockstar (protocole non verifie) : executable direct valide via l'hote",
+                        Bool(rEa, "ok") && host.ExternalExeCalls == exeBefore + 2 && eaExeSent == eaExe
+                        && Bool(rRock, "ok") && host.LastLaunchedExe.EndsWith("RockstarTest.exe", StringComparison.OrdinalIgnoreCase)
+                        && host.ProtocolLaunchCalls == protoBefore + 3,
+                        $"ea={Str(rEa, "status")}/{eaExeSent} rock={Str(rRock, "status")}/{host.LastLaunchedExe}");
+
+                    var oldOpened = host.LastOpenedFolder;
+                    var rFolder = await LibCmd("libraryOpenFolder", new { key = "lib:ubisoft:635" });
+                    var rFolderBad = await LibCmd("libraryOpenFolder", new { key = "inconnu" });
+                    Check(sb, ref errors, "libraryOpenFolder : dossier du jeu valide, cle inconnue refusee",
+                        Bool(rFolder, "ok") && Str(rFolder, "status") == "opened" && host.LastOpenedFolder == ubisoftDir
+                        && !Bool(rFolderBad, "ok") && Str(rFolderBad, "status") == "error" && host.LastOpenedFolder == ubisoftDir,
+                        $"status={Str(rFolder, "status")} dossier={host.LastOpenedFolder}");
+
+                    var rOpenLauncher = await LibCmd("libraryOpenInLauncher", new { key = "lib:ubisoft:635" });
+                    Check(sb, ref errors, "libraryOpenInLauncher : executable du lanceur localise et valide via l'hote",
+                        Bool(rOpenLauncher, "ok") && Str(rOpenLauncher, "status") == "opened" && host.LastLaunchedExe == fakeUbisoftLauncher,
+                        $"status={Str(rOpenLauncher, "status")} exe={host.LastLaunchedExe}");
+                    var rOpenLauncherMissing = await LibCmd("libraryOpenInLauncher", new { key = "epicfit" });
+                    Check(sb, ref errors, "libraryOpenInLauncher : lanceur introuvable -> non pris en charge, aucun appel hote",
+                        !Bool(rOpenLauncherMissing, "ok") && Str(rOpenLauncherMissing, "status") == "unsupported" && host.LastLaunchedExe == fakeUbisoftLauncher,
+                        $"status={Str(rOpenLauncherMissing, "status")} msg={Str(rOpenLauncherMissing, "message")}");
+
+                    host.LastLaunchedProtocol = "";
+                    int protoInstallBefore = host.ProtocolLaunchCalls;
+                    var rInstall = await LibCmd("libraryInstall", new { key = "lib:steam:2002" });
+                    ownedIds.Clear();
+                    var lbNoOwned = await LibCmd("library");
+                    var lbSecondNoOwned = LibEntryJson(lbNoOwned, "lib:steam:2002");
+                    var rInstallRefused = await LibCmd("libraryInstall", new { key = "lib:steam:2002" });
+                    Check(sb, ref errors, "libraryInstall : steam://install/2002 seulement avec liste locale possedee, sinon non pris en charge sans appel hote",
+                        Bool(rInstall, "ok") && Str(rInstall, "status") == "launched" && host.LastLaunchedProtocol == "steam://install/2002" && host.ProtocolLaunchCalls == protoInstallBefore + 1
+                        && lbSecondNoOwned.HasValue && !Bool(lbSecondNoOwned.Value, "canInstall")
+                        && !Bool(rInstallRefused, "ok") && Str(rInstallRefused, "status") == "unsupported" && host.ProtocolLaunchCalls == protoInstallBefore + 1,
+                        $"install={Str(rInstall, "status")} sansListe={lbSecondNoOwned?.GetProperty("canInstall")} refus={Str(rInstallRefused, "status")}");
+                    ownedIds.Add(2002);
+
+                    // Favoris : mecanisme existant WebFavoriteGames, cles lib: conservees
+                    var favAdd = await LibCmd("librarySetFavorite", new { key = "lib:steam:2002", favorite = true });
+                    var favAddWeb = await LibCmd("webSetFavoriteGame", new { key = "bridge-test", favorite = true });
+                    var favRemoveWeb = await LibCmd("webSetFavoriteGame", new { key = "bridge-test", favorite = false });
+                    var favBad = await CallError("librarySetFavorite", new { key = "inconnu", favorite = true });
+                    var favListAfterRemoveWeb = favRemoveWeb.GetProperty("webPrefs").GetProperty("favoriteGames").EnumerateArray().Select(x => x.GetString() ?? "").ToList();
+                    Check(sb, ref errors, "favoris bibliotheque : ajout d'une cle lib:, conservee avec les favoris Web existants, cle inconnue refusee",
+                        favAdd.GetProperty("webPrefs").GetProperty("favoriteGames").EnumerateArray().Any(x => x.GetString() == "lib:steam:2002") && copy.WebFavoriteGames.Contains("lib:steam:2002")
+                        && favAddWeb.GetProperty("webPrefs").GetProperty("favoriteGames").EnumerateArray().Select(x => x.GetString() ?? "").OrderBy(x => x).SequenceEqual(new[] { "bridge-test", "lib:steam:2002" })
+                        && favListAfterRemoveWeb.SequenceEqual(new[] { "lib:steam:2002" }) && copy.WebFavoriteGames.SequenceEqual(new[] { "lib:steam:2002" })
+                        && favBad.Length > 0,
+                        $"ajout={copy.WebFavoriteGames.Count} apresRetraitWeb={string.Join(",", favListAfterRemoveWeb)} erreur={favBad}");
+                    var favRemove = await LibCmd("librarySetFavorite", new { key = "lib:steam:2002", favorite = false });
+                    Check(sb, ref errors, "favoris bibliotheque : retrait effectif de la cle lib:",
+                        !favRemove.GetProperty("webPrefs").GetProperty("favoriteGames").EnumerateArray().Any() && copy.WebFavoriteGames.Count == 0,
+                        $"restants={copy.WebFavoriteGames.Count}");
+
+                    // Identifiant injecte dans un manifeste simule : refus, aucune fuite etat/journal
+                    bridge.LibraryEnv = new LibraryEnvironment
+                    {
+                        DetectGames = () => new List<LauncherGame>(invalidDetected),
+                        DetectLauncherExes = () => launcherExes,
+                        OwnedSteamAppIds = () => null
+                    };
+                    var invRaw = await RawCall("library", null);
+                    var invLaunch = await LibCmd("libraryLaunch", new { key = invEntry!.Key });
+                    Check(sb, ref errors, "bibliotheque : identifiant injecte -> libraryLaunch non pris en charge, aucune fuite dans l'etat ni le journal",
+                        !Bool(invLaunch, "ok") && Str(invLaunch, "status") == "unsupported"
+                        && !invRaw.Contains("480&calc", StringComparison.Ordinal)
+                        && !(File.Exists(AppPaths.LogFile) && File.ReadAllText(AppPaths.LogFile).Contains("480&calc", StringComparison.Ordinal)),
+                        $"status={Str(invLaunch, "status")}");
+
+                    var snapAfter = SnapshotDir(libRoot);
+                    Check(sb, ref errors, "bibliotheque : aucune ecriture (contenu, taille, horodatage) dans les dossiers de lanceurs simules",
+                        snapBefore == snapAfter && snapBefore.Length > 0);
+                    var logRaw = File.Exists(AppPaths.LogFile) ? File.ReadAllText(AppPaths.LogFile) : "";
+                    var stateRaw = JsonSerializer.Serialize(lb1);
+                    bool secretsLeak = logRaw.Contains("LIB-STEAM-SECRET-9271", StringComparison.Ordinal) || logRaw.Contains("LIB-EPIC-SECRET-9271", StringComparison.Ordinal)
+                        || logRaw.Contains("LIB-BAD-MARKER-9271", StringComparison.Ordinal) || stateRaw.Contains("LIB-STEAM-SECRET-9271", StringComparison.Ordinal)
+                        || stateRaw.Contains("LIB-EPIC-SECRET-9271", StringComparison.Ordinal) || stateRaw.Contains("LIB-BAD-MARKER-9271", StringComparison.Ordinal);
+                    Check(sb, ref errors, "bibliotheque : aucune donnee secrete des manifestes dans l'etat ou les journaux",
+                        !secretsLeak, $"etat={stateRaw.Length}o journal={logRaw.Length}o");
+                }
+                finally
+                {
+                    bridge.LibraryEnv = oldLibEnv;
+                    copy.Games.Remove(cfgSteam);
+                    copy.Games.Remove(cfgEpic);
+                    copy.WebFavoriteGames.Clear();
+                }
             }
 
             // Restauration injection dossier jeu factice

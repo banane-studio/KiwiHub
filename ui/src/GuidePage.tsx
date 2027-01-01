@@ -224,6 +224,30 @@ const SECTIONS: GuideSection[] = [
     actions: [{ label: "Catalogue de jeux", page: "games", primary: true }]
   },
   {
+    id: "bibliotheque",
+    title: "Bibliothèque multi-lanceurs (Steam, Epic Games, Ubisoft Connect, Rockstar Games, EA)",
+    icon: <Gamepad2 size={15} />,
+    intro: "Depuis la 0.21.0, l'onglet « Bibliothèque » réunit tous tes jeux, ceux configurés dans KiwiHub et ceux installés dans les lanceurs externes, dans une grille unique avec filtres, recherche et favoris.",
+    blocks: [
+      {
+        t: "list",
+        items: [
+          "**Détection en lecture seule** : Steam (libraryfolders.vdf et appmanifest_*.acf), Epic Games (manifestes .item locaux), Ubisoft Connect, Rockstar Games et EA (clés d'installation standard du registre). KiwiHub n'écrit jamais dans les dossiers des lanceurs et ne lit aucun compte, cookie ou site de lanceur.",
+          "**Grille unifiée** : chaque carte affiche une image, le nom, le badge du lanceur, le nombre de mods et le profil actif. Filtres par lanceur, recherche et favoris (étoile, mêmes favoris que le module Web).",
+          "**Fusion sans doublon** : un jeu déjà configuré dans KiwiHub et détecté dans un lanceur n'apparaît qu'une fois, par dossier d'installation normalisé. Les jeux configurés gardent leur lancement KiwiHub (profil, loader, mods) ; les jeux seulement détectés utilisent le protocole du lanceur ou l'exécutable direct.",
+          "**Lancer** : Steam `steam://run/<id>`, Epic Games `com.epicgames.launcher://apps/<id>?action=launch&silent=true`, Ubisoft Connect `uplay://launch/<id>/0`. Les protocoles EA et Rockstar ne sont pas activés faute de format vérifié : lancement par exécutable direct s'il est trouvé, sinon « Non pris en charge ».",
+          "**Installer** : bouton visible uniquement pour Steam et si la liste locale des jeux possédés est disponible (sans compte) ; sinon « Ouvrir dans le lanceur » reste proposé.",
+          "**Ouvrir le dossier d'installation** et **Ouvrir dans le lanceur** sont disponibles quand le dossier ou l'exécutable du lanceur existe. Les lanceurs GOG, Xbox, Battle.net, Amazon Games et itch.io ne sont pas détectés automatiquement : leurs jeux restent visibles s'ils sont configurés dans KiwiHub."
+        ]
+      },
+      { t: "warn", text: "Aucun identifiant de connexion n'est demandé, lu ou stocké. Les identifiants de lanceurs sont validés strictement (lettres, chiffres, tirets ; identifiants Steam numériques) et seuls les schémas steam, com.epicgames.launcher et uplay sont autorisés par liste blanche." }
+    ],
+    actions: [
+      { label: "Ouvrir la Bibliothèque", page: "library", primary: true },
+      { label: "Catalogue de jeux", page: "games" }
+    ]
+  },
+  {
     id: "modpacks",
     title: "Modpacks (.mrpack, CurseForge .zip) et instances",
     icon: <Package size={15} />,
@@ -482,6 +506,7 @@ const SECTIONS: GuideSection[] = [
     blocks: [
       { t: "p", text: "KiwiHub embarque des auto-tests accessibles en ligne de commande : `KiwiHub.exe --selftest`, `--selftest-install`, `--selftest-cw`, `--selftest-mc`, `--selftest-games`, `--selftest-scan`, `--selftest-bridge`, `--selftest-minecraft`, `--selftest-java`. Les résultats sont écrits dans %APPDATA%\\KiwiHub\\selftest*.txt (aucun jeu n'est lancé)." },
       { t: "p", text: "La 0.20.4 étend `--selftest-bridge` (312 contrôles OK) : variantes réelles BepInEx 5 Mono, BepInEx 6 Mono et IL2CPP (fichiers manquants ciblés, réparation Doorstop avec sauvegarde, lecture des deux formats de doorstop_config.ini, lancement non bloqué), gestionnaire de fichiers des Mods locaux (liste, dossiers, conflits Annuler/Conserver les deux/Remplacer, noms et chemins interdits, jonction refusée, copier/déplacer/renommer, activer/désactiver fichiers et dossiers, verrou, Corbeille Windows, imports 7z/RAR et dossier, refus des EXE, isolement du module Web)." },
+      { t: "p", text: "La 0.21.0 étend `--selftest-bridge` (340 contrôles OK) : bibliothèque multi-lanceurs avec détection Steam multibibliothèques, manifestes Epic, entrées Ubisoft/Rockstar/EA sur dossiers synthétiques, fusion sans doublon par dossier normalisé, validation stricte des identifiants (injection refusée), liste blanche fermée des protocoles (steam, com.epicgames.launcher, uplay), installation Steam conditionnée à une liste locale des jeux possédés, favoris de bibliothèque et vérification qu'aucune écriture n'a lieu dans les dossiers des lanceurs." },
       { t: "p", text: "Assets Banane 0.20.4 : 39 PNG supplémentaires (poses de la mascotte, icônes in-app, stickers, badges, bannière) sont intégrés localement dans l'interface — toasts, états vides, Guide, Réglages et À propos, notes de version, bannière de mise à jour et accueil. Les fichiers sont compressés (≤ 512 px, bannière 716×136 exceptée), sans métadonnée ni référence distante ; le détail et les poids figurent dans LISEZ-MOI.txt." },
       { t: "tip", text: "Mode portable : crée un fichier vide `portable.txt` à côté de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) pour ranger toutes les données dans `KiwiHubData` à côté de l'exécutable. Pratique pour une clé USB." }
     ]

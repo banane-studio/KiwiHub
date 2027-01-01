@@ -980,4 +980,52 @@ export interface GameCatalogDto {
   items: GameCatalogItem[];
 }
 
-export type PageId = "discover" | "games" | "installed" | "profiles" | "local" | "java" | "guides" | "settings" | "web";
+export interface LibraryEntry {
+  key: string;
+  name: string;
+  launcher: string;
+  launcherLabel: string;
+  installDir: string;
+  isConfigured: boolean;
+  isMinecraft: boolean;
+  isModdable: boolean;
+  mods: number;
+  activeProfile: string;
+  artworkDataUrl: string;
+  favorite: boolean;
+  canLaunch: boolean;
+  launchMethod: string;
+  launchReason: string;
+  canInstall: boolean;
+  installReason: string;
+  canOpenFolder: boolean;
+  openFolderReason: string;
+  canOpenInLauncher: boolean;
+  openInLauncherReason: string;
+  status: string;
+  statusReason: string;
+}
+
+export interface LibraryLauncher {
+  id: string;
+  label: string;
+  detected: boolean;
+  supported: boolean;
+  protocol: boolean;
+  note: string;
+}
+
+export interface LibraryPayload {
+  entries: LibraryEntry[];
+  launchers: LibraryLauncher[];
+  total: number;
+}
+
+export interface LibraryActionResult {
+  ok: boolean;
+  status: "launched" | "opened" | "error" | "unsupported" | string;
+  message: string;
+  command: string;
+}
+
+export type PageId = "discover" | "library" | "games" | "installed" | "profiles" | "local" | "java" | "guides" | "settings" | "web";

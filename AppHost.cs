@@ -900,6 +900,54 @@ public sealed class AppHost : Form, IBridgeHost
         catch (Exception ex) { AppPaths.Log("Ouvrir URL : " + ex.Message); }
     }
 
+    // ---- Bibliotheque multi-lanceurs : protocoles whitelist et executables externes ----
+
+    public bool LaunchProtocolUri(string uri)
+    {
+        try
+        {
+            if (!LauncherProtocol.IsWhitelistedProtocolUri(uri, out _))
+            {
+                AppPaths.Log("Lancement protocole refuse : URI hors liste blanche.");
+                return false;
+            }
+            Process.Start(new ProcessStartInfo { FileName = uri, UseShellExecute = true });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppPaths.Log("Lancement protocole : " + ex.Message);
+            return false;
+        }
+    }
+
+    public bool LaunchExecutableFile(string exe, string? workingDirectory = null)
+    {
+        try
+        {
+            if (!BridgeSecurity.IsSafeExecutablePath(exe, out var full))
+            {
+                AppPaths.Log("Lancement executable refuse : chemin invalide.");
+                return false;
+            }
+            var workDir = Path.GetDirectoryName(full) ?? Environment.CurrentDirectory;
+            if (!string.IsNullOrWhiteSpace(workingDirectory) && BridgeSecurity.IsSafeFolderPath(workingDirectory))
+                workDir = Path.GetFullPath(workingDirectory);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = full,
+                WorkingDirectory = workDir,
+                UseShellExecute = false
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppPaths.Log("Lancement executable externe : " + ex.Message);
+            return false;
+        }
+    }
+
     public Task<bool> ClearWebView2CacheAsync()
     {
         if (IsDisposed) return Task.FromResult(false);

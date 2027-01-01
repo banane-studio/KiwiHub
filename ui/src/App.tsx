@@ -35,6 +35,7 @@ import type { AppState, AppUpdateInfo, CatalogPayload, CatalogSearchRequest, Gam
 import CatalogPage from "./CatalogPage";
 import GameConsole from "./GameConsole";
 import GuidePage from "./GuidePage";
+import LibraryPage from "./LibraryPage";
 import WebPage from "./WebPage";
 import { GamesCatalogPage, InstalledPage, JavaPage, LocalPage, ModulesSettingsCard, ProfilesPage, SettingsPage } from "./Panels";
 import { GlobalSearchModal, WorldsModal } from "./ToolModals";
@@ -59,6 +60,7 @@ external.open = (url: string) => {
 
 const PAGES: { id: PageId; label: string; icon: ReactNode }[] = [
   { id: "discover", label: "Découvrir", icon: <Compass size={17} /> },
+  { id: "library", label: "Bibliothèque", icon: <Gamepad2 size={17} /> },
   { id: "games", label: "Catalogue de jeux", icon: <LibraryIcon size={17} /> },
   { id: "installed", label: "Mods installés", icon: <Package size={17} /> },
   { id: "profiles", label: "Profils", icon: <Layers size={17} /> },
@@ -1095,6 +1097,18 @@ export default function App() {
     [toast]
   );
 
+  const setLibraryFavoriteGame = useCallback(
+    async (key: string, favorite: boolean) => {
+      try {
+        const s = await call<AppState>("librarySetFavorite", { key, favorite });
+        setState(s);
+      } catch (e: any) {
+        toast("error", "Favori non enregistré", e?.message);
+      }
+    },
+    [toast]
+  );
+
   // Reglages
   const saveGeneral = useCallback(
     async (autoScan: boolean, cfKey?: string, autoCheckUpdates?: boolean, autoCheckAppUpdates?: boolean) => {
@@ -1478,6 +1492,8 @@ export default function App() {
       ? game
         ? `${game.name} · ${game.isMinecraft ? `Minecraft ${game.minecraftLoader}` : "Thunderstore " + (game.community || "—")}`
         : "Aucun jeu sélectionné"
+      : page === "library"
+        ? "Grille unifiée Steam, Epic Games, Ubisoft Connect, Rockstar Games et EA : lancement, installation et dossier d'installation."
       : page === "installed"
         ? game
           ? `Profil « ${activeProfile ?? "aucun"} » · ${game.name}`
@@ -1773,6 +1789,8 @@ export default function App() {
             ) : (
               noGame
             ))}
+
+          {page === "library" && <LibraryPage state={state} onToast={toast} onSetFavorite={setLibraryFavoriteGame} />}
 
           {page === "games" && (
             <GamesCatalogPage

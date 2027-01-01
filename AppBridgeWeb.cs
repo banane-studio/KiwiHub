@@ -139,7 +139,7 @@ public sealed partial class AppBridge
         TrackingLevel = WebPrivacy.NormalizeLevel(_settings.WebTrackingLevel),
         AdBlockEnabled = _settings.WebAdBlockEnabled,
         KeepWebPageInBackground = _settings.KeepWebPageInBackground,
-        FavoriteGames = WebPrivacy.NormalizeFavoriteKeys(_settings.WebFavoriteGames, _settings.Games.Select(g => g.Key))
+        FavoriteGames = WebPrivacy.NormalizeFavoriteKeys(_settings.WebFavoriteGames, FavoriteValidKeys())
     };
 
     /// <summary>Preferences de confidentialite courantes, lues par l'hote a la creation/rechargement du WebView2.</summary>
@@ -151,10 +151,10 @@ public sealed partial class AppBridge
         var game = _settings.Games.FirstOrDefault(g => g.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("Jeu inconnu.");
         if (!TryArgBool(a, "favorite", out var favorite)) throw new InvalidOperationException("Parametre favorite manquant.");
-        var list = WebPrivacy.NormalizeFavoriteKeys(_settings.WebFavoriteGames, _settings.Games.Select(g => g.Key));
+        var list = WebPrivacy.NormalizeFavoriteKeys(_settings.WebFavoriteGames, FavoriteValidKeys());
         list.RemoveAll(k => k.Equals(game.Key, StringComparison.OrdinalIgnoreCase));
         if (favorite) list.Add(game.Key);
-        _settings.WebFavoriteGames = WebPrivacy.NormalizeFavoriteKeys(list, _settings.Games.Select(g => g.Key));
+        _settings.WebFavoriteGames = WebPrivacy.NormalizeFavoriteKeys(list, FavoriteValidKeys());
         Save();
         return BuildState();
     }
