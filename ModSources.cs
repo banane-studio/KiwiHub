@@ -265,6 +265,31 @@ public static class HttpDownloader
 
     private static string Short(string s) => s.Length <= 160 ? s.Replace("\r", " ").Replace("\n", " ") : s[..160].Replace("\r", " ").Replace("\n", " ");
 
+    internal static bool TryNormalizeMd5(string? value, out string md5)
+    {
+        md5 = "";
+        var v = (value ?? "").Trim().Trim('"');
+        if (v.Length != 32) return false;
+        foreach (var c in v)
+            if (!Uri.IsHexDigit(c)) return false;
+        md5 = v.ToLowerInvariant();
+        return true;
+    }
+
+    private static bool TryParseMd5Tag(string? tag, out string md5)
+    {
+        md5 = "";
+        var v = (tag ?? "").Trim();
+        if (v.StartsWith("W/", StringComparison.OrdinalIgnoreCase)) v = v[2..].Trim();
+        return TryNormalizeMd5(v, out md5);
+    }
+
+    internal static string Md5Hex(string path)
+    {
+        using var fs = File.OpenRead(path);
+        return Convert.ToHexString(MD5.HashData(fs)).ToLowerInvariant();
+    }
+
     public static string SafeFileName(string name)
     {
         var safe = string.Join("_", (name ?? "").Split(Path.GetInvalidFileNameChars(), StringSplitOptions.RemoveEmptyEntries)).Trim();
@@ -337,6 +362,93 @@ public static class HttpDownloader
     internal static Task<string> DownloadPublishedWithoutHashesAsync(string url, string fileName, long expectedSize,
         IReadOnlySet<string>? allowedHosts, IProgress<double>? progress = null, CancellationToken ct = default)
         => DownloadCoreAsync(url, fileName, expectedSize, null, progress, ct, allowMissingHash: true, allowedHosts, 0);
+
+    /// <summary>Thunderstore : verifie le MD5 fourni par l'API ou l'ETag du CDN quand il existe (integrite, pas authenticite).</summary>
+    internal static Task<string> DownloadPublishedWithMd5Async(string url, string fileName, long expectedSize, string? expectedMd5,
+        IReadOnlySet<string> allowedHosts, IProgress<double>? progress = null, CancellationToken ct = default,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null)
+        => DownloadCoreAsync(url, fileName, expectedSize, null, progress, ct, allowMissingHash: true, allowedHosts, 0, sender, expectedMd5, verifyThunderstoreMd5: true);
+
+    /// <summary>Telechargement verifie par SHA256 obligatoire (mise a jour KiwiHub) : redirections controlees, plafond, .part supprime.</summary>
+    internal static async Task DownloadToPathVerifiedSha256Async(string url, string destPath, long maxBytes, string expectedSha256,
+        long expectedSize, IReadOnlySet<string>? allowedHosts,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null,
+        CancellationToken ct = default, string? label = null)
+    {
+        var name = string.IsNullOrWhiteSpace(label) ? Path.GetFileName(destPath) : label!;
+        var sha = (expectedSha256 ?? "").Trim().ToLowerInvariant();
+        if (sha.Length != 64 || !sha.All(Uri.IsHexDigit))
+        {
+            AppPaths.Log($"Telechargement refuse pour {name} : empreinte SHA256 absente ou invalide.");
+            throw new InvalidOperationException("Empreinte SHA256 absente ou invalide pour " + name + " : telechargement refuse.");
+        }
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            AppPaths.Log($"Telechargement refuse pour {name} : URL invalide.");
+            throw new InvalidOperationException("URL de telechargement refusee (URL invalide) pour " + name + ".");
+        }
+        if (!IsAllowedHttpsUri(uri, allowedHosts, out var why))
+        {
+            AppPaths.Log($"Telechargement refuse pour {name} ({uri.Host}) : {why}.");
+            throw new InvalidOperationException("URL de telechargement refusee (" + why + ") pour " + name + ".");
+        }
+        var limit = maxBytes > 0 ? Math.Min(maxBytes, HardMaxDownloadBytes) : HardMaxDownloadBytes;
+        if (expectedSize > limit || expectedSize > HardMaxDownloadBytes)
+        {
+            AppPaths.Log($"Telechargement refuse pour {name} : fichier trop volumineux ({expectedSize} octets, limite {limit}).");
+            throw new InvalidOperationException($"Fichier trop volumineux pour {name} ({expectedSize} octets, limite {limit}).");
+        }
+        var tmp = destPath + ".part";
+        try
+        {
+            using var resp = await SendNoRedirectAsync(uri, allowedHosts, ct, sender);
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour {name}");
+            var declared = resp.Content.Headers.ContentLength;
+            if (declared is long d && (d > limit || (expectedSize > 0 && d != expectedSize)))
+            {
+                AppPaths.Log($"Telechargement refuse pour {name} : taille annoncee {d} (limite {limit}, attendu {expectedSize}).");
+                throw new InvalidOperationException($"Taille inattendue ({d} octets) pour {name}.");
+            }
+            var dir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            long total = 0;
+            await using (var input = await resp.Content.ReadAsStreamAsync(ct))
+            await using (var output = File.Create(tmp))
+            {
+                var buffer = new byte[81920];
+                int n;
+                while ((n = await input.ReadAsync(buffer, ct)) > 0)
+                {
+                    total += n;
+                    if (total > limit || (expectedSize > 0 && total > expectedSize))
+                    {
+                        AppPaths.Log($"Telechargement refuse pour {name} : fichier trop volumineux (limite {limit} octets).");
+                        throw new InvalidOperationException($"Fichier trop volumineux pour {name} (limite {limit} octets).");
+                    }
+                    hash.AppendData(buffer, 0, n);
+                    await output.WriteAsync(buffer.AsMemory(0, n), ct);
+                }
+            }
+            if (expectedSize > 0 && total != expectedSize)
+            {
+                AppPaths.Log($"Telechargement refuse pour {name} : taille {total} au lieu de {expectedSize}.");
+                throw new InvalidOperationException($"Taille inattendue ({total} au lieu de {expectedSize}) pour {name}.");
+            }
+            var actual = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+            if (!string.Equals(actual, sha, StringComparison.OrdinalIgnoreCase))
+            {
+                AppPaths.Log($"Empreinte SHA256 invalide pour {name} : telechargement refuse.");
+                throw new InvalidOperationException("Empreinte SHA256 invalide pour " + name + " : telechargement refuse.");
+            }
+            File.Move(tmp, destPath, true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
 
     internal static bool HashesMatch(string path, IReadOnlyDictionary<string, string>? hashes, string context = "telechargement")
         => HashVerifier.HashesMatch(path, hashes, context);
@@ -418,7 +530,8 @@ public static class HttpDownloader
     private static async Task<string> DownloadCoreAsync(string url, string fileName, long expectedSize,
         IReadOnlyDictionary<string, string>? hashes, IProgress<double>? progress, CancellationToken ct,
         bool allowMissingHash, IReadOnlySet<string>? allowedHosts, long maxBytes,
-        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null)
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? sender = null,
+        string? expectedMd5 = null, bool verifyThunderstoreMd5 = false)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             throw new InvalidOperationException("URL de telechargement refusee (URL invalide).");
@@ -436,8 +549,11 @@ public static class HttpDownloader
             throw new InvalidOperationException($"Empreinte SHA1/SHA512 absente ou non supportee pour {safe}.");
         }
         var mustVerify = !allowMissingHash || hasVerifiable;
-        if (allowMissingHash && !hasVerifiable)
+        if (allowMissingHash && !hasVerifiable && !verifyThunderstoreMd5)
             AppPaths.Log($"Telechargement sans empreinte publique pour {safe} (source sans hash sha1/sha512).");
+        string? md5Expected = null;
+        if (verifyThunderstoreMd5 && TryNormalizeMd5(expectedMd5, out var apiMd5)) md5Expected = apiMd5;
+        var md5Sidecar = Path.Combine(DownloadsDir, safe + ".md5");
 
         var hardMax = maxBytes > 0 ? Math.Min(maxBytes, HardMaxDownloadBytes) : HardMaxDownloadBytes;
         if (expectedSize > 0 && expectedSize > hardMax)
@@ -449,9 +565,19 @@ public static class HttpDownloader
         if (File.Exists(path))
         {
             var existingLen = new FileInfo(path).Length;
-            if (existingLen > 0 && existingLen <= hardMax
+            bool cacheOk = existingLen > 0 && existingLen <= hardMax
                 && (expectedSize <= 0 || existingLen == expectedSize)
-                && (!mustVerify || HashVerifier.HashesMatch(path, hashes, "cache telechargement")))
+                && (!mustVerify || HashVerifier.HashesMatch(path, hashes, "cache telechargement"));
+            if (cacheOk && verifyThunderstoreMd5)
+            {
+                if (md5Expected != null)
+                    cacheOk = string.Equals(Md5Hex(path), md5Expected, StringComparison.OrdinalIgnoreCase);
+                else if (File.Exists(md5Sidecar) && TryNormalizeMd5(File.ReadAllText(md5Sidecar), out var cachedMd5))
+                    cacheOk = string.Equals(Md5Hex(path), cachedMd5, StringComparison.OrdinalIgnoreCase);
+                else
+                    cacheOk = false;
+            }
+            if (cacheOk)
             {
                 progress?.Report(1.0);
                 return path;
@@ -464,6 +590,17 @@ public static class HttpDownloader
             using var resp = await SendNoRedirectAsync(uri, allowedHosts, ct, sender);
             if (!resp.IsSuccessStatusCode)
                 throw new HttpRequestException($"HTTP {(int)resp.StatusCode} pour le telechargement de {safe}.");
+            if (verifyThunderstoreMd5)
+            {
+                string? etagMd5 = null;
+                if (TryParseMd5Tag(resp.Headers.ETag?.Tag, out var tagMd5)) etagMd5 = tagMd5;
+                if (md5Expected != null && etagMd5 != null && !string.Equals(md5Expected, etagMd5, StringComparison.OrdinalIgnoreCase))
+                {
+                    AppPaths.Log($"Empreinte MD5 CDN differente de l'API pour {safe} : telechargement refuse.");
+                    throw new InvalidOperationException("Empreinte MD5 du CDN differente de celle de l'API pour " + safe + " : telechargement refuse.");
+                }
+                if (md5Expected == null) md5Expected = etagMd5;
+            }
             var total = resp.Content.Headers.ContentLength ?? (expectedSize > 0 ? expectedSize : -1);
             if (total > hardMax)
                 throw new InvalidOperationException($"Fichier trop volumineux (limite {hardMax} octets).");
@@ -495,6 +632,26 @@ public static class HttpDownloader
                 throw new InvalidOperationException($"Taille inattendue ({len} au lieu de {expectedSize}) pour {safe}.");
             if (mustVerify && !HashVerifier.HashesMatch(tmp, hashes, "telechargement"))
                 throw new InvalidOperationException($"empreinte SHA-1/SHA-512 invalide ou absente pour {safe}.");
+
+            if (verifyThunderstoreMd5)
+            {
+                if (md5Expected != null)
+                {
+                    var actualMd5 = Md5Hex(tmp);
+                    if (!string.Equals(actualMd5, md5Expected, StringComparison.OrdinalIgnoreCase))
+                    {
+                        AppPaths.Log($"Empreinte MD5 invalide pour {safe} : telechargement refuse.");
+                        try { if (File.Exists(path)) File.Delete(path); if (File.Exists(md5Sidecar)) File.Delete(md5Sidecar); } catch { }
+                        throw new InvalidOperationException("Empreinte MD5 invalide pour " + safe + " : telechargement refuse.");
+                    }
+                    try { File.WriteAllText(md5Sidecar, md5Expected, Encoding.UTF8); } catch { }
+                }
+                else
+                {
+                    AppPaths.Log($"Thunderstore : aucun MD5 fourni pour {safe}, telechargement accepte sans verification MD5.");
+                    try { if (File.Exists(md5Sidecar)) File.Delete(md5Sidecar); } catch { }
+                }
+            }
 
             File.Move(tmp, path, true);
             progress?.Report(1.0);

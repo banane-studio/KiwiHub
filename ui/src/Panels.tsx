@@ -1695,7 +1695,7 @@ export function SettingsPage(props: {
   onSaveMinecraft: (fields: { minecraftLaunchVersion: string; minecraftUsername: string; minecraftMemoryMb: number; minecraftJavaPath: string; minecraftJvmArgs: string }) => Promise<boolean>;
   onToast: (kind: "success" | "error" | "info", title: string, message?: string) => void;
   onRefreshState: () => Promise<void>;
-  onSaveGeneral: (autoScan: boolean, cfKey?: string, autoCheckUpdates?: boolean) => Promise<void>;
+  onSaveGeneral: (autoScan: boolean, cfKey?: string, autoCheckUpdates?: boolean, autoCheckAppUpdates?: boolean) => Promise<void>;
   onRestoreInjection: () => void;
   onCleanInterop: () => void;
   onOpenLog: () => void;
@@ -2237,6 +2237,14 @@ export function SettingsPage(props: {
                 <div className="text-[11.5px] text-muted mt-0.5">Vérification silencieuse des mises à jour du profil actif au démarrage ; aucun téléchargement ni installation automatique, aucune télémétrie.</div>
               </div>
               <Toggle checked={settings.autoCheckUpdates} onChange={(v) => void props.onSaveGeneral(settings.autoScan, undefined, v)} />
+            </div>
+            <div className="border-t border-line my-3.5" />
+            <div className="flex items-center justify-between gap-4 py-1.5" data-setting="autoCheckAppUpdates">
+              <div>
+                <div className="text-[13px] font-semibold">Vérifier les mises à jour de KiwiHub au démarrage</div>
+                <div className="text-[11.5px] text-muted mt-0.5">Recherche silencieuse sur les releases GitHub officielles (canal stable, sans jeton) au plus une fois par 24 h ; aucune installation automatique, aucune télémétrie.</div>
+              </div>
+              <Toggle checked={settings.autoCheckAppUpdates} onChange={(v) => void props.onSaveGeneral(settings.autoScan, undefined, undefined, v)} />
             </div>
             <div className="border-t border-line my-3.5" />
             <div className="text-[13px] font-semibold flex items-center gap-1.5">

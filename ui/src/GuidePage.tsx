@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowRight, BookOpen, Coffee, Compass, Gamepad2, Globe, Info, Lightbulb, Package, Puzzle, Search, Settings as SettingsIcon, ShieldCheck, Wrench, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, BookOpen, Coffee, Compass, Gamepad2, Globe, Info, Lightbulb, Package, Puzzle, RefreshCw, Search, Settings as SettingsIcon, ShieldCheck, Wrench, X } from "lucide-react";
 import type { GameInfo, PageId } from "./types";
 import { EmptyState, Fold, cn } from "./lib";
 
@@ -339,7 +339,8 @@ const SECTIONS: GuideSection[] = [
           "**Onglet Java** : Java 8/16/17/21/25 requis par tes versions, installation depuis le manifeste officiel Mojang, désinstallation des runtimes installés par KiwiHub, ouverture du dossier.",
           "**Rapport de diagnostic** (Réglages → Outils) : crée un .zip avec le rapport (jeux, Java, versions), les réglages **sans la clé API**, le journal, les auto-tests et le dernier log Minecraft — pratique pour demander de l'aide.",
           "**Espace disque & entretien** : tailles du cache des catalogues, du cache WebView2, de la corbeille, des backups d'injection, des profils et du journal ; « Vider le cache des catalogues », « Vider le cache WebView2 » (cache disque du navigateur intégré, sans toucher aux réglages, profils ni localStorage), « Vider la corbeille », « Nettoyer les anciens backups » (le dernier backup par jeu est conservé).",
-          "**Mises à jour au démarrage** (Réglages → Général) : option désactivée par défaut ; une fois activée, KiwiHub vérifie silencieusement les mises à jour du profil actif au démarrage et affiche un badge avec le nombre de mises à jour disponibles, sans rien installer et sans télémétrie. Le bouton « Vérifier les mises à jour » reste disponible à tout moment.",
+          "**Mises à jour des mods au démarrage** (Réglages → Général) : option désactivée par défaut ; une fois activée, KiwiHub vérifie silencieusement les mises à jour du profil actif au démarrage et affiche un badge avec le nombre de mises à jour disponibles, sans rien installer et sans télémétrie. Le bouton « Vérifier les mises à jour » reste disponible à tout moment.",
+          "**Mises à jour de KiwiHub** (Réglages → Général) : activées par défaut, désactivables ; KiwiHub interroge silencieusement l'API publique GitHub Releases officielle (canal stable uniquement, sans jeton) au plus une fois par 24 h. Réseau indisponible = silence. Les pré-releases, brouillons et versions non stables sont ignorés.",
           "**Journal** : %APPDATA%\\KiwiHub\\kiwihub.log (ou KiwiHubData\\kiwihub.log en mode portable).",
           "**Clés API CurseForge / Nexus Mods** : facultatives, chiffrées par DPAPI (utilisateur Windows) dans %APPDATA%\\KiwiHub\\secrets\\ (curseforge.dpapi, nexus.dpapi), jamais en clair dans settings.json, les logs ni les captures. Une ancienne clé CurseForge en clair est migrée automatiquement au démarrage (sauvegarde settings.json.bak).",
           "**Apparence** (Réglages) : thème clair/sombre, densité d'affichage et taille de police ; enregistré localement et appliqué immédiatement."
@@ -407,7 +408,29 @@ const SECTIONS: GuideSection[] = [
           "**.minecraft** : dossier de Minecraft (%APPDATA%\\.minecraft) : versions, bibliothèques, assets, runtimes.",
           "**Cache** : copies locales des catalogues et du manifeste Java pour un affichage rapide / hors-ligne.",
           "**SHA-1** : empreinte de fichier utilisée pour vérifier qu'un téléchargement est intact.",
+          "**SHA256** : empreinte plus forte, obligatoire pour les mises à jour de KiwiHub (comparée au champ digest de l'asset GitHub).",
+          "**MD5** : empreinte Thunderstore vérifiée quand l'API ou le CDN la fournit ; elle contrôle l'intégrité du fichier, pas l'authenticité de la source.",
           "**Corbeille** : espace de 7 jours pour restaurer mods et profils supprimés."
+        ]
+      }
+    ]
+  },
+  {
+    id: "maj-kiwihub",
+    title: "Mises à jour de KiwiHub et intégrité des téléchargements",
+    icon: <RefreshCw size={15} />,
+    blocks: [
+      {
+        t: "list",
+        items: [
+          "**Vérification au démarrage** : KiwiHub interroge uniquement `https://api.github.com/repos/banane-studio/KiwiHub/releases/latest` (HTTPS, hôte `api.github.com`, sans jeton), au plus une fois par 24 h, canal stable uniquement. Désactivable dans Réglages → Général ; réseau indisponible = silence.",
+          "**Bannière discrète** : quand une version plus récente existe, une bannière « Version X disponible » propose « Voir les notes » (Markdown nettoyé) et « Télécharger et installer ». Rien n'est téléchargé ni installé sans ton action ; tu confirmes toujours l'installation et la relance.",
+          "**Téléchargement vérifié** : HTTPS uniquement, hôtes autorisés `github.com` et `objects.githubusercontent.com` (toute redirection vers un autre hôte est refusée), plafond de taille (256 Mo) et SHA256 obligatoire comparé au champ `digest` de l'asset. Empreinte absente ou différente = refus clair.",
+          "**Remplacement sûr** : l'ancienne version est conservée dans `KiwiHub.exe.old`, le nouvel exécutable est placé à côté, un processus auxiliaire remplace le fichier après la fermeture de KiwiHub puis relance l'application. En cas d'échec, l'ancienne version est restaurée. Les réglages, profils et données utilisateur ne sont jamais touchés.",
+          "**Notes de version** : affichées une seule fois au premier lancement de la version, fermables ; la version vue est mémorisée dans les réglages.",
+          "**Signature** : optionnelle lors de la publication (signtool si les variables KIWIHUB_SIGN_CERT et KIWIHUB_SIGN_PASSWORD sont fournies). Sans signature, Windows SmartScreen peut afficher un avertissement au lancement.",
+          "**Thunderstore (MD5)** : quand l'API ou l'ETag du CDN fournit un MD5, il est vérifié après téléchargement et lors de la réutilisation du cache. Un hash différent entraîne un refus avec message clair et la suppression du fichier temporaire. MD5 = intégrité, pas authenticité : il ne prouve pas que le fichier vient de l'auteur.",
+          "**Limite connue** : si GitHub redirige le fichier de release vers un autre hôte (par exemple `release-assets.githubusercontent.com`), le téléchargement est refusé par sécurité, conformément à la liste blanche stricte."
         ]
       }
     ]

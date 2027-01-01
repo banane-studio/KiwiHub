@@ -33,6 +33,11 @@ public sealed class AppSettings
     // v0.15+ : verification silencieuse des mises a jour au demarrage (desactivee par defaut)
     public bool AutoCheckUpdates { get; set; } = false;
 
+    // v0.20+ : mise a jour de KiwiHub via GitHub Releases (activee par defaut, au plus une fois par 24 h)
+    public bool AutoCheckAppUpdates { get; set; } = true;
+    public DateTime? LastAppUpdateCheckUtc { get; set; }
+    public string? LastSeenAppNotesVersion { get; set; }
+
     // v0.18+ : modules internes actifs/desactives (absent = valeur par defaut du module livre)
     public Dictionary<string, bool>? Modules { get; set; } = new();
 

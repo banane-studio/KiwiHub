@@ -76,6 +76,7 @@ public sealed class ThunderstoreSource : IModSource
         [JsonPropertyName("file_size")] public long FileSize { get; set; }
         [JsonPropertyName("is_active")] public bool IsActive { get; set; } = true;
         [JsonPropertyName("website_url")] public string WebsiteUrl { get; set; } = "";
+        [JsonPropertyName("md5")] public string? Md5 { get; set; }
     }
 
     private sealed class TsPackageDto
@@ -146,15 +147,20 @@ public sealed class ThunderstoreSource : IModSource
             var versions = dto.Versions
                 .Where(v => v.IsActive && !string.IsNullOrWhiteSpace(v.DownloadUrl))
                 .OrderByDescending(v => v.VersionNumber, Comparer<string>.Create(SemVer.Compare))
-                .Select(v => new CatalogVersion
+                .Select(v =>
                 {
-                    Version = v.VersionNumber,
-                    DownloadUrl = v.DownloadUrl,
-                    FileName = $"{dto.FullName}-{v.VersionNumber}.zip",
-                    FileSize = v.FileSize,
-                    DateCreated = v.DateCreated,
-                    Description = v.Description,
-                    Dependencies = v.Dependencies.ToList()
+                    var cv = new CatalogVersion
+                    {
+                        Version = v.VersionNumber,
+                        DownloadUrl = v.DownloadUrl,
+                        FileName = $"{dto.FullName}-{v.VersionNumber}.zip",
+                        FileSize = v.FileSize,
+                        DateCreated = v.DateCreated,
+                        Description = v.Description,
+                        Dependencies = v.Dependencies.ToList()
+                    };
+                    if (HttpDownloader.TryNormalizeMd5(v.Md5, out var md5)) cv.Hashes["md5"] = md5;
+                    return cv;
                 })
                 .ToList();
             if (versions.Count == 0) continue;
@@ -294,7 +300,10 @@ public sealed class ThunderstoreSource : IModSource
     }
 
     public Task<string> DownloadAsync(CatalogVersion version, string fileName, long expectedSize, IProgress<double>? progress = null, CancellationToken ct = default)
-        => HttpDownloader.DownloadPublishedWithoutHashesAsync(version.DownloadUrl, fileName, expectedSize, DownloadHosts, progress, ct);
+    {
+        version.Hashes.TryGetValue("md5", out var md5);
+        return HttpDownloader.DownloadPublishedWithMd5Async(version.DownloadUrl, fileName, expectedSize, md5, DownloadHosts, progress, ct);
+    }
 
     public string? CompatibilityError(GameConfig game, CatalogMod mod, CatalogVersion? version)
         => Loaders.CompatibilityError(game, mod, version);

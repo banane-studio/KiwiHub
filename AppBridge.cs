@@ -30,6 +30,7 @@ public interface IBridgeHost
     WebStateDto WebHide();
     void WebDisable();
     WebStateDto WebGetState();
+    void CloseForUpdate() { }
 }
 
 // ---------------------------------------------------------------------------
@@ -94,6 +95,9 @@ public sealed class SettingsInfoDto
 {
     public bool AutoScan { get; set; }
     public bool AutoCheckUpdates { get; set; }
+    public bool AutoCheckAppUpdates { get; set; }
+    public string? LastSeenAppNotesVersion { get; set; }
+    public string? LastAppUpdateCheckUtc { get; set; }
     public bool CfKeySet { get; set; }
     public bool NexusKeySet { get; set; }
     public string NexusKeyState { get; set; } = "missing";
@@ -120,6 +124,7 @@ public sealed class AppStateDto
     public SettingsInfoDto Settings { get; set; } = new();
     public List<ModuleInfoDto> Modules { get; set; } = new();
     public WebPrefsDto WebPrefs { get; set; } = new();
+    public string ReleaseNotes { get; set; } = "";
 }
 
 public sealed class CatalogItemDto
@@ -356,7 +361,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.19.1";
+    public const string AppVersion = "0.20.0";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -1135,6 +1140,8 @@ public sealed partial class AppBridge
                     _settings.AutoScan = auto.GetBoolean();
                 if (a.TryGetProperty("autoCheckUpdates", out var acu) && (acu.ValueKind == JsonValueKind.True || acu.ValueKind == JsonValueKind.False))
                     _settings.AutoCheckUpdates = acu.GetBoolean();
+                if (a.TryGetProperty("autoCheckAppUpdates", out var acau) && (acau.ValueKind == JsonValueKind.True || acau.ValueKind == JsonValueKind.False))
+                    _settings.AutoCheckAppUpdates = acau.GetBoolean();
                 if (a.TryGetProperty("curseForgeKey", out var keyEl) && keyEl.ValueKind == JsonValueKind.String)
                 {
                     var key = (keyEl.GetString() ?? "").Trim();
@@ -1211,6 +1218,18 @@ public sealed partial class AppBridge
                 Directory.Delete(interop, true);
                 return new SimpleResultDto { Ok = true, Message = "Dossier interop supprimé. Il sera régénéré au prochain lancement." };
             }
+
+            case "checkAppUpdate":
+                return await CheckAppUpdateAsync(a);
+
+            case "downloadAppUpdate":
+                return await DownloadAppUpdateAsync();
+
+            case "applyAppUpdate":
+                return ApplyAppUpdate();
+
+            case "markAppNotesSeen":
+                return MarkAppNotesSeen();
 
             default:
                 if (IsWebCommand(cmd)) return await DispatchWebAsync(cmd, a);
@@ -1293,7 +1312,8 @@ public sealed partial class AppBridge
             Favorites = _settings.Favorites.ToList(),
             Settings = BuildSettings(),
             Modules = BuildModules(),
-            WebPrefs = BuildWebPrefs()
+            WebPrefs = BuildWebPrefs(),
+            ReleaseNotes = ReleaseNotes.Current
         };
     }
 
@@ -1360,6 +1380,9 @@ public sealed partial class AppBridge
     {
         AutoScan = _settings.AutoScan,
         AutoCheckUpdates = _settings.AutoCheckUpdates,
+        AutoCheckAppUpdates = _settings.AutoCheckAppUpdates,
+        LastSeenAppNotesVersion = _settings.LastSeenAppNotesVersion,
+        LastAppUpdateCheckUtc = _settings.LastAppUpdateCheckUtc?.ToString("o"),
         CfKeySet = CurseForgeKeyStore.HasKey,
         NexusKeySet = NexusKeyStore.HasKey,
         NexusKeyState = _nexusKeyState,

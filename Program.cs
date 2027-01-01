@@ -11,6 +11,9 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Any(a => a.Equals("--apply-update", StringComparison.OrdinalIgnoreCase)))
+            Environment.Exit(AppUpdater.RunHelper(args));
+
         AppPaths.Ensure();
         var settings = SettingsStore.Load();
 

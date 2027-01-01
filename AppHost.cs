@@ -660,6 +660,12 @@ public sealed class AppHost : Form, IBridgeHost
 
     // ---- IBridgeHost ----
 
+    public void CloseForUpdate()
+    {
+        if (IsDisposed) return;
+        try { BeginInvoke(new Action(Close)); } catch { }
+    }
+
     public string? PickExe(string? current)
     {
         using var dlg = new OpenFileDialog
