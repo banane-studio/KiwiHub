@@ -11,9 +11,9 @@
     <Product>KiwiHub</Product>
     <AssemblyTitle>KiwiHub</AssemblyTitle>
     <Company>KiwiHub</Company>
-    <Version>0.20.4</Version>
-    <FileVersion>0.20.4.0</FileVersion>
-    <ProductVersion>0.20.4</ProductVersion>
+    <Version>0.21.0</Version>
+    <FileVersion>0.21.0.0</FileVersion>
+    <ProductVersion>0.21.0</ProductVersion>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>assets\mascotte\app.ico</ApplicationIcon>
     <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>

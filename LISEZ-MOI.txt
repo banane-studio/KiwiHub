@@ -1,4 +1,4 @@
-﻿KiwiHub 0.20.4 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
+﻿KiwiHub 0.21.0 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -12,6 +12,16 @@ WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
 Module Web : profil WebView2 separe dans %LOCALAPPDATA%\KiwiHub\WebView2Modules\web (cookies de session conserves pour rester connecte a Nexus Mods ; mots de passe et remplissage automatique desactives).
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
 Telechargements : dossier downloads de KiwiHub (les installeurs EXE detectes y sont conserves, jamais lances automatiquement).
+
+Nouveautés 0.21.0 - Bibliothèque multi-lanceurs
+---------------------------------------------
+- Nouvel onglet « Bibliothèque » : grille unifiée des jeux configurés dans KiwiHub et des jeux installés dans Steam, Epic Games, Ubisoft Connect, Rockstar Games et EA. Chaque carte affiche une image, le nom, le badge du lanceur, le nombre de mods et le profil actif ; filtres par lanceur, recherche et favoris.
+- Détection en lecture seule : Steam (libraryfolders.vdf, appmanifest_*.acf), Epic Games (manifestes .item locaux), Ubisoft Connect, Rockstar Games et EA (clés d'installation standard). Aucune écriture dans les dossiers des lanceurs, aucun compte, cookie ou site de lanceur consulté.
+- Fusion sans doublon par dossier d'installation normalisé. Un jeu configuré et détecté garde son lancement KiwiHub (profil, loader, mods) ; un jeu seulement détecté se lance via le protocole vérifié du lanceur (Steam steam://run/<id>, Epic com.epicgames.launcher://apps/<id>?action=launch&silent=true, Ubisoft uplay://launch/<id>/0) ou l'exécutable direct.
+- Actions : « Ouvrir dans le lanceur » et « Ouvrir le dossier d'installation ». « Installer » (Steam steam://install/<id>) n'apparaît que si la liste locale des jeux possédés est disponible sans compte.
+- Sécurité : identifiants validés strictement (lettres, chiffres, tirets ; identifiants Steam numériques), liste blanche fermée de protocoles (steam, com.epicgames.launcher, uplay), aucune URL construite depuis une chaîne non validée.
+- Limites : protocoles EA et Rockstar non activés faute de format vérifié (exécutable direct seulement, sinon « Non pris en charge ») ; installation Steam indisponible sans liste locale des jeux possédés ; GOG, Xbox, Battle.net, Amazon Games et itch.io non détectés automatiquement. Détail dans IDEAS.md.
+- Version 0.21.0.
 
 Nouveautés 0.20.4
 -----------------
@@ -375,19 +385,17 @@ Auto-tests
                             conserves), option autoCheckUpdates desactivee par defaut / persistee, stats et
                             nettoyage du cache WebView2 ; 0.20 : MD5 Thunderstore, MAJ KiwiHub simulees (API, SHA256,
                             liste blanche d'hotes, redirections, notes de version, restauration apres echec,
-                            absence de jeton ; 0.20.1 : liste blanche a 3 hotes (dont release-assets) en egalite stricte, hotes usurpes / http / port inattendu refuses, redirection GitHub suivie, max 5 redirections, restauration apres echec ; 0.20.2 : helper copie dans un dossier temporaire dedie avec chemin et SHA256 verifies, processus reel de remplacement, nettoyage du dossier temporaire, echec -> restauration + relance de l'ancienne version + message clair ; 0.20.3 : detection ZIP/7z/RAR/EXE/HTML/vide/inconnu, extraction 7z/RAR, zip-slip et plafond 20 000 entrees, archive corrompue, troncature Content-Length, pipeline nxm simule (ZIP/7z/RAR/HTML/tronque/inconnu), installeur jamais lance automatiquement (dossier downloads, SHA256, alteration, confirmation, lancement unique), aucune fuite de cle ou d'URL signee, conservation de la page Web, pages recentes filtrees et limitees a 20, reglage persiste et liberation memoire ; 0.20.4 : variantes reelles BepInEx 5/6 Mono/6 IL2CPP/MelonLoader, fichiers manquants cibles, doorstop jeu remplace avec sauvegarde, lecture target_assembly/targetAssembly, mismatch docteur, HasLoader, gestionnaire de fichiers localFiles* (liste, mkdir, conflits Annuler/Conserver/Remplacer, noms et chemins interdits, jonction refusee, copie/renommage/deplacement, activer/desactiver fichier et dossier, reveal, verrou, corbeille Windows, imports 7z/RAR et dossier, refus EXE, jar hors MC, isolement module Web)).
+                            absence de jeton ; 0.20.1 : liste blanche a 3 hotes (dont release-assets) en egalite stricte, hotes usurpes / http / port inattendu refuses, redirection GitHub suivie, max 5 redirections, restauration apres echec ; 0.20.2 : helper copie dans un dossier temporaire dedie avec chemin et SHA256 verifies, processus reel de remplacement, nettoyage du dossier temporaire, echec -> restauration + relance de l'ancienne version + message clair ; 0.20.3 : detection ZIP/7z/RAR/EXE/HTML/vide/inconnu, extraction 7z/RAR, zip-slip et plafond 20 000 entrees, archive corrompue, troncature Content-Length, pipeline nxm simule (ZIP/7z/RAR/HTML/tronque/inconnu), installeur jamais lance automatiquement (dossier downloads, SHA256, alteration, confirmation, lancement unique), aucune fuite de cle ou d'URL signee, conservation de la page Web, pages recentes filtrees et limitees a 20, reglage persiste et liberation memoire ; 0.20.4 : variantes reelles BepInEx 5/6 Mono/6 IL2CPP/MelonLoader, fichiers manquants cibles, doorstop jeu remplace avec sauvegarde, lecture target_assembly/targetAssembly, mismatch docteur, HasLoader, gestionnaire de fichiers localFiles* (liste, mkdir, conflits Annuler/Conserver/Remplacer, noms et chemins interdits, jonction refusee, copie/renommage/deplacement, activer/desactiver fichier et dossier, reveal, verrou, corbeille Windows, imports 7z/RAR et dossier, refus EXE, jar hors MC, isolement module Web) ; 0.21.0 : bibliotheque multi-lanceurs, detection Steam multi-bibliotheques et manifestes Epic sur dossiers synthetiques, entrees Ubisoft/Rockstar/EA, fusion sans doublon par dossier normalise, validation d'identifiants (injection refusee), liste blanche fermee des protocoles (steam, com.epicgames.launcher, uplay), installation Steam conditionnee a une liste locale des jeux possedes, favoris de bibliotheque, aucune ecriture dans les dossiers des lanceurs, aucune fuite dans l'etat ou les journaux).
 - --selftest-minecraft   : 9 OK (versions, Java requis, commandes de lancement, Quick Play).
 - --selftest-java        : 15 OK (correspondances majeur/composant, chemins, SHA-1, manifeste officiel Mojang,
                             installation reelle, detection, Java force, desinstallation refusee hors KiwiHub).
-- Vérification E2E sur l'exe local 0.20.4 (mode portable) : parcours existant, onglet Web isolé, mises à jour
-  KiwiHub, parcours 0.20.3 (installeur jamais lancé automatiquement, conservation de la page Web, pages récentes,
-  XSS) et nouveaux parcours 0.20.4 (modale notes 0.20.4, onboarding Banane, loader BepInEx 6 IL2CPP complet puis
-  rendu incomplet et réparé via l'interface, gestionnaire de fichiers Mods locaux avec activation, dossier, copie,
-  conflit conservé, renommage et Corbeille Windows, Guide et carte À propos enrichis, toast Banane) OK, 0 échec,
-  0 erreur JS. Le lancement non bloqué avec un loader complet est vérifié par --selftest-bridge (HasLoader et
-  LaunchCheck). Test réel du helper de mise à jour en processus séparé dans --selftest-bridge (copie temporaire
-  dédiée, chemin et SHA256 vérifiés, remplacement, nettoyage du dossier temporaire, échec -> restauration +
-  relance + message clair).
+- Vérification E2E sur l'exe local 0.21.0 (mode portable) : parcours existant, onglet Web isolé, mises à jour
+  KiwiHub, parcours 0.20.3 et 0.20.4, et nouveaux parcours 0.21.0 (Bibliothèque : grille, filtres par lanceur,
+  recherche, favoris, lancement simulé et états non pris en charge, captures 1280x720 et 1920x1080 inspectées)
+  OK, 0 échec, 0 erreur JS. Le lancement non bloqué avec un loader complet est vérifié par --selftest-bridge
+  (HasLoader et LaunchCheck). Test réel du helper de mise à jour en processus séparé dans --selftest-bridge
+  (copie temporaire dédiée, chemin et SHA256 vérifiés, remplacement, nettoyage du dossier temporaire,
+  échec -> restauration + relance + message clair).
 - --launch=<jeu>/<profil> : lancement direct sans interface (utilise par le raccourci Bureau).
 
 Minecraft : notes

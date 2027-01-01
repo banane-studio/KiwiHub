@@ -6,41 +6,42 @@ public static class ReleaseNotes
     public const string Current = """
 ## Nouveautés
 
-- Loader BepInEx 6 : la vérification tient compte de la variante réelle (BepInEx 5 Mono, BepInEx 6 Mono, BepInEx 6 IL2CPP, fichiers communs BepInEx 6, MelonLoader). Le faux message « Loader BepInEx 6 IL2CPP incomplet » est corrigé : seuls les fichiers réellement attendus par la variante du profil sont contrôlés, et `doorstop_config.ini` est lu avec `target_assembly` (Doorstop 4) comme avec `targetAssembly` (anciens packs 5.4.21xx).
-- Réparation du loader : `Doorstop` remplace aussi `doorstop_config.ini`, `.doorstop_version` et `winhttp.dll` (sauvegarde puis copie de la version du profil), et retire les anciens packs loader du profil avant réinstallation.
-- Lancement : la vérification « loader présent » délègue à la même détection par variante ; un profil BepInEx 6 IL2CPP correctement installé n'est plus bloqué à tort.
-- Gestionnaire de fichiers dans « Mods locaux » : vue Liste ou Arborescence, recherche, filtres par type et par état, tri, multi-sélection, clavier (Suppr, F2, Ctrl+A, Entrée), création de dossier, renommage, déplacement, copie, activation/désactivation (`.disabled`), suppression vers la Corbeille Windows.
-- Conflits du gestionnaire : Annuler, Conserver les deux (`(2)`, `(3)`…) ou Remplacer, jamais d'écrasement silencieux. Les fichiers verrouillés (jeu en cours) affichent un message clair et restent intacts.
-- Import local étendu : archives 7z et RAR en plus des ZIP, import d'un dossier déposé (limites 300 fichiers, 64 Mo, 8 niveaux) et refus clair des installeurs EXE, jamais lancés.
-- Interface enrichie avec les assets Banane Asset Library intégrés hors ligne : poses de la mascotte dans les états vides et chargements, icônes de toasts (succès, erreur, avertissement, information), bannière d'accueil, illustrations du Guide, icônes des Réglages, carte À propos, notes de version et bannière de mise à jour. PNG compressés, métadonnées supprimées, aucune référence distante.
+- Bibliothèque multi-lanceurs : nouvel onglet « Bibliothèque » qui réunit les jeux configurés dans KiwiHub et ceux installés dans Steam, Epic Games, Ubisoft Connect, Rockstar Games et EA. Chaque carte affiche une image, le nom, le badge du lanceur, le nombre de mods et le profil actif, avec filtres par lanceur, recherche et favoris.
+- Lancement depuis la bibliothèque : les jeux Steam, Epic Games et Ubisoft Connect utilisent le protocole vérifié de leur lanceur ; les jeux EA et Rockstar utilisent l'exécutable direct lorsqu'il est trouvé, car leur protocole n'est pas activé.
+- Actions par jeu : « Ouvrir dans le lanceur » et « Ouvrir le dossier d'installation ». Pour Steam, « Installer » n'apparaît que si la liste locale des jeux possédés est disponible, sans compte.
+- Détection en lecture seule : KiwiHub lit les manifestes Steam, les manifestes Epic et les clés d'installation standard d'Ubisoft, Rockstar et EA, sans jamais écrire dans les dossiers des lanceurs ni consulter de compte, de cookie ou de site de lanceur.
+- Fusion sans doublon : un jeu déjà configuré dans KiwiHub et détecté dans un lanceur n'apparaît qu'une fois, avec son profil et ses mods.
 
 ## Modifications
 
-- Les commandes du gestionnaire de fichiers (`localFiles*`) ne sont disponibles que sur le pont principal ; le WebView2 isolé du module Web reste sans aucun accès au pont.
-- La suppression utilise la Corbeille Windows (annulation possible) ; les jonctions et liens symboliques ne sont jamais suivis.
-- Guide, notes de version, idées et LISEZ-MOI mis à jour (tableau des assets intégrés).
+- Nouvelle page « Bibliothèque » dans la barre latérale, avec filtres par lanceur, recherche et favoris partagés avec le module Web.
+- Les jeux configurés dans KiwiHub conservent leur lancement KiwiHub (profil, loader, mods) depuis la bibliothèque ; les jeux seulement détectés utilisent le protocole du lanceur ou l'exécutable direct.
+- Les favoris de jeux de la bibliothèque sont enregistrés dans le même mécanisme que les favoris du module Web et conservés au rechargement des réglages.
+- Guide, LISEZ-MOI, IDEAS.md et notes de version mis à jour ; version 0.21.0 dans l'application, le module Web et l'exécutable.
 
 ## Sécurité et confidentialité
 
-- Aucune clé API, clé nxm ou URL signée dans les messages, l'état ou les journaux.
-- Les noms et chemins du gestionnaire sont validés (refus des chemins absolus, `..`, noms réservés Windows, lecteurs et UNC) et confinés au dossier de plugins du profil actif.
-- Les archives et dossiers importés restent contrôlés (formats, EXE refusé, limites de taille et de fichiers) ; aucune exécution automatique.
+- Identifiants de lanceurs validés strictement avant toute construction d'URL : lettres, chiffres et tirets uniquement (64 caractères maximum), identifiants Steam numériques.
+- Liste blanche fermée de protocoles : `steam`, `com.epicgames.launcher` et `uplay` avec formes strictes ; toute autre URI, y compris `http`, `rockstar` ou `origin2`, est refusée avant transmission à Windows.
+- Aucun compte, cookie ou identifiant de connexion n'est lu ou stocké ; aucune interaction avec les sites des lanceurs et aucune donnée de lanceur n'est écrite.
+- Aucune donnée des manifestes (champs inconnus, identifiants invalides) n'apparaît dans l'état de l'interface ou les journaux.
 
 ## Corrections
 
-- Faux « incomplet » sur BepInEx 6 IL2CPP : variantes réelles, fichiers de variante, lecture des deux formats de `doorstop_config.ini`, réparation complète de Doorstop.
-- Le lancement n'est plus bloqué par une vérification de loader trop stricte.
+- Les favoris de jeux existants ne sont plus perdus lorsqu'un favori de bibliothèque est ajouté ou retiré.
+- Le lancement configuré existant est inchangé pour les jeux KiwiHub ; la bibliothèque réutilise le même chemin et les mêmes vérifications.
 
 ## Limites connues
 
-- Le gestionnaire de fichiers agit dans le dossier de plugins du profil actif (`BepInEx\plugins`, `Mods`, `mods` ou `plugins`) ; il ne modifie pas le contenu des mods.
-- Canal stable uniquement ; les pré-releases sont ignorées.
-- Exécutable non signé : SmartScreen peut afficher un avertissement.
+- Protocoles EA et Rockstar non activés faute de format vérifié : lancement par exécutable direct uniquement ; sans exécutable trouvé, le jeu est marqué « Non pris en charge ».
+- Installation Steam indisponible sans liste locale fiable des jeux possédés : aucune liste n'est déduite d'un compte ou d'un cookie.
+- Les lanceurs GOG, Xbox, Battle.net, Amazon Games et itch.io ne sont pas détectés automatiquement par la bibliothèque ; les jeux déjà configurés dans KiwiHub restent visibles.
+- Canal stable uniquement ; les pré-releases sont ignorées. Exécutable non signé : SmartScreen peut afficher un avertissement.
 
 ## Tests
 
 - `npm run build` et `dotnet build -c Release` : 0 erreur.
-- `--selftest-bridge` : 312 OK, 0 échec (dont variantes BepInEx 5/6 Mono/6 IL2CPP, réparation Doorstop, lancement, gestionnaire de fichiers, conflits, verrous, corbeille, imports 7z/RAR et dossier, refus EXE, isolement du module Web).
-- 9 auto-tests portables et parcours E2E (existant, Web, mises à jour, 0.20.3 et 0.20.4) : validés.
+- `--selftest-bridge` : 340 OK, 0 échec (dont bibliothèque multi-lanceurs : détection Steam/Epic/Ubisoft/Rockstar/EA sur dossiers synthétiques, fusion sans doublon, validation d'identifiants, liste blanche de protocoles, aucune écriture dans les dossiers des lanceurs, aucune fuite dans l'état ou les journaux, favoris de bibliothèque).
+- 9 auto-tests portables et parcours E2E (existant, Web, mises à jour, bibliothèque) : validés.
 """;
 }
