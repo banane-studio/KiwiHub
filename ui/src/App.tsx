@@ -30,7 +30,7 @@ import {
   UserRound
 } from "lucide-react";
 import { call, hasHost, on } from "./bridge";
-import type { AppState, AppUpdateInfo, CatalogPayload, CatalogSearchRequest, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmResult, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
+import type { AppState, AppUpdateInfo, CatalogPayload, CatalogSearchRequest, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmInstaller, NexusNxmResult, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
 import CatalogPage from "./CatalogPage";
 import GameConsole from "./GameConsole";
 import GuidePage from "./GuidePage";
@@ -38,7 +38,7 @@ import WebPage from "./WebPage";
 import { GamesCatalogPage, InstalledPage, JavaPage, LocalPage, ModulesSettingsCard, ProfilesPage, SettingsPage } from "./Panels";
 import { GlobalSearchModal, WorldsModal } from "./ToolModals";
 import { CommandPalette, ConfirmModal, GameEditModal, ProgressCard, PromptModal, ScanModal, Toasts, type PaletteItem, type ScanUiState, type ToastItem } from "./Dialogs";
-import { EmptyState, Markdown, Modal, PoseImg, Spinner, cn, external, fmtNum, modKey } from "./lib";
+import { EmptyState, Markdown, Modal, PoseImg, Spinner, cn, external, fmtNum, fmtSize, modKey } from "./lib";
 
 function applyAppearance() {
   try {
@@ -233,6 +233,7 @@ export default function App() {
   const [showAppNotes, setShowAppNotes] = useState(false);
   const [showUpdateNotes, setShowUpdateNotes] = useState(false);
   const [showInstallUpdate, setShowInstallUpdate] = useState(false);
+  const [nxmInstaller, setNxmInstaller] = useState<NexusNxmInstaller | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const stoppingRef = useRef(false);
@@ -481,12 +482,17 @@ export default function App() {
     });
     const off7 = on("nexusNxmResult", (r: NexusNxmResult) => {
       if (r.state) setState(r.state);
+      if (r.installer) {
+        setNxmInstaller(r.installer);
+        return;
+      }
       if (r.ok) {
         toast("success", "Mod Nexus installé", r.message);
         void loadInstalled(false);
         setPage("installed");
       } else {
-        toast("error", "Lien nxm:// refusé", r.message);
+        const title = r.errorKind === "invalid" ? "Téléchargement invalide" : r.errorKind === "format" ? "Format non pris en charge" : "Lien nxm:// refusé";
+        toast("error", title, r.message);
       }
     });
     return () => {
@@ -947,11 +953,11 @@ export default function App() {
   );
 
   const saveWebPrivacy = useCallback(
-    async (trackingLevel: string, adBlockEnabled: boolean) => {
+    async (trackingLevel: string, adBlockEnabled: boolean, keepWebPageInBackground: boolean) => {
       try {
-        const s = await call<AppState>("saveWebPrivacy", { trackingLevel, adBlockEnabled });
+        const s = await call<AppState>("saveWebPrivacy", { trackingLevel, adBlockEnabled, keepWebPageInBackground });
         setState(s);
-        toast("success", "Confidentialité Web enregistrée", "Appliqué après rechargement de l'onglet Web.");
+        toast("success", "Confidentialité Web enregistrée", "Préférences du module Web prises en compte.");
       } catch (e: any) {
         toast("error", "Enregistrement impossible", e?.message);
         throw e;
@@ -959,6 +965,28 @@ export default function App() {
     },
     [toast]
   );
+
+  const openModDownloads = useCallback(async () => {
+    try {
+      await call("openModDownloadsFolder");
+    } catch (e: any) {
+      toast("error", "Ouverture impossible", e?.message);
+    }
+  }, [toast]);
+
+  const launchInstaller = useCallback(async () => {
+    try {
+      const res = await call<{ ok: boolean; message: string }>("runPendingInstaller");
+      if (res.ok) {
+        toast("success", "Installeur lancé", res.message);
+        setNxmInstaller(null);
+      } else {
+        toast("info", "Lancement annulé", res.message);
+      }
+    } catch (e: any) {
+      toast("error", "Lancement impossible", e?.message);
+    }
+  }, [toast]);
 
   const setWebFavoriteGame = useCallback(
     async (key: string, favorite: boolean) => {
@@ -1921,6 +1949,55 @@ export default function App() {
             </p>
             <p className="text-muted">
               KiwiHub va se fermer, remplacer son exécutable (l'ancienne version est conservée dans <span className="font-mono">KiwiHub.exe.old</span>) puis redémarrer. Tes profils, tes mods et tes réglages ne sont pas modifiés.
+            </p>
+          </div>
+        </Modal>
+      )}
+
+      {nxmInstaller && (
+        <Modal
+          title="Installeur détecté"
+          width={600}
+          onClose={() => setNxmInstaller(null)}
+          footer={
+            <>
+              <button type="button" className="btn btn-ghost" data-action="close-installer-modal" onClick={() => setNxmInstaller(null)}>
+                Fermer
+              </button>
+              <button type="button" className="btn btn-ghost" data-action="open-mod-downloads" onClick={() => void openModDownloads()}>
+                Ouvrir le dossier
+              </button>
+              <button type="button" className="btn btn-primary" data-action="run-installer" onClick={() => void launchInstaller()}>
+                Lancer l'installeur
+              </button>
+            </>
+          }
+        >
+          <div data-installer-detected className="text-[12.5px] leading-relaxed space-y-3">
+            <div className="rounded-[12px] border border-warn/30 bg-warn/10 px-3.5 py-3 text-warn flex items-start gap-2.5">
+              <span className="shrink-0 mt-0.5">!</span>
+              <div>
+                <div className="font-semibold">Aucun lancement automatique.</div>
+                <div className="text-[11.5px] mt-0.5">{nxmInstaller.message}</div>
+              </div>
+            </div>
+            <div className="rounded-[12px] border border-line bg-white/[0.02] p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-faint text-[11px]">Fichier</span>
+                <span className="font-mono text-[11.5px] break-all text-right" data-testid="installer-file-name">{nxmInstaller.fileName}</span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-faint text-[11px]">Taille</span>
+                <span className="font-mono text-[11.5px]" data-testid="installer-size">{fmtSize(nxmInstaller.sizeBytes)}</span>
+              </div>
+              <div className="pt-1">
+                <div className="text-faint text-[11px] mb-1">SHA256</div>
+                <div className="font-mono text-[11px] break-all text-ink-soft" data-testid="installer-sha256">{nxmInstaller.sha256}</div>
+              </div>
+            </div>
+            <p className="text-muted">
+              Le fichier est conservé dans le dossier de téléchargements de KiwiHub. Tu peux l'ouvrir dans l'Explorateur ou le lancer
+              explicitement ; une confirmation KiwiHub est redemandée à chaque lancement. Les mods installés dans ton profil ne sont pas modifiés.
             </p>
           </div>
         </Modal>

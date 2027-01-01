@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -49,14 +50,24 @@ public sealed class NexusGamesDto
     public List<NexusGameDto> Games { get; set; } = new();
 }
 
+public sealed class NexusNxmInstallerDto
+{
+    public string FileName { get; set; } = "";
+    public long SizeBytes { get; set; }
+    public string Sha256 { get; set; } = "";
+    public string Message { get; set; } = "";
+}
+
 public sealed class NexusNxmResultDto
 {
     public bool Ok { get; set; }
     public string Message { get; set; } = "";
+    public string ErrorKind { get; set; } = "";
     public string ModName { get; set; } = "";
     public string Version { get; set; } = "";
     public string GameKey { get; set; } = "";
     public string Profile { get; set; } = "";
+    public NexusNxmInstallerDto? Installer { get; set; }
     public AppStateDto? State { get; set; }
 }
 
@@ -66,6 +77,10 @@ public sealed partial class AppBridge
     private readonly Queue<string> _nexusNxmQueue = new();
     private bool _nexusUiReady;
     private int _nexusNxmProcessing;
+    private string _pendingInstallerPath = "";
+    private string _pendingInstallerSha = "";
+    private string _pendingInstallerName = "";
+    internal static NexusSource? TestNexusSourceOverride;
 
     private static string NormalizeGameKeyName(string? name)
     {
@@ -276,9 +291,10 @@ public sealed partial class AppBridge
                     Event("installProgress", new InstallProgressDto { Active = true, Title = "Téléchargement Nexus", Mod = link.GameDomain, Step = "Téléchargement…", Percent = pct * 100 });
                 });
                 Event("installProgress", new InstallProgressDto { Active = true, Title = "Téléchargement Nexus", Mod = link.GameDomain, Step = "Résolution du fichier Nexus…", Percent = 0 });
-                var (mod, ver) = await ModSources.Nexus.ResolveNxmAsync(game, link, CancellationToken.None);
+                var nxSource = TestNexusSourceOverride ?? ModSources.Nexus;
+                var (mod, ver) = await nxSource.ResolveNxmAsync(game, link, CancellationToken.None);
                 _nexusDownloadMode = "nxm";
-                await ModManager.InstallAsync(game, profileDir, ModSources.Nexus, new List<CatalogMod> { mod }, mod, step, CancellationToken.None, percent, knownPackageVersion: ver);
+                await ModManager.InstallAsync(game, profileDir, nxSource, new List<CatalogMod> { mod }, mod, step, CancellationToken.None, percent, knownPackageVersion: ver);
                 result = new NexusNxmResultDto
                 {
                     Ok = true,
@@ -297,11 +313,73 @@ public sealed partial class AppBridge
                 Event("installProgress", new InstallProgressDto { Active = false });
             }
         }
+        catch (InstallerDetectedException idex)
+        {
+            var art = idex.Installer;
+            _pendingInstallerPath = art.Path;
+            _pendingInstallerSha = art.Sha256;
+            _pendingInstallerName = art.FileName;
+            AppPaths.Log($"Nexus nxm : installeur detecte ({art.FileName}, {art.SizeBytes} octets, SHA256 {art.Sha256}) - conserve dans downloads, aucun lancement automatique.");
+            result = new NexusNxmResultDto
+            {
+                Ok = false,
+                ErrorKind = "installer",
+                Message = "Installeur détecté : aucun lancement automatique. Vérifie l'éditeur avant de l'ouvrir.",
+                Installer = new NexusNxmInstallerDto
+                {
+                    FileName = art.FileName,
+                    SizeBytes = art.SizeBytes,
+                    Sha256 = art.Sha256,
+                    Message = "KiwiHub ne sait pas ce que l'installeur modifie. Vérifie l'éditeur avant de l'ouvrir."
+                },
+                State = BuildState()
+            };
+        }
+        catch (ModPackageFormatException fex)
+        {
+            AppPaths.Log($"Nexus nxm : {fex.ErrorKind} ({fex.DetectedType}) : {fex.Message}");
+            result = new NexusNxmResultDto { Ok = false, ErrorKind = fex.ErrorKind, Message = fex.Message, State = BuildState() };
+        }
+        catch (InvalidDownloadException dex)
+        {
+            AppPaths.Log("Nexus nxm : telechargement invalide : " + dex.Message);
+            result = new NexusNxmResultDto { Ok = false, ErrorKind = "invalid", Message = dex.Message, State = BuildState() };
+        }
         catch (Exception ex)
         {
             AppPaths.Log("Lien nxm refuse : " + ex.Message);
             result = new NexusNxmResultDto { Ok = false, Message = ex.Message, State = BuildState() };
         }
         Event("nexusNxmResult", result);
+    }
+
+    private SimpleResultDto OpenModDownloadsFolder()
+    {
+        Directory.CreateDirectory(ModPackages.DownloadsFolder);
+        SafeOpenFolder(ModPackages.DownloadsFolder);
+        return new SimpleResultDto { Ok = true, Message = "Dossier des téléchargements ouvert." };
+    }
+
+    private SimpleResultDto RunPendingInstaller()
+    {
+        if (string.IsNullOrWhiteSpace(_pendingInstallerPath) || !File.Exists(_pendingInstallerPath))
+            throw new InvalidOperationException("Aucun installeur en attente : télécharge à nouveau le fichier depuis Nexus.");
+        var path = Path.GetFullPath(_pendingInstallerPath);
+        if (!ModManager.Inside(ModPackages.DownloadsFolder, path))
+            throw new InvalidOperationException("Installeur refusé : fichier hors du dossier des téléchargements KiwiHub.");
+        string actual;
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            actual = Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
+        if (!string.Equals(actual, _pendingInstallerSha, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Installeur refusé : le fichier a été modifié depuis le téléchargement.");
+        var name = _pendingInstallerName;
+        if (!_host.ConfirmInstallerLaunch(name, actual))
+            return new SimpleResultDto { Ok = false, Message = "Lancement de l'installeur annulé." };
+        _host.LaunchInstaller(path);
+        _pendingInstallerPath = "";
+        _pendingInstallerSha = "";
+        _pendingInstallerName = "";
+        AppPaths.Log("Installeur lance sur demande utilisateur : " + name);
+        return new SimpleResultDto { Ok = true, Message = "Installeur lancé : " + name };
     }
 }

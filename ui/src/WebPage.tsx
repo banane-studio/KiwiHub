@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Gamepad2,
   Globe,
+  History,
   Home,
   Layers,
   Loader2,
@@ -18,6 +19,15 @@ import {
 } from "lucide-react";
 import { call, on } from "./bridge";
 import type { AppState, GameInfo, WebState } from "./types";
+import charQuestion from "./assets/mascot/char-question.png";
+import charSalut from "./assets/mascot/char-salut.png";
+import emoteReflexion from "./assets/mascot/emote-reflexion.png";
+import avatarFallback01 from "./assets/mascot/avatar-fallback-01.png";
+import avatarFallback02 from "./assets/mascot/avatar-fallback-02.png";
+import avatarFallback03 from "./assets/mascot/avatar-fallback-03.png";
+import avatarFallback04 from "./assets/mascot/avatar-fallback-04.png";
+
+const AVATAR_FALLBACKS = [avatarFallback01, avatarFallback02, avatarFallback03, avatarFallback04];
 
 const EMPTY_STATE: WebState = {
   enabled: true,
@@ -29,7 +39,8 @@ const EMPTY_STATE: WebState = {
   canGoForward: false,
   loading: false,
   error: "",
-  blockedRequests: 0
+  blockedRequests: 0,
+  recent: []
 };
 
 type ProviderIcon = "nexus" | "thunderstore" | "modrinth" | "curseforge" | "doc";
@@ -67,6 +78,12 @@ function stableColor(key: string): [string, string] {
   return FALLBACK_COLORS[Math.abs(hash) % FALLBACK_COLORS.length];
 }
 
+function stableAvatar(key: string): string {
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) | 0;
+  return AVATAR_FALLBACKS[Math.abs(hash) % AVATAR_FALLBACKS.length];
+}
+
 function initialsOf(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return "?";
@@ -96,7 +113,7 @@ function GameArtwork({ game, size }: { game: GameInfo; size: "card" | "banner" }
   useEffect(() => setBroken(false), [game.artworkDataUrl]);
   const [from, to] = stableColor(game.key || game.name);
   const box = size === "banner" ? "w-[148px] h-[148px] rounded-[20px]" : "w-full aspect-[16/10] rounded-[14px]";
-  const text = size === "banner" ? "text-[44px]" : "text-[30px]";
+  const avatarClass = size === "banner" ? "w-[112px] h-[112px]" : "w-[68px] h-[68px]";
   if (game.artworkDataUrl && !broken) {
     return (
       <div className={`${box} overflow-hidden bg-white/[0.04] border border-line shrink-0`}>
@@ -106,11 +123,11 @@ function GameArtwork({ game, size }: { game: GameInfo; size: "card" | "banner" }
   }
   return (
     <div
-      className={`${box} border border-white/10 shrink-0 flex items-center justify-center font-extrabold tracking-tight text-white/90 select-none`}
+      className={`${box} border border-white/10 shrink-0 flex items-center justify-center relative overflow-hidden select-none`}
       style={{ background: `linear-gradient(140deg, ${from}, ${to})` }}
       aria-hidden="true"
     >
-      <span className={text}>{initialsOf(game.name)}</span>
+      <img src={stableAvatar(game.key || game.name)} alt="" className={`${avatarClass} object-contain drop-shadow-lg`} draggable={false} />
     </div>
   );
 }
@@ -176,7 +193,12 @@ export default function WebPage({
   const placeholderRef = useRef<HTMLDivElement>(null);
 
   const applyWebState = useCallback((s: WebState) => {
-    setWeb({ ...EMPTY_STATE, ...s, blockedRequests: Math.max(0, Number(s.blockedRequests) || 0) });
+    setWeb({
+      ...EMPTY_STATE,
+      ...s,
+      blockedRequests: Math.max(0, Number(s.blockedRequests) || 0),
+      recent: Array.isArray(s.recent) ? s.recent : []
+    });
   }, []);
 
   const activeGame = state.games.find((g) => g.key === state.activeGameKey) ?? state.games[0] ?? null;
@@ -218,18 +240,32 @@ export default function WebPage({
 
   useEffect(() => {
     let alive = true;
-    call<WebState>("webState")
-      .then((s) => {
-        if (alive) applyWebState(s);
-      })
-      .catch(() => {});
+    const keep = state.webPrefs?.keepWebPageInBackground !== false;
+    void (async () => {
+      try {
+        const s = await call<WebState>("webState");
+        if (!alive) return;
+        if (keep && s.created && s.url) {
+          // Page conservee en arriere-plan : la reafficher sans la recharger.
+          const shown = await call<WebState>("webShow");
+          if (!alive) return;
+          applyWebState(shown);
+          setAddr(shown.url || "");
+        } else {
+          applyWebState(s);
+          setAddr(s.url || "");
+        }
+      } catch {
+        /* etat initial indisponible */
+      }
+    })();
     const off = on("webState", (s: WebState) => applyWebState(s));
     return () => {
       alive = false;
       off();
       void call("webHide").catch(() => {});
     };
-  }, [applyWebState]);
+  }, [applyWebState, state.webPrefs?.keepWebPageInBackground]);
 
   useEffect(() => {
     if (!web.visible) setAddr("");
@@ -320,7 +356,7 @@ export default function WebPage({
     if (busy) return;
     setBusy(true);
     try {
-      const s = await call<WebState>("webHide");
+      const s = await call<WebState>("webGoHome");
       applyWebState(s);
       setAddr("");
       setSelectedKey(null);
@@ -571,6 +607,7 @@ export default function WebPage({
                 <span>Les liens nxm:// sont transmis au flux Nexus de KiwiHub.</span>
               </div>
             </div>
+            <img src={charSalut} alt="" className="hidden sm:block w-[98px] h-[98px] object-contain shrink-0 self-center -my-2 -mr-1 drop-shadow-lg" draggable={false} data-asset="char-salut" />
           </div>
 
           {/* Recherche + grille de jeux */}
@@ -600,12 +637,14 @@ export default function WebPage({
             </div>
 
             {state.games.length === 0 ? (
-              <div className="rounded-[18px] border border-dashed border-line bg-white/[0.02] p-8 text-center">
+              <div className="rounded-[18px] border border-dashed border-line bg-white/[0.02] p-8 text-center" data-testid="web-no-game-empty">
+                <img src={charQuestion} alt="" className="w-[88px] h-[88px] mx-auto mb-2 object-contain" draggable={false} />
                 <div className="text-[13px] font-semibold text-ink-soft">Aucun jeu configuré</div>
                 <div className="text-[11.5px] text-muted mt-1">Ajoute un jeu pour retrouver ici ses liens de mods et son profil actif. Les liens fixes restent disponibles plus bas.</div>
               </div>
             ) : sortedGames.length === 0 ? (
               <div className="rounded-[18px] border border-dashed border-line bg-white/[0.02] p-8 text-center" data-testid="web-game-search-empty">
+                <img src={emoteReflexion} alt="" className="w-[64px] h-[64px] mx-auto mb-1 object-contain" draggable={false} />
                 <div className="text-[13px] font-semibold text-ink-soft">Aucun jeu ne correspond à « {query.trim()} »</div>
                 <div className="text-[11.5px] text-muted mt-1">Essaie un autre nom de jeu, de loader ou de communauté.</div>
               </div>
@@ -677,6 +716,42 @@ export default function WebPage({
               </div>
             )}
           </section>
+
+          {/* Pages recentes de la session */}
+          {web.recent.length > 0 && (
+            <section data-testid="web-recent" className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <div className="flex items-center gap-2">
+                  <span className="w-1.5 h-1.5 rounded-full bg-kiwi" />
+                  <h3 className="text-[12px] font-bold uppercase tracking-[0.08em] text-ink-soft">Pages récentes</h3>
+                  <span className="badge bg-white/[0.05] text-muted border border-line text-[10px]">{web.recent.length} / 20</span>
+                </div>
+                <span className="text-[10.5px] text-faint">Historique de session en mémoire, vidé avec le navigateur intégré.</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                {web.recent.map((r) => (
+                  <button
+                    key={r.url}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void openLink(r.url)}
+                    data-testid="web-recent-item"
+                    data-recent-domain={r.domain}
+                    title={`Rouvrir ${r.domain}`}
+                    className="rounded-[13px] border border-line bg-white/[0.02] hover:border-kiwi/35 hover:bg-kiwi/[0.06] transition-colors px-3 py-2.5 text-left flex items-center gap-2.5 disabled:opacity-60"
+                  >
+                    <span className="w-8 h-8 rounded-[10px] bg-kiwi/10 border border-kiwi/20 text-kiwi flex items-center justify-center shrink-0">
+                      <History size={15} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[12px] font-semibold truncate">{r.title || r.domain}</span>
+                      <span className="block text-[10.5px] text-faint truncate">{r.domain}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* Liens fixes utiles */}
           <section data-web-section="fixed" className="space-y-2.5">

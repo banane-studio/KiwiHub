@@ -44,6 +44,7 @@ public sealed class AppSettings
     // v0.19+ : confidentialite du module Web et favoris de jeux (epingles dans l'onglet Web)
     public string WebTrackingLevel { get; set; } = "balanced";
     public bool WebAdBlockEnabled { get; set; } = true;
+    public bool KeepWebPageInBackground { get; set; } = true;
     public List<string> WebFavoriteGames { get; set; } = new();
 }
 

@@ -427,7 +427,7 @@ public static class AppUpdater
             if (!string.Equals(parent, root, StringComparison.OrdinalIgnoreCase)) return;
             var cmd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
             if (!File.Exists(cmd)) cmd = "cmd.exe";
-            var args = "/d /s /c \"ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + dir + "\"\"";
+            var args = "/d /s /c \"for /l %i in (1,1,20) do @(if exist \"" + dir + "\" (rmdir /s /q \"" + dir + "\" >nul 2>&1 & ping -n 2 127.0.0.1 >nul))\"";
             Process.Start(new ProcessStartInfo
             {
                 FileName = cmd,

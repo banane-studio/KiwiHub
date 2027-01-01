@@ -2,6 +2,13 @@ using System.Text.Json;
 
 namespace KiwiHub;
 
+public sealed class WebRecentItemDto
+{
+    public string Url { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Domain { get; set; } = "";
+}
+
 public sealed class WebStateDto
 {
     public bool Enabled { get; set; } = true;
@@ -14,12 +21,14 @@ public sealed class WebStateDto
     public bool Loading { get; set; }
     public string Error { get; set; } = "";
     public int BlockedRequests { get; set; }
+    public List<WebRecentItemDto> Recent { get; set; } = new();
 }
 
 public sealed class WebPrefsDto
 {
     public string TrackingLevel { get; set; } = WebPrivacy.DefaultLevel;
     public bool AdBlockEnabled { get; set; } = true;
+    public bool KeepWebPageInBackground { get; set; } = true;
     public List<string> FavoriteGames { get; set; } = new();
 }
 
@@ -92,6 +101,23 @@ public sealed partial class AppBridge
         if (state == null) return enabled ? new WebStateDto { Enabled = true } : DisabledWebState();
         var safeUrl = "";
         if (enabled && !string.IsNullOrWhiteSpace(state.Url) && ModuleWebPolicy.IsAllowed(state.Url)) safeUrl = state.Url.Trim();
+        var recent = new List<WebRecentItemDto>();
+        if (enabled && state.Recent != null)
+        {
+            foreach (var item in state.Recent)
+            {
+                if (recent.Count >= 20) break;
+                if (item == null || string.IsNullOrWhiteSpace(item.Url) || !ModuleWebPolicy.IsAllowed(item.Url)) continue;
+                if (!Uri.TryCreate(item.Url.Trim(), UriKind.Absolute, out var u)) continue;
+                if (recent.Any(r => r.Url.Equals(u.AbsoluteUri, StringComparison.OrdinalIgnoreCase))) continue;
+                recent.Add(new WebRecentItemDto
+                {
+                    Url = u.AbsoluteUri,
+                    Title = CleanText(item.Title, 160),
+                    Domain = u.Host
+                });
+            }
+        }
         return new WebStateDto
         {
             Enabled = enabled,
@@ -103,7 +129,8 @@ public sealed partial class AppBridge
             CanGoForward = enabled && state.CanGoForward,
             Loading = enabled && state.Loading,
             Error = enabled ? CleanText(state.Error, 200) : "",
-            BlockedRequests = enabled ? Math.Max(0, state.BlockedRequests) : 0
+            BlockedRequests = enabled ? Math.Max(0, state.BlockedRequests) : 0,
+            Recent = recent
         };
     }
 
@@ -111,6 +138,7 @@ public sealed partial class AppBridge
     {
         TrackingLevel = WebPrivacy.NormalizeLevel(_settings.WebTrackingLevel),
         AdBlockEnabled = _settings.WebAdBlockEnabled,
+        KeepWebPageInBackground = _settings.KeepWebPageInBackground,
         FavoriteGames = WebPrivacy.NormalizeFavoriteKeys(_settings.WebFavoriteGames, _settings.Games.Select(g => g.Key))
     };
 
@@ -139,6 +167,16 @@ public sealed partial class AppBridge
             throw new InvalidOperationException("Parametre adBlockEnabled manquant.");
         _settings.WebTrackingLevel = level;
         _settings.WebAdBlockEnabled = adBlockEnabled;
+        bool keep = _settings.KeepWebPageInBackground;
+        if (a.TryGetProperty("keepWebPageInBackground", out var keepEl))
+        {
+            if (keepEl.ValueKind != JsonValueKind.True && keepEl.ValueKind != JsonValueKind.False)
+                throw new InvalidOperationException("Parametre keepWebPageInBackground invalide.");
+            keep = keepEl.GetBoolean();
+            _settings.KeepWebPageInBackground = keep;
+        }
+        if (!keep && ModuleRegistry.IsEnabled(_settings, ModuleRegistry.WebId))
+            _host.WebRelease();
         Save();
         return BuildState();
     }
@@ -256,7 +294,30 @@ public sealed partial class AppBridge
     private WebStateDto WebHideCommand()
     {
         if (!ModuleRegistry.IsEnabled(_settings, ModuleRegistry.WebId)) return DisabledWebState();
+        if (!_settings.KeepWebPageInBackground)
+        {
+            _host.WebRelease();
+            var released = CurrentModuleWebState();
+            Event("webState", released);
+            return released;
+        }
         var state = SanitizeWebState(_host.WebHide());
+        Event("webState", state);
+        return state;
+    }
+
+    private WebStateDto WebShowCommand()
+    {
+        EnsureWebModuleEnabled();
+        var state = SanitizeWebState(_host.WebShow());
+        Event("webState", state);
+        return state;
+    }
+
+    private WebStateDto WebGoHomeCommand()
+    {
+        EnsureWebModuleEnabled();
+        var state = SanitizeWebState(_host.WebGoHome());
         Event("webState", state);
         return state;
     }
@@ -303,6 +364,12 @@ public sealed partial class AppBridge
             case "webHide":
                 return WebHideCommand();
 
+            case "webShow":
+                return WebShowCommand();
+
+            case "webGoHome":
+                return WebGoHomeCommand();
+
             case "webSetBounds":
                 return WebSetBoundsCommand(a);
 
@@ -320,6 +387,6 @@ public sealed partial class AppBridge
 
     private static bool IsWebCommand(string cmd) => cmd is
         "modulesList" or "setModuleEnabled" or
-        "webState" or "webOpen" or "webNavigate" or "webBack" or "webForward" or "webReload" or "webHide" or "webSetBounds" or
+        "webState" or "webOpen" or "webNavigate" or "webBack" or "webForward" or "webReload" or "webHide" or "webShow" or "webGoHome" or "webSetBounds" or
         "webPrefs" or "webSetFavoriteGame" or "saveWebPrivacy";
 }

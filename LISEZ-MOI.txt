@@ -1,4 +1,4 @@
-﻿KiwiHub 0.20.2 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
+﻿KiwiHub 0.20.3 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -11,6 +11,20 @@ Minecraft : .minecraft\kiwihub-runtimes.json retient les runtimes installes par 
 WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
 Module Web : profil WebView2 separe dans %LOCALAPPDATA%\KiwiHub\WebView2Modules\web (cookies de session conserves pour rester connecte a Nexus Mods ; mots de passe et remplissage automatique desactives).
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
+Telechargements : dossier downloads de KiwiHub (les installeurs EXE detectes y sont conserves, jamais lances automatiquement).
+
+Nouveautés 0.20.3
+-----------------
+- Téléchargements nxm:// : détection du type réel du fichier (ZIP, 7z, RAR, installeur EXE, page HTML, fichier vide, archive invalide ou tronquée).
+- ZIP : installation inchangée. 7z et RAR : pris en charge via SharpCompress, avec liste blanche par loader, refus du zip-slip et des chemins absolus, limite de 20 000 entrées, 512 Mo par fichier, 2 Go au total, 64 Mo de ratio, taux de compression maximal 200 ; archives chiffrées refusées.
+- Installeur EXE (en-tête MZ) : jamais lancé automatiquement. Conservé dans le dossier downloads de KiwiHub ; fenêtre « Installeur détecté » avec nom, taille et SHA256, boutons « Ouvrir le dossier » et « Lancer l'installeur ». Chaque lancement demande une confirmation KiwiHub (Non par défaut). KiwiHub ne sait pas ce que l'installeur modifie : vérifier l'éditeur avant de l'ouvrir.
+- Page HTML, fichier vide ou téléchargement tronqué par rapport au Content-Length annoncé : message « Téléchargement invalide » avec le type détecté et fichier temporaire supprimé. Format inconnu ou archive corrompue : « Format non pris en charge » avec le type détecté.
+- Aucune clé nxm, clé API ou URL signée dans les messages, l'état ou les journaux. Allowlist Nexus inchangée (files.nexus-cdn.com, HTTPS uniquement, redirections refusées).
+- Onglet Web : au changement d'onglet, la page est masquée sans détruire la WebView2 (URL, historique et position conservés), puis restaurée au retour. Réglage « Conserver la page Web en arrière-plan » activé par défaut ; désactivé, le changement d'onglet libère la mémoire et le retour rouvre l'accueil.
+- Onglet Web : section « Pages récentes » de la session (titre et domaine autorisé, 20 entrées maximum, mémoire uniquement, vidée avec la WebView2, jamais persistante). Un clic rouvre la page.
+- Assets Banane Asset Library : nouvelle icône d'application multi-résolutions, badge KiwiHub, mascottes (accueil, absence de jeu, recherche vide) et avatars de secours pour les cartes sans jaquette (thème sombre et vert).
+- Nettoyage du helper de mise à jour : le dossier temporaire est supprimé par une boucle de réessai (20 tentatives, courte pause) pour éviter de laisser un dossier vide dans %TEMP%\KiwiHub\UpdateHelper.
+- Version 0.20.3.
 
 Nouveautes 0.20.2
 -----------------
@@ -325,7 +339,7 @@ Auto-tests
 - --selftest-mc          : 31 OK (Modrinth, CurseForge, dependances, versions).
 - --selftest-games       : 130 OK (detection des jeux, scan, catalogues, filtres).
 - --selftest-scan        : 31 OK (communaute Thunderstore, faux candidats, doublons).
-- --selftest-bridge      : 241 OK (pont UI : etat, profils, lancement, Java, Mod Doctor, corbeille, stats, diagnostic,
+- --selftest-bridge      : 270 OK (pont UI : etat, profils, lancement, Java, Mod Doctor, corbeille, stats, diagnostic,
                             editeur de configs + .bak, packs, assistant de crash, collections, import/export .mrpack
                             valide / hash altere / chemin interdit, pre-telechargement, recherche universelle,
                             versions de loader, apercu de migration, comparaison de profils ; 0.13 : sauvegardes de
@@ -337,15 +351,15 @@ Auto-tests
                             conserves), option autoCheckUpdates desactivee par defaut / persistee, stats et
                             nettoyage du cache WebView2 ; 0.20 : MD5 Thunderstore, MAJ KiwiHub simulees (API, SHA256,
                             liste blanche d'hotes, redirections, notes de version, restauration apres echec,
-                            absence de jeton ; 0.20.1 : liste blanche a 3 hotes (dont release-assets) en egalite stricte, hotes usurpes / http / port inattendu refuses, redirection GitHub suivie, max 5 redirections, restauration apres echec ; 0.20.2 : helper copie dans un dossier temporaire dedie avec chemin et SHA256 verifies, processus reel de remplacement, nettoyage du dossier temporaire, echec -> restauration + relance de l'ancienne version + message clair).
+                            absence de jeton ; 0.20.1 : liste blanche a 3 hotes (dont release-assets) en egalite stricte, hotes usurpes / http / port inattendu refuses, redirection GitHub suivie, max 5 redirections, restauration apres echec ; 0.20.2 : helper copie dans un dossier temporaire dedie avec chemin et SHA256 verifies, processus reel de remplacement, nettoyage du dossier temporaire, echec -> restauration + relance de l'ancienne version + message clair ; 0.20.3 : detection ZIP/7z/RAR/EXE/HTML/vide/inconnu, extraction 7z/RAR, zip-slip et plafond 20 000 entrees, archive corrompue, troncature Content-Length, pipeline nxm simule (ZIP/7z/RAR/HTML/tronque/inconnu), installeur jamais lance automatiquement (dossier downloads, SHA256, alteration, confirmation, lancement unique), aucune fuite de cle ou d'URL signee, conservation de la page Web, pages recentes filtrees et limitees a 20, reglage persiste et liberation memoire).
 - --selftest-minecraft   : 9 OK (versions, Java requis, commandes de lancement, Quick Play).
 - --selftest-java        : 15 OK (correspondances majeur/composant, chemins, SHA-1, manifeste officiel Mojang,
                             installation reelle, detection, Java force, desinstallation refusee hors KiwiHub).
-- Verification E2E sur l'exe local 0.20.2 (mode portable) : parcours existant, onglet Web isole et
-  mises a jour KiwiHub OK (notes de version nettoyees avec lien vers la release, banniere, confirmation
-  d'installation, reglage autoCheckAppUpdates persiste), 0 echec, 0 erreur JS. Test reel du helper en
-  processus separe dans --selftest-bridge (copie temporaire dediee, chemin et SHA256 verifies, remplacement,
-  nettoyage du dossier temporaire, echec -> restauration + relance + message clair).
+- Vérification E2E sur l'exe local 0.20.3 (mode portable) : parcours existant, onglet Web isolé, mises à jour
+  KiwiHub et nouveaux parcours 0.20.3 (installeur jamais lancé automatiquement, conservation de la page Web,
+  pages récentes, XSS) OK, 0 échec, 0 erreur JS. Test réel du helper en processus séparé dans --selftest-bridge
+  (copie temporaire dédiée, chemin et SHA256 vérifiés, remplacement, nettoyage du dossier temporaire,
+  échec -> restauration + relance + message clair).
 - --launch=<jeu>/<profil> : lancement direct sans interface (utilise par le raccourci Bureau).
 
 Minecraft : notes
@@ -382,13 +396,15 @@ Onglets
 7. Reglages           : jeu, Minecraft (version a lancer, pseudo, memoire, Java utilise, arguments JVM, Installer un
                         loader, Migrer ce profil), lancement, general, outils (rapport de diagnostic, corbeille),
                         espace disque & entretien.
-8. Guide              : documentation complete (18 sections, recherche, sommaire, actions directes).
+8. Guide              : documentation complete (21 sections, recherche, sommaire, actions directes).
 
 Securite
 --------
 - HTTPS uniquement, aucun rehost : les mods sont telecharges depuis leurs sources officielles.
 - Cles API CurseForge et Nexus chiffrees par DPAPI dans %APPDATA%\KiwiHub\secrets\ (curseforge.dpapi, nexus.dpapi), jamais en clair dans settings.json, le code, les logs, les captures ou ce fichier.
-- Extraction zip controlee (liste blanche par loader ; protection zip-slip ; anti zip-bomb).
+- Extraction ZIP/7z/RAR contrôlée (liste blanche par loader ; protection zip-slip et chemins absolus ; anti zip-bomb ;
+  20 000 entrées maximum ; 512 Mo par fichier, 2 Go au total ; archives chiffrées refusées). Installeur EXE jamais
+  lancé automatiquement ; confirmation KiwiHub à chaque lancement ; fichier conservé dans downloads.
 - Import .mrpack : SHA-1 / SHA-512 verifies, URL https uniquement, chemins controles, fichiers reserves refuses.
 - Injection dans le dossier du jeu : sauvegarde automatique + manifeste, reversible via Reglages -> Restaurer le dossier du jeu.
 - Les sauvegardes du jeu ne sont jamais touchees.

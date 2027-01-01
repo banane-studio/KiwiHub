@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -20,6 +20,8 @@ public interface IBridgeHost
     bool ConfirmExecutableChange(string? previousExe, string newExe);
     bool ConfirmLaunchArgsChange(string gameName, string previousModdedArgs, string newModdedArgs, string previousVanillaArgs, string newVanillaArgs);
     bool ConfirmNxmTakeover(string currentHandler);
+    bool ConfirmInstallerLaunch(string fileName, string sha256) => false;
+    void LaunchInstaller(string path) { }
 
     // Module Web (navigateur isole, sans pont vers l'UI)
     Task<WebStateDto> WebOpenAsync(string url);
@@ -28,6 +30,9 @@ public interface IBridgeHost
     WebStateDto WebReload();
     void WebSetBounds(double x, double y, double width, double height, double scale);
     WebStateDto WebHide();
+    WebStateDto WebShow() => WebGetState();
+    WebStateDto WebGoHome() => WebHide();
+    void WebRelease() { }
     void WebDisable();
     WebStateDto WebGetState();
     void CloseForUpdate() { }
@@ -361,7 +366,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.20.2";
+    public const string AppVersion = "0.20.3";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -1198,6 +1203,12 @@ public sealed partial class AppBridge
                 if (g != null && !string.IsNullOrWhiteSpace(g.Exe)) SafeOpenFolder(Path.GetDirectoryName(g.Exe) ?? "");
                 return new SimpleResultDto();
             }
+
+            case "openModDownloadsFolder":
+                return OpenModDownloadsFolder();
+
+            case "runPendingInstaller":
+                return RunPendingInstaller();
 
             case "restoreInjection":
             {
