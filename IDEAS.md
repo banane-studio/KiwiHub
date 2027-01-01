@@ -1,5 +1,4 @@
 - Thunderstore ne fournit que du MD5, téléchargement sans vérification de hash (HTTPS + hôte + plafond seulement) ; à revoir.
-- Clé API CurseForge actuellement en clair dans settings.json : à migrer vers DPAPI (comme la clé Nexus), hors périmètre de la version 0.16.
 
 ## Modules (idées pour la suite, non implémentées)
 

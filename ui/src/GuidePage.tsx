@@ -341,7 +341,7 @@ const SECTIONS: GuideSection[] = [
           "**Espace disque & entretien** : tailles du cache des catalogues, du cache WebView2, de la corbeille, des backups d'injection, des profils et du journal ; « Vider le cache des catalogues », « Vider le cache WebView2 » (cache disque du navigateur intégré, sans toucher aux réglages, profils ni localStorage), « Vider la corbeille », « Nettoyer les anciens backups » (le dernier backup par jeu est conservé).",
           "**Mises à jour au démarrage** (Réglages → Général) : option désactivée par défaut ; une fois activée, KiwiHub vérifie silencieusement les mises à jour du profil actif au démarrage et affiche un badge avec le nombre de mises à jour disponibles, sans rien installer et sans télémétrie. Le bouton « Vérifier les mises à jour » reste disponible à tout moment.",
           "**Journal** : %APPDATA%\\KiwiHub\\kiwihub.log (ou KiwiHubData\\kiwihub.log en mode portable).",
-          "**Clé API CurseForge / Nexus Mods** : facultatives, stockées uniquement dans %APPDATA%\\KiwiHub\\settings.json (champs masqués, chiffrement DPAPI pour Nexus), jamais dans les logs ni les captures.",
+          "**Clés API CurseForge / Nexus Mods** : facultatives, chiffrées par DPAPI (utilisateur Windows) dans %APPDATA%\\KiwiHub\\secrets\\ (curseforge.dpapi, nexus.dpapi), jamais en clair dans settings.json, les logs ni les captures. Une ancienne clé CurseForge en clair est migrée automatiquement au démarrage (sauvegarde settings.json.bak).",
           "**Apparence** (Réglages) : thème clair/sombre, densité d'affichage et taille de police ; enregistré localement et appliqué immédiatement."
         ]
       }

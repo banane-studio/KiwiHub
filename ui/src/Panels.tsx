@@ -2243,7 +2243,7 @@ export function SettingsPage(props: {
               <KeyRound size={13} /> Clé API CurseForge
             </div>
             <div className="text-[11.5px] text-muted mt-1 leading-relaxed">
-              Stockée uniquement dans <span className="font-mono text-[11px] text-ink-soft">settings.json</span>, jamais dans les logs ni les captures.
+              Chiffrée par DPAPI (utilisateur Windows) dans <span className="font-mono text-[11px] text-ink-soft">secrets\curseforge.dpapi</span>, jamais en clair dans settings.json ni dans les logs.
               {settings.cfKeySet ? " Une clé est enregistrée." : " Aucune clé enregistrée."}
             </div>
             <div className="flex gap-2 mt-3">

@@ -356,7 +356,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.19.0";
+    public const string AppVersion = "0.19.1";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -396,8 +396,8 @@ public sealed partial class AppBridge
         _host = host;
         _send = send;
         _save = save ?? SettingsStore.Save;
-        // la cle API CurseForge enregistree dans settings.json doit etre active des le demarrage (pas seulement apres saisie)
-        CurseForgeSource.SetApiKey(settings.CurseForgeApiKey);
+        // Cle API CurseForge stockee chiffree par DPAPI (secrets\curseforge.dpapi), jamais dans settings.json.
+        CurseForgeSource.SetApiKey(CurseForgeKeyStore.GetKey());
     }
 
     // -----------------------------------------------------------------------
@@ -1138,8 +1138,10 @@ public sealed partial class AppBridge
                 if (a.TryGetProperty("curseForgeKey", out var keyEl) && keyEl.ValueKind == JsonValueKind.String)
                 {
                     var key = (keyEl.GetString() ?? "").Trim();
-                    _settings.CurseForgeApiKey = key.Length == 0 ? null : key;
-                    CurseForgeSource.SetApiKey(_settings.CurseForgeApiKey);
+                    if (key.Length == 0) CurseForgeKeyStore.Delete();
+                    else CurseForgeKeyStore.Save(key);
+                    _settings.CurseForgeApiKey = null;
+                    CurseForgeSource.SetApiKey(CurseForgeKeyStore.GetKey());
                 }
                 if (a.TryGetProperty("worldBackups", out var wbEl) && (wbEl.ValueKind == JsonValueKind.True || wbEl.ValueKind == JsonValueKind.False))
                     _settings.WorldBackups = wbEl.GetBoolean();
@@ -1358,7 +1360,7 @@ public sealed partial class AppBridge
     {
         AutoScan = _settings.AutoScan,
         AutoCheckUpdates = _settings.AutoCheckUpdates,
-        CfKeySet = !string.IsNullOrWhiteSpace(_settings.CurseForgeApiKey),
+        CfKeySet = CurseForgeKeyStore.HasKey,
         NexusKeySet = NexusKeyStore.HasKey,
         NexusKeyState = _nexusKeyState,
         NexusDownloadMode = _nexusDownloadMode,

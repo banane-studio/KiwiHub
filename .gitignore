@@ -7,6 +7,9 @@ ui/dist/
 *.exe
 *.log
 *.user
+*.bak
+*.dpapi
+secrets/
 settings*.json
 
 # Captures retirees du suivi (chemins personnels)
