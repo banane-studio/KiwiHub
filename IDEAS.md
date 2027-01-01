@@ -1,4 +1,5 @@
-- Thunderstore ne fournit que du MD5, téléchargement sans vérification de hash (HTTPS + hôte + plafond seulement) ; à revoir.
+- Thunderstore : le MD5 fourni par l'API (ou l'ETag du CDN) est vérifié depuis la 0.20.0 ; un hash différent refuse le téléchargement et supprime le temporaire. Limite : MD5 = intégrité, pas authenticité, et l'absence de MD5 n'empêche pas le téléchargement (HTTPS + hôte + plafond). Une signature éditeur des paquets serait nécessaire pour l'authenticité.
+- Mises à jour KiwiHub : la liste blanche stricte des assets (`github.com`, `objects.githubusercontent.com`) refuse une redirection de GitHub vers `release-assets.githubusercontent.com` ; à revoir si GitHub généralise cet hôte. La signature de l'exécutable reste optionnelle (signtool si certificat fourni par l'environnement de publication).
 
 ## Modules (idées pour la suite, non implémentées)
 

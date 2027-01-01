@@ -52,6 +52,9 @@ export interface GameInfo {
 export interface SettingsInfo {
   autoScan: boolean;
   autoCheckUpdates: boolean;
+  autoCheckAppUpdates: boolean;
+  lastSeenAppNotesVersion: string | null;
+  lastAppUpdateCheckUtc: string | null;
   cfKeySet: boolean;
   nexusKeySet: boolean;
   nexusKeyState: string;
@@ -115,6 +118,19 @@ export interface AppState {
   settings: SettingsInfo;
   modules: ModuleInfo[];
   webPrefs: WebPrefs;
+  releaseNotes: string;
+}
+
+export interface AppUpdateInfo {
+  checked: boolean;
+  available: boolean;
+  latestVersion: string | null;
+  notes: string;
+  assetName: string;
+  assetSize: number;
+  downloadable: boolean;
+  downloaded: boolean;
+  message: string;
 }
 
 export interface CatalogItem {

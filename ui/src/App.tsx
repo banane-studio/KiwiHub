@@ -30,7 +30,7 @@ import {
   UserRound
 } from "lucide-react";
 import { call, hasHost, on } from "./bridge";
-import type { AppState, CatalogPayload, CatalogSearchRequest, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmResult, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
+import type { AppState, AppUpdateInfo, CatalogPayload, CatalogSearchRequest, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmResult, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
 import CatalogPage from "./CatalogPage";
 import GameConsole from "./GameConsole";
 import GuidePage from "./GuidePage";
@@ -38,7 +38,7 @@ import WebPage from "./WebPage";
 import { GamesCatalogPage, InstalledPage, JavaPage, LocalPage, ModulesSettingsCard, ProfilesPage, SettingsPage } from "./Panels";
 import { GlobalSearchModal, WorldsModal } from "./ToolModals";
 import { CommandPalette, ConfirmModal, GameEditModal, ProgressCard, PromptModal, ScanModal, Toasts, type PaletteItem, type ScanUiState, type ToastItem } from "./Dialogs";
-import { EmptyState, Modal, PoseImg, Spinner, cn, external, fmtNum, modKey } from "./lib";
+import { EmptyState, Markdown, Modal, PoseImg, Spinner, cn, external, fmtNum, modKey } from "./lib";
 
 function applyAppearance() {
   try {
@@ -229,6 +229,12 @@ export default function App() {
   const [mcWorlds, setMcWorlds] = useState<McWorld[]>([]);
   const [worldsOpen, setWorldsOpen] = useState(false);
   const [onboarding, setOnboarding] = useState(false);
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [showAppNotes, setShowAppNotes] = useState(false);
+  const [showUpdateNotes, setShowUpdateNotes] = useState(false);
+  const [showInstallUpdate, setShowInstallUpdate] = useState(false);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const stoppingRef = useRef(false);
   const lastExitRef = useRef<number | null>(null);
 
@@ -406,6 +412,14 @@ export default function App() {
         if (cancelled) return;
         setState(s);
         if (s.settings.autoScan) void startScanRef.current(false, false);
+        if (s.releaseNotes && s.settings.lastSeenAppNotesVersion !== s.version) setShowAppNotes(true);
+        if (s.settings.autoCheckAppUpdates) {
+          void call<AppUpdateInfo>("checkAppUpdate", { auto: true })
+            .then((u) => {
+              if (!cancelled && u?.available) setAppUpdate(u);
+            })
+            .catch(() => {});
+        }
         try {
           if (!window.localStorage.getItem("kiwi.onboarded.v1")) setOnboarding(true);
         } catch {
@@ -960,10 +974,11 @@ export default function App() {
 
   // Reglages
   const saveGeneral = useCallback(
-    async (autoScan: boolean, cfKey?: string, autoCheckUpdates?: boolean) => {
+    async (autoScan: boolean, cfKey?: string, autoCheckUpdates?: boolean, autoCheckAppUpdates?: boolean) => {
       const args: any = { autoScan };
       if (cfKey !== undefined) args.curseForgeKey = cfKey;
       if (autoCheckUpdates !== undefined) args.autoCheckUpdates = autoCheckUpdates;
+      if (autoCheckAppUpdates !== undefined) args.autoCheckAppUpdates = autoCheckAppUpdates;
       try {
         const s = await call<AppState>("saveSettings", args);
         setState(s);
@@ -975,6 +990,48 @@ export default function App() {
     },
     [toast]
   );
+
+  const closeAppNotes = useCallback(async () => {
+    setShowAppNotes(false);
+    try {
+      const s = await call<AppState>("markAppNotesSeen");
+      setState(s);
+    } catch {
+      /* la modale reste fermee ; elle sera reproposee au prochain lancement */
+    }
+  }, []);
+
+  const downloadAppUpdate = useCallback(async () => {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    setUpdateError(null);
+    try {
+      const u = await call<AppUpdateInfo>("downloadAppUpdate");
+      setAppUpdate(u);
+      setShowInstallUpdate(true);
+    } catch (e: any) {
+      const msg = e?.message ?? String(e);
+      setUpdateError(msg);
+      toast("error", "Mise à jour non téléchargée", msg);
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, [toast, updateBusy]);
+
+  const installAppUpdate = useCallback(async () => {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    try {
+      await call("applyAppUpdate");
+      toast("info", "Installation en cours", "KiwiHub va se fermer puis redémarrer.");
+    } catch (e: any) {
+      setShowInstallUpdate(false);
+      setUpdateError(e?.message ?? String(e));
+      toast("error", "Installation impossible", e?.message);
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, [toast, updateBusy]);
 
   const saveGameAdvanced = useCallback(
     async (fields: { launchModdedArgs: string; launchVanillaArgs: string; steamAppId: number | null; steamMode: number; profileRoot: string }): Promise<boolean> => {
@@ -1522,6 +1579,31 @@ export default function App() {
         </header>
 
         <main className="flex-1 min-h-0 overflow-y-auto px-7 py-5">
+          {appUpdate?.available && (
+            <div data-update-banner className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-card px-4 py-2.5 text-[12.5px]">
+              <RefreshCw size={14} className="text-accent shrink-0" />
+              <span className="font-semibold whitespace-nowrap">Version {appUpdate.latestVersion} disponible</span>
+              {!appUpdate.downloadable && appUpdate.message && <span className="text-muted min-w-0 flex-1">{appUpdate.message}</span>}
+              <span className="flex-1" />
+              <button type="button" className="btn btn-ghost !py-1 !px-2.5" data-action="update-notes" onClick={() => setShowUpdateNotes(true)}>
+                Voir les notes
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary !py-1 !px-2.5"
+                data-action="download-update"
+                disabled={updateBusy || !appUpdate.downloadable}
+                onClick={() => void downloadAppUpdate()}
+              >
+                {updateBusy ? "Traitement…" : "Télécharger et installer"}
+              </button>
+            </div>
+          )}
+          {updateError && (
+            <div data-update-error className="mb-4 rounded-xl border border-danger/40 bg-danger/10 px-4 py-2.5 text-[12px] text-danger">
+              {updateError}
+            </div>
+          )}
           {page === "discover" &&
             (game ? (
               <>
@@ -1781,6 +1863,67 @@ export default function App() {
           onCancel={() => !confirmBusy && setConfirm(null)}
           onConfirm={() => void runConfirm()}
         />
+      )}
+
+      {showAppNotes && state?.releaseNotes && (
+        <Modal
+          title={`Nouveautés de KiwiHub ${state.version}`}
+          width={680}
+          onClose={() => void closeAppNotes()}
+          footer={
+            <button type="button" className="btn btn-primary" data-action="close-app-notes" onClick={() => void closeAppNotes()}>
+              Fermer
+            </button>
+          }
+        >
+          <div data-app-notes className="text-[12.5px] leading-relaxed max-h-[60vh] overflow-y-auto pr-1">
+            <Markdown markdown={state.releaseNotes} />
+          </div>
+        </Modal>
+      )}
+
+      {showUpdateNotes && appUpdate && (
+        <Modal
+          title={`Nouveautés de KiwiHub ${appUpdate.latestVersion ?? ""}`}
+          width={680}
+          onClose={() => setShowUpdateNotes(false)}
+          footer={
+            <button type="button" className="btn btn-primary" onClick={() => setShowUpdateNotes(false)}>
+              Fermer
+            </button>
+          }
+        >
+          <div data-update-notes className="text-[12.5px] leading-relaxed max-h-[60vh] overflow-y-auto pr-1">
+            <Markdown markdown={appUpdate.notes || "Aucune note de version fournie."} />
+          </div>
+        </Modal>
+      )}
+
+      {showInstallUpdate && appUpdate && (
+        <Modal
+          title={`Installer KiwiHub ${appUpdate.latestVersion ?? ""}`}
+          width={520}
+          onClose={() => !updateBusy && setShowInstallUpdate(false)}
+          footer={
+            <>
+              <button type="button" className="btn btn-ghost" disabled={updateBusy} onClick={() => setShowInstallUpdate(false)}>
+                Plus tard
+              </button>
+              <button type="button" className="btn btn-primary" data-action="confirm-install-update" disabled={updateBusy} onClick={() => void installAppUpdate()}>
+                {updateBusy ? "Installation…" : "Installer et redémarrer"}
+              </button>
+            </>
+          }
+        >
+          <div data-install-update className="text-[12.5px] leading-relaxed space-y-2">
+            <p>
+              Le fichier <span className="font-mono">KiwiHub.exe</span> a été téléchargé et son empreinte SHA256 vérifiée.
+            </p>
+            <p className="text-muted">
+              KiwiHub va se fermer, remplacer son exécutable (l'ancienne version est conservée dans <span className="font-mono">KiwiHub.exe.old</span>) puis redémarrer. Tes profils, tes mods et tes réglages ne sont pas modifiés.
+            </p>
+          </div>
+        </Modal>
       )}
 
       {paletteOpen && !gameEdit && !prompt && !confirm && !scan.open && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} onRun={runPalette} />}

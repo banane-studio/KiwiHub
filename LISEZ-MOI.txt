@@ -1,4 +1,4 @@
-﻿KiwiHub 0.19.1 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
+﻿KiwiHub 0.20.0 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -11,6 +11,24 @@ Minecraft : .minecraft\kiwihub-runtimes.json retient les runtimes installes par 
 WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
 Module Web : profil WebView2 separe dans %LOCALAPPDATA%\KiwiHub\WebView2Modules\web (cookies de session conserves pour rester connecte a Nexus Mods ; mots de passe et remplissage automatique desactives).
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
+
+Nouveautes 0.20.0
+-----------------
+- Mises a jour de KiwiHub via l'API publique GitHub Releases (canal stable uniquement, sans jeton) : verification
+  silencieuse au demarrage, desactivable dans Reglages > General, au plus une fois par 24 h ; reseau indisponible = silence.
+- Banniere discrete « Version X disponible » avec « Voir les notes » (Markdown nettoye) et « Telecharger et installer ».
+  Aucune installation silencieuse : l'utilisateur confirme toujours l'installation et la relance.
+- Notes de version affichees une seule fois au premier lancement, fermables, mémorisées dans les reglages.
+- Telechargement de l'asset KiwiHub.exe : HTTPS uniquement, hotes autorises github.com et objects.githubusercontent.com,
+  toute redirection vers un autre hote refusee, plafond 256 Mo, SHA256 obligatoire comparé au champ digest de l'asset.
+- Remplacement : sauvegarde KiwiHub.exe.old, nouvel exe a cote, processus auxiliaire apres fermeture de KiwiHub, relance
+  proposee ; en cas d'echec l'ancienne version est restauree. Reglages, profils et donnees utilisateur inchanges.
+- Thunderstore : verification du MD5 quand l'API ou l'ETag du CDN le fournit (cache verifie, sidecar .md5) ; hash different =
+  refus clair et temporaire supprime. MD5 = integrite, pas authenticite.
+- Signature optionnelle via signtool si KIWIHUB_SIGN_CERT / KIWIHUB_SIGN_PASSWORD sont fournis ; sinon executable non signe :
+  SmartScreen peut afficher un avertissement.
+- Limite connue : une redirection GitHub vers release-assets.githubusercontent.com est refusee par la liste blanche stricte.
+- Version 0.20.0.
 
 Nouveautes 0.19.1
 -----------------
@@ -280,7 +298,7 @@ Auto-tests
 - --selftest-mc          : 23 OK (Modrinth, CurseForge, dependances, versions).
 - --selftest-games       : 130 OK (detection des jeux, scan, catalogues, filtres).
 - --selftest-scan        : 37 OK (communaute Thunderstore, faux candidats, doublons).
-- --selftest-bridge      : 86 OK (pont UI : etat, profils, lancement, Java, Mod Doctor, corbeille, stats, diagnostic,
+- --selftest-bridge      : 228 OK (pont UI : etat, profils, lancement, Java, Mod Doctor, corbeille, stats, diagnostic,
                             editeur de configs + .bak, packs, assistant de crash, collections, import/export .mrpack
                             valide / hash altere / chemin interdit, pre-telechargement, recherche universelle,
                             versions de loader, apercu de migration, comparaison de profils ; 0.13 : sauvegardes de
@@ -290,7 +308,9 @@ Auto-tests
                             loaders Unity BepInExPack ; 0.15 : conflits Mod Doctor (fichier DLL/jar partage +
                             doublon d'identifiant, desactivation manuelle ciblee disable:<index>, fichiers partages
                             conserves), option autoCheckUpdates desactivee par defaut / persistee, stats et
-                            nettoyage du cache WebView2).
+                            nettoyage du cache WebView2 ; 0.20 : MD5 Thunderstore, MAJ KiwiHub simulees (API, SHA256,
+                            liste blanche d'hotes, redirections, notes de version, restauration apres echec,
+                            absence de jeton).
 - --selftest-minecraft   : 9 OK (versions, Java requis, commandes de lancement, Quick Play).
 - --selftest-java        : 13 OK (correspondances majeur/composant, chemins, SHA-1, manifeste officiel Mojang,
                             installation reelle, detection, Java force, desinstallation refusee hors KiwiHub).
