@@ -1,4 +1,4 @@
-﻿KiwiHub 0.19 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
+﻿KiwiHub 0.19.1 - plateforme de modding multi-jeux (Thunderstore, Modrinth, CurseForge, Nexus Mods, Minecraft Java)
 =====================================================================================================
 
 Prerequis : Windows 10/11 x64 avec Microsoft Edge WebView2 Runtime (present par defaut sur Windows 11 et avec Edge).
@@ -6,11 +6,18 @@ Lancer : double-clic sur KiwiHub.exe (dans dist\). Rien d'autre a installer : le
 Minecraft : Java 8 (1.7.10-1.16.5), Java 16 (1.17), Java 17 (1.18-1.20.4), Java 21 (1.20.5-1.21.x) ou Java 25 (26.x)
 selon la version a lancer ; KiwiHub detecte les runtimes Mojang (.minecraft\runtime) et les JDK/JRE systeme, et installe
 en un clic les runtimes officiels Mojang manquants depuis l'onglet Java.
-Donnees : %APPDATA%\KiwiHub\ (settings.json, secrets\nexus.dpapi chiffre DPAPI, cache\, backups\, profiles\, trash\, kiwihub.log).
+Donnees : %APPDATA%\KiwiHub\ (settings.json, secrets\nexus.dpapi et secrets\curseforge.dpapi chiffres DPAPI, cache\, backups\, profiles\, trash\, kiwihub.log).
 Minecraft : .minecraft\kiwihub-runtimes.json retient les runtimes installes par KiwiHub ; .minecraft\runtime partage avec le launcher officiel.
 WebView2 stocke son cache dans %LOCALAPPDATA%\KiwiHub\WebView2.
 Module Web : profil WebView2 separe dans %LOCALAPPDATA%\KiwiHub\WebView2Modules\web (cookies de session conserves pour rester connecte a Nexus Mods ; mots de passe et remplissage automatique desactives).
 Mode portable : fichier vide "portable.txt" a cote de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) -> donnees dans KiwiHubData\.
+
+Nouveautes 0.19.1
+-----------------
+- Cle API CurseForge : chiffrement DPAPI (utilisateur Windows) dans %APPDATA%\KiwiHub\secrets\curseforge.dpapi, comme la cle Nexus ; plus aucune ecriture en clair dans settings.json.
+- Migration automatique et idempotente des anciennes cles CurseForge en clair : sauvegarde settings.json.bak dans le meme dossier, cle chiffree puis retiree de settings.json, jamais journalisee.
+- Documentation : retrait des references aux captures retirees du depot (aucun fichier supprime).
+- Version 0.19.1.
 
 Nouveautes 0.19
 ---------------
@@ -331,7 +338,7 @@ Onglets
 Securite
 --------
 - HTTPS uniquement, aucun rehost : les mods sont telecharges depuis leurs sources officielles.
-- Cle API CurseForge stockee uniquement dans %APPDATA%\KiwiHub\settings.json (champ masque), jamais dans le code, les logs, les captures ou ce fichier.
+- Cles API CurseForge et Nexus chiffrees par DPAPI dans %APPDATA%\KiwiHub\secrets\ (curseforge.dpapi, nexus.dpapi), jamais en clair dans settings.json, le code, les logs, les captures ou ce fichier.
 - Extraction zip controlee (liste blanche par loader ; protection zip-slip ; anti zip-bomb).
 - Import .mrpack : SHA-1 / SHA-512 verifies, URL https uniquement, chemins controles, fichiers reserves refuses.
 - Injection dans le dossier du jeu : sauvegarde automatique + manifeste, reversible via Reglages -> Restaurer le dossier du jeu.

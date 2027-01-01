@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 namespace KiwiHub;
 
@@ -61,11 +62,33 @@ public static class AppPaths
 
 public static class SettingsStore
 {
-    private static readonly JsonSerializerOptions Options = new()
+    private static readonly JsonSerializerOptions Options = CreateOptions();
+
+    private static JsonSerializerOptions CreateOptions()
     {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true
-    };
+        var options = new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            PropertyNameCaseInsensitive = true
+        };
+        // Ancien champ en clair conserve uniquement en lecture pour la migration DPAPI ; jamais reserialise.
+        options.TypeInfoResolver = new DefaultJsonTypeInfoResolver
+        {
+            Modifiers =
+            {
+                static typeInfo =>
+                {
+                    if (typeInfo.Type != typeof(AppSettings)) return;
+                    foreach (var property in typeInfo.Properties)
+                    {
+                        if (string.Equals(property.Name, "CurseForgeApiKey", StringComparison.OrdinalIgnoreCase))
+                            property.ShouldSerialize = static (_, _) => false;
+                    }
+                }
+            }
+        };
+        return options;
+    }
 
     public static AppSettings Load()
     {
@@ -100,7 +123,9 @@ public static class SettingsStore
                 var loaded = JsonSerializer.Deserialize<AppSettings>(json, Options);
                 if (loaded is { Games.Count: > 0 })
                 {
-                    if (Migrate(loaded)) Save(loaded);
+                    bool keyChanged = MigrateCurseForgeKey(loaded, out bool keyMigrationFailed);
+                    bool changed = Migrate(loaded);
+                    if ((changed || keyChanged) && !keyMigrationFailed) Save(loaded);
                     return loaded;
                 }
             }
@@ -113,6 +138,35 @@ public static class SettingsStore
         var settings = CreateDefault();
         Save(settings);
         return settings;
+    }
+
+    /// <summary>Chiffre une ancienne cle CurseForge en clair (DPAPI) apres sauvegarde settings.json.bak, puis retire la valeur du fichier. Idempotent.</summary>
+    private static bool MigrateCurseForgeKey(AppSettings s, out bool failed)
+    {
+        failed = false;
+        var legacy = (s.CurseForgeApiKey ?? "").Trim();
+        if (legacy.Length == 0)
+        {
+            if (s.CurseForgeApiKey == null) return false;
+            s.CurseForgeApiKey = null;
+            return true;
+        }
+        try
+        {
+            if (File.Exists(AppPaths.SettingsFile))
+                File.Copy(AppPaths.SettingsFile, AppPaths.SettingsFile + ".bak", true);
+            CurseForgeKeyStore.Save(legacy);
+            s.CurseForgeApiKey = null;
+            AppPaths.Log("Migration settings.json : cle API CurseForge chiffree (DPAPI), sauvegarde settings.json.bak, valeur en clair retiree.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            s.CurseForgeApiKey = null;
+            failed = true;
+            AppPaths.Log("Migration cle API CurseForge impossible (DPAPI) : " + ex.GetType().Name);
+            return false;
+        }
     }
 
     private static bool Migrate(AppSettings s)
@@ -671,7 +725,7 @@ public static class SelfTest
         sb.AppendLine("sources: " + string.Join(", ", ModSources.All.Select(s => s.Id)));
         sb.AppendLine($"scan: auto={settings.AutoScan} caches={settings.ScanCache.Count} ignores={settings.ScanIgnored.Count} dernierScanProfond={(settings.LastDeepScanUtc?.ToString("u") ?? "jamais")} favoris={settings.Favorites.Count}");
         if (settings.Favorites.Count > 0) sb.AppendLine("  favoris: " + string.Join(", ", settings.Favorites));
-        sb.AppendLine("CurseForge cle API: " + (string.IsNullOrWhiteSpace(settings.CurseForgeApiKey) ? "absente" : "presente (masquee)"));
+        sb.AppendLine("CurseForge cle API: " + (CurseForgeKeyStore.HasKey ? "presente (masquee, DPAPI)" : "absente"));
         sb.AppendLine("RESULTAT : SUCCES");
         var text = sb.ToString();
         Console.Write(text);
@@ -1174,7 +1228,7 @@ public static class SelfTest
         }
         finally
         {
-            CurseForgeSource.SetApiKey(settings.CurseForgeApiKey);
+            CurseForgeSource.SetApiKey(CurseForgeKeyStore.GetKey());
             try { if (Directory.Exists(profile)) Directory.Delete(profile, true); } catch { }
             try { if (Directory.Exists(imported)) Directory.Delete(imported, true); } catch { }
             try { if (Directory.Exists(hardenedTmp)) Directory.Delete(hardenedTmp, true); } catch { }
@@ -1520,12 +1574,12 @@ public static class SelfTest
             var sMono = new DetectedGame { Name = "Unity Mono", Exe = monoExe, Source = "disk", Engine = "Unity", Backend = "Mono", SuggestedLoader = Loaders.BepInExMono.Id, Community = "communaute-a", RealMods = 12 };
             var sMono2 = new DetectedGame { Name = "Unity Mono", Exe = @"G:\copie\UnityMono.exe", Source = "disk", Engine = "Unity", Backend = "Mono", SuggestedLoader = Loaders.BepInExMono.Id, Community = "communaute-a", RealMods = 12 };
             var sSteam = new DetectedGame { Name = "Unity Mono", Exe = @"C:\Steam\UnityMono.exe", Source = "steam", Engine = "Unity", Backend = "Mono", SuggestedLoader = Loaders.BepInExMono.Id, Community = "communaute-a", RealMods = 12 };
-            var sFew = new DetectedGame { Name = "Peu De Mods", Exe = @"F:\x\PeuDeMods.exe", Engine = "Unity", Backend = "IL2CPP", SuggestedLoader = Loaders.MelonLoader.Id, Community = "communaute-faible", RealMods = 1 };
-            var sNoCat = new DetectedGame { Name = "Sans Catalogue", Exe = @"F:\x\SansCatalogue.exe", Engine = "Unity", SuggestedLoader = Loaders.BepInExMono.Id, Community = "" };
-            var sAc = new DetectedGame { Name = "AntiCheat", Exe = @"F:\x\AntiCheat.exe", Engine = "Unity", SuggestedLoader = Loaders.BepInExIL2CPP.Id, Community = "communaute-b", AntiCheat = "Easy Anti-Cheat" };
+            var sFew = new DetectedGame { Name = "Peu De Mods", Exe = @"C:\Jeux\Tests\PeuDeMods.exe", Engine = "Unity", Backend = "IL2CPP", SuggestedLoader = Loaders.MelonLoader.Id, Community = "communaute-faible", RealMods = 1 };
+            var sNoCat = new DetectedGame { Name = "Sans Catalogue", Exe = @"C:\Jeux\Tests\SansCatalogue.exe", Engine = "Unity", SuggestedLoader = Loaders.BepInExMono.Id, Community = "" };
+            var sAc = new DetectedGame { Name = "AntiCheat", Exe = @"C:\Jeux\Tests\AntiCheat.exe", Engine = "Unity", SuggestedLoader = Loaders.BepInExIL2CPP.Id, Community = "communaute-b", AntiCheat = "Easy Anti-Cheat" };
             var sUnreal = new DetectedGame { Name = "UnrealGame", Exe = unrealExe, Engine = "Unreal", SuggestedLoader = Loaders.None.Id, Community = "bigfoot" };
             var sMc = new DetectedGame { Name = "Minecraft", Exe = monoExe, Kind = "minecraft", Engine = "Minecraft", SuggestedLoader = Loaders.MinecraftMods.Id };
-            var sExisting = new DetectedGame { Name = "Deja Configure", Exe = @"F:\x\DejaConfigure.exe", Engine = "Unity", SuggestedLoader = Loaders.BepInExMono.Id, Community = "communaute-c" };
+            var sExisting = new DetectedGame { Name = "Deja Configure", Exe = @"C:\Jeux\Tests\DejaConfigure.exe", Engine = "Unity", SuggestedLoader = Loaders.BepInExMono.Id, Community = "communaute-c" };
             var groups = GameScanner.SelectModdableCandidates(new List<DetectedGame> { sMono, sMono2, sSteam, sFew, sNoCat, sAc, sUnreal, sMc, sExisting },
                 new[] { new GameConfig { Key = "deja", Name = "Deja Configure", Community = "communaute-c" } });
             var gMono = groups.FirstOrDefault(g => g.Game.Community == "communaute-a");
@@ -1595,7 +1649,7 @@ public static class SelfTest
                     s1 == null ? "absent" : $"{s1.Community} / {s1.SuggestedLoader}");
                 var realGroups = GameScanner.SelectModdableCandidates(realCands, Array.Empty<GameConfig>());
                 var insideLookup = await ThunderstoreSource.LookupCommunityAsync("inside-the-backrooms");
-                var insideCand = new DetectedGame { Name = "Inside the Backrooms", Exe = @"F:\x\InsideTheBackrooms.exe", Engine = "Unity", Backend = "IL2CPP", SuggestedLoader = Loaders.MelonLoader.Id, Community = "inside-the-backrooms", RealMods = insideLookup.RealMods };
+                var insideCand = new DetectedGame { Name = "Inside the Backrooms", Exe = @"C:\Jeux\Tests\InsideTheBackrooms.exe", Engine = "Unity", Backend = "IL2CPP", SuggestedLoader = Loaders.MelonLoader.Id, Community = "inside-the-backrooms", RealMods = insideLookup.RealMods };
                 var insideGroups = GameScanner.SelectModdableCandidates(new List<DetectedGame> { insideCand }, Array.Empty<GameConfig>());
                 Check(sb, ref errors, "reel : communautes trop pauvres exclues (Inside the Backrooms : 4 paquets dont 1 seul mod)",
                     insideLookup.Ok && insideLookup.Count <= 6 && insideLookup.RealMods <= 2 && insideGroups.Count == 0
@@ -1740,9 +1794,57 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.19.0, 1 jeu, aucun profil", Str(st, "version") == "0.19.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.19.1, 1 jeu, aucun profil", Str(st, "version") == "0.19.1" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
+
+            // --- Cle API CurseForge : migration DPAPI, sauvegarde, idempotence, aucun secret en clair ---
+            {
+                const string cfLegacySecret = "cf-legacy-secret-migration-0191";
+                CurseForgeKeyStore.ResetCacheForTests();
+                CurseForgeKeyStore.Delete();
+                var legacyPath = AppPaths.SettingsFile;
+                var legacyJson = JsonSerializer.Serialize(new { Version = 3, Games = copy.Games, CurseForgeApiKey = cfLegacySecret });
+                File.WriteAllText(legacyPath, legacyJson, Encoding.UTF8);
+                var migrated = SettingsStore.Load();
+                string settingsRaw = File.ReadAllText(legacyPath, Encoding.UTF8);
+                string backupPath = legacyPath + ".bak";
+                string backupRaw = File.Exists(backupPath) ? File.ReadAllText(backupPath, Encoding.UTF8) : "";
+                string cfKeyFile = Path.Combine(AppPaths.Root, "secrets", "curseforge.dpapi");
+                bool cfEncrypted = File.Exists(cfKeyFile) && !Encoding.UTF8.GetString(File.ReadAllBytes(cfKeyFile)).Contains(cfLegacySecret, StringComparison.Ordinal);
+                CurseForgeKeyStore.ResetCacheForTests();
+                bool cfRoundTrip = CurseForgeKeyStore.GetKey() == cfLegacySecret;
+                DateTime backupStamp = File.Exists(backupPath) ? File.GetLastWriteTimeUtc(backupPath) : DateTime.MinValue;
+                var again = SettingsStore.Load();
+                bool cfIdempotent = again.CurseForgeApiKey == null && CurseForgeKeyStore.GetKey() == cfLegacySecret
+                    && File.Exists(backupPath) && File.GetLastWriteTimeUtc(backupPath) == backupStamp
+                    && !File.ReadAllText(legacyPath, Encoding.UTF8).Contains(cfLegacySecret, StringComparison.Ordinal);
+                Check(sb, ref errors, "CurseForge migration cle en clair -> DPAPI + settings.json.bak, champ retire, idempotente",
+                    migrated.CurseForgeApiKey == null && cfEncrypted && cfRoundTrip && cfIdempotent
+                    && backupRaw.Contains(cfLegacySecret, StringComparison.Ordinal)
+                    && !settingsRaw.Contains(cfLegacySecret, StringComparison.Ordinal)
+                    && !settingsRaw.Contains("CurseForgeApiKey", StringComparison.OrdinalIgnoreCase),
+                    $"chiffre={cfEncrypted} allerRetour={cfRoundTrip} idempotente={cfIdempotent}");
+                bool logLeakMigr = File.Exists(AppPaths.LogFile) && File.ReadAllText(AppPaths.LogFile).Contains(cfLegacySecret, StringComparison.Ordinal);
+                Check(sb, ref errors, "CurseForge migration : aucune cle dans les logs", !logLeakMigr);
+                const string cfRuntimeSecret = "cf-runtime-secret-bridge-0191";
+                var savedState = await RawCall("saveSettings", new { curseForgeKey = cfRuntimeSecret });
+                string cfLogRaw = File.Exists(AppPaths.LogFile) ? File.ReadAllText(AppPaths.LogFile) : "";
+                bool runtimeOk = CurseForgeKeyStore.GetKey() == cfRuntimeSecret && savedState.Contains("\"cfKeySet\":true", StringComparison.Ordinal)
+                    && !savedState.Contains(cfRuntimeSecret, StringComparison.Ordinal) && !cfLogRaw.Contains(cfRuntimeSecret, StringComparison.Ordinal);
+                string clearProbeValue = "valeur-sonde-" + "0191";
+                var clearProbe = new AppSettings { Games = copy.Games, CurseForgeApiKey = clearProbeValue };
+                SettingsStore.Save(clearProbe);
+                string probeRaw = File.ReadAllText(AppPaths.SettingsFile, Encoding.UTF8);
+                bool saveNeverClear = !probeRaw.Contains(clearProbeValue, StringComparison.Ordinal)
+                    && !probeRaw.Contains("CurseForgeApiKey", StringComparison.OrdinalIgnoreCase);
+                Check(sb, ref errors, "CurseForge : cle runtime via DPAPI, etat sans secret, Save n'ecrit jamais en clair",
+                    runtimeOk && saveNeverClear, $"runtime={runtimeOk} saveSansClair={saveNeverClear}");
+                CurseForgeSource.SetApiKey("");
+                CurseForgeKeyStore.Delete();
+                CurseForgeKeyStore.ResetCacheForTests();
+                try { File.Delete(legacyPath); File.Delete(backupPath); } catch { }
+            }
 
             // --- Cadre de modules + module Web (testes sans WebView2 reel) ---
             var webModule = st.GetProperty("modules").EnumerateArray().FirstOrDefault(m => Str(m, "id") == "web");
@@ -1750,7 +1852,7 @@ public static class SelfTest
                 ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
             Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
                 webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
-                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.19.0" && Str(webModule, "entry") == "web" &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.19.1" && Str(webModule, "entry") == "web" &&
                 webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
                 webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
                 webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
@@ -3214,7 +3316,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.19.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.19"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.19.1" && (s.Ua ?? "").StartsWith("KiwiHub/0.19"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 
@@ -3405,7 +3507,7 @@ public static class SelfTest
                 }
                 {
                     bool hadCfKey = CurseForgeSource.HasApiKey;
-                    string savedCfKey = copy.CurseForgeApiKey ?? "";
+                    string savedCfKey = CurseForgeKeyStore.GetKey() ?? "";
                     CurseForgeSource.SetApiKey("");
                     string cfNoKey = "";
                     try { await new CurseForgeSource((req, _) => Task.FromResult(NResp("{}"))).SearchAsync(mcCfGame, new CatalogSearchRequest { Query = "jei" }); } catch (Exception ex) { cfNoKey = ex.Message; }
@@ -3505,7 +3607,7 @@ public static class SelfTest
                 {
                     // Recherche universelle : une source en erreur ou sans cle n'empeche pas les autres groupes (simule, sans reseau)
                     bool previousCf = CurseForgeSource.HasApiKey;
-                    string previousCfKey = copy.CurseForgeApiKey ?? "";
+                    string previousCfKey = CurseForgeKeyStore.GetKey() ?? "";
                     {
                         var mcKey = "";
                         try
