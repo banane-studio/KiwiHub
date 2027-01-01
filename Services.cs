@@ -1796,7 +1796,7 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.20.1, 1 jeu, aucun profil", Str(st, "version") == "0.20.1" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.20.2, 1 jeu, aucun profil", Str(st, "version") == "0.20.2" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
 
@@ -1854,7 +1854,7 @@ public static class SelfTest
                 ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
             Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
                 webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
-                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.20.1" && Str(webModule, "entry") == "web" &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.20.2" && Str(webModule, "entry") == "web" &&
                 webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
                 webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
                 webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
@@ -3318,7 +3318,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.20.1" && (s.Ua ?? "").StartsWith("KiwiHub/0.20"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.20.2" && (s.Ua ?? "").StartsWith("KiwiHub/0.20"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 
@@ -4082,6 +4082,99 @@ public static class SelfTest
                 Check(sb, ref errors, "MAJ helper : SHA256 invalide -> remplacement annule, code d'erreur, cible inchangee",
                     h2Rc == 4 && File.ReadAllText(h2Target) == "ancienne-version-2" && File.Exists(h2New), $"rc={h2Rc}");
 
+                // 0.20.2 : helper copie dans un dossier temporaire dedie, chemin/hash verifies, nettoyage, restauration + relance
+                string hRoot = Path.GetFullPath(AppUpdater.HelperTempRoot);
+                string goodHelperCandidate = Path.Combine(hRoot, Guid.NewGuid().ToString("N"), AppUpdater.HelperFileName);
+                bool helperPathOk = AppUpdater.IsExpectedHelperPath(goodHelperCandidate)
+                    && !AppUpdater.IsExpectedHelperPath(Path.Combine(helperDir, AppUpdater.HelperFileName))
+                    && !AppUpdater.IsExpectedHelperPath(Path.Combine(hRoot, AppUpdater.HelperFileName))
+                    && !AppUpdater.IsExpectedHelperPath(Path.Combine(hRoot, Guid.NewGuid().ToString("N"), "Autre.exe"))
+                    && !AppUpdater.IsExpectedHelperPath(Path.Combine(hRoot, Guid.NewGuid().ToString("N"), "sous", AppUpdater.HelperFileName))
+                    && !AppUpdater.IsPathInsideDirectory(goodHelperCandidate, helperDir);
+                Check(sb, ref errors, "MAJ helper 0.20.2 : chemin attendu uniquement dans le dossier temporaire dedie (jamais dossier KiwiHub)", helperPathOk,
+                    $"candidat={goodHelperCandidate}");
+
+                string wrongSelfTarget = Path.Combine(helperDir, "self-check-target.exe");
+                File.WriteAllText(wrongSelfTarget, "ancienne-version-self");
+                int wrongSelfRc = AppUpdater.RunHelper(new[] { "--target=" + wrongSelfTarget, "--new=" + h2New, "--sha256=" + newExeSha, "--self-sha256=" + new string('a', 64) });
+                Check(sb, ref errors, "MAJ helper 0.20.2 : helper hors dossier temporaire dedie refuse (chemin ou empreinte inattendu), cible intacte",
+                    wrongSelfRc == 5 && File.ReadAllText(wrongSelfTarget) == "ancienne-version-self", $"rc={wrongSelfRc}");
+
+                string procDir = Path.Combine(testRoot, "update-helper-proc");
+                Directory.CreateDirectory(procDir);
+                File.WriteAllText(Path.Combine(procDir, "portable.txt"), "");
+                string procTarget = Path.Combine(procDir, "KiwiHub.exe");
+                string procNew = Path.Combine(procDir, AppUpdater.StagedFileName);
+                string procOld = Path.Combine(procDir, AppUpdater.OldFileName);
+                byte[] procNewBytes = Encoding.UTF8.GetBytes("nouvelle-version-helper-processus-reel");
+                string procSha = Convert.ToHexString(SHA256.HashData(procNewBytes)).ToLowerInvariant();
+                File.WriteAllText(procTarget, "ancienne-version-helper-processus-reel");
+                File.WriteAllBytes(procNew, procNewBytes);
+                AppUpdater.LastPreparedHelperPath = null;
+                bool procLaunched = AppUpdater.LaunchHelper(0, procTarget, procNew, procOld, procSha, out var procLaunchErr, relaunch: false);
+                string? prepared = AppUpdater.LastPreparedHelperPath;
+                string preparedDir = prepared != null ? Path.GetDirectoryName(prepared) ?? "" : "";
+                bool procPreparedOk = procLaunched && !string.IsNullOrEmpty(prepared) && AppUpdater.IsExpectedHelperPath(prepared)
+                    && !AppUpdater.IsPathInsideDirectory(prepared, procDir) && Directory.Exists(preparedDir);
+                bool procReplaced = false;
+                for (int i = 0; i < 75; i++)
+                {
+                    try
+                    {
+                        if (File.Exists(procTarget) && File.ReadAllBytes(procTarget).SequenceEqual(procNewBytes) && File.Exists(procOld)
+                            && File.ReadAllText(procOld) == "ancienne-version-helper-processus-reel" && !File.Exists(procNew))
+                        { procReplaced = true; break; }
+                    }
+                    catch { }
+                    await Task.Delay(200);
+                }
+                Check(sb, ref errors, "MAJ helper 0.20.2 : processus reel lance depuis la copie temporaire dediee, remplacement effectue, .old conservee",
+                    procPreparedOk && procReplaced, $"launch={procLaunched} err={procLaunchErr} prepared={prepared} replaced={procReplaced}");
+                bool procCleaned = false;
+                if (preparedDir.Length > 0)
+                {
+                    for (int i = 0; i < 75; i++)
+                    {
+                        if (!Directory.Exists(preparedDir)) { procCleaned = true; break; }
+                        await Task.Delay(200);
+                    }
+                }
+                Check(sb, ref errors, "MAJ helper 0.20.2 : dossier temporaire du helper nettoye apres usage",
+                    procCleaned, $"dir={preparedDir} existe={Directory.Exists(preparedDir)}");
+
+                string rfDir = Path.Combine(testRoot, "update-helper-fail-relaunch");
+                Directory.CreateDirectory(rfDir);
+                string rfTarget = Path.Combine(rfDir, "KiwiHub.exe");
+                string rfNew = Path.Combine(rfDir, AppUpdater.StagedFileName);
+                string rfOld = Path.Combine(rfDir, AppUpdater.OldFileName);
+                byte[] rfNewBytes = Encoding.UTF8.GetBytes("nouvelle-version-echec-relance");
+                string rfSha = Convert.ToHexString(SHA256.HashData(rfNewBytes)).ToLowerInvariant();
+                File.WriteAllText(rfTarget, "ancienne-version-a-relancer");
+                File.WriteAllBytes(rfNew, rfNewBytes);
+                var rfRelaunched = new List<string>();
+                var rfNotices = new List<string>();
+                int rfRc;
+                try
+                {
+                    AppUpdater.TestRelaunchOverride = t => { rfRelaunched.Add(t); return true; };
+                    AppUpdater.TestFailureNoticeHook = m => rfNotices.Add(m);
+                    AppUpdater.TestAfterBackupHook = t => { File.WriteAllText(t, "contenu-corrompu"); throw new IOException("echec simule relance"); };
+                    rfRc = AppUpdater.RunHelper(new[] { "--target=" + rfTarget, "--new=" + rfNew, "--old=" + rfOld, "--sha256=" + rfSha, "--relaunch" });
+                }
+                finally
+                {
+                    AppUpdater.TestAfterBackupHook = null;
+                    AppUpdater.TestRelaunchOverride = null;
+                    AppUpdater.TestFailureNoticeHook = null;
+                }
+                string failedMarker = Path.Combine(AppPaths.Root, AppUpdater.UpdateFailedFileName);
+                bool rfOk = rfRc == 1 && File.ReadAllText(rfTarget) == "ancienne-version-a-relancer" && File.ReadAllText(rfOld) == "ancienne-version-a-relancer"
+                    && rfRelaunched.Count == 1 && rfRelaunched[0] == rfTarget
+                    && rfNotices.Count == 1 && rfNotices[0].Contains("échoué") && rfNotices[0].Contains("restaurée et relancée") && rfNotices[0].Contains("echec simule relance")
+                    && File.Exists(failedMarker) && File.ReadAllText(failedMarker).Contains("restaurée et relancée");
+                Check(sb, ref errors, "MAJ helper 0.20.2 : echec -> ancienne version restauree, relancee, message clair utilisateur",
+                    rfOk, $"rc={rfRc} relances={rfRelaunched.Count} notices={rfNotices.Count} msg={rfNotices.FirstOrDefault()}");
+
                 // Commandes du pont : notes de version, verification 24 h / desactivation / silence, telechargement et installation
                 string updateDir = Path.Combine(testRoot, "update-bridge");
                 Directory.CreateDirectory(updateDir);
@@ -4142,7 +4235,7 @@ public static class SelfTest
                     await persistBridge.HandleMessageAsync(JsonSerializer.Serialize(new { id = "persist-1", cmd = "markAppNotesSeen", args = new { } }));
                     var upSeenReload = SettingsStore.Load();
                     Check(sb, ref errors, "MAJ notes : markAppNotesSeen mémorise la version vue dans les reglages (persistant)",
-                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.20.1" && copy.LastSeenAppNotesVersion == "0.20.1" && upSeenReload.LastSeenAppNotesVersion == "0.20.1",
+                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.20.2" && copy.LastSeenAppNotesVersion == "0.20.2" && upSeenReload.LastSeenAppNotesVersion == "0.20.2",
                         $"etat={Str(upSeenSettings, "lastSeenAppNotesVersion")} disque={upSeenReload.LastSeenAppNotesVersion}");
 
                     string rawCheck = await RawCall("checkAppUpdate", new { auto = true });
