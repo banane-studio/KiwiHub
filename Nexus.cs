@@ -210,6 +210,9 @@ public static class NexusIpc
     public static string UserTag()
     {
         var raw = Environment.UserName + "|" + Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // Isolation des tests/E2E : suffixe optionnel pour ne pas partager le mutex avec l'instance reelle.
+        var tag = Environment.GetEnvironmentVariable("KIWIHUB_INSTANCE_TAG");
+        if (!string.IsNullOrWhiteSpace(tag)) raw += "|" + tag.Trim();
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();
         return hash[..16];
     }

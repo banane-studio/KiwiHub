@@ -46,9 +46,11 @@ import {
 } from "lucide-react";
 import { call, on } from "./bridge";
 import { ConfirmModal } from "./Dialogs";
+import { LocalFilesManager } from "./LocalFilesManager";
 import { ConfigEditorModal, CrashModal, ExternalProfilesModal, LoaderModal, MigrationModal, ProfileCompareModal, ShareProfileModal } from "./ToolModals";
 import type { AdoptResult, AppState, CollectionInfo, DoctorFixResult, DoctorPayload, GameCatalogDto, GameCatalogItem, GameFields, GameInfo, InstallResult, InstalledItem, InstalledPayload, JavaListDto, JavaMajorInfo, JavaProgress, LooseModsPayload, MinecraftVersionsDto, ModuleInfo, NexusStatus, PackImportResult, PacksList, SettingsInfo, StatsInfo, TrashList, TrashModHistoryItem, TrashRestoreResult, UnityLoaderAction, UnityLoaderStatus, UnityLoaderVersions, UpdatesPayload, WebPrefs } from "./types";
 import { EmptyState, Modal, ModIcon, SourceBadge, Spinner, Toggle, cn, Fold, fmtDate, fmtSize, modKey } from "./lib";
+import { banane } from "./banane";
 
 const JVM_PRESETS: { id: string; label: string; args: string; minJava?: number }[] = [
   { id: "default", label: "Par défaut (aucun argument en plus)", args: "" },
@@ -460,7 +462,7 @@ export function InstalledPage(props: {
   if (!profile) {
     return (
       <div className="card">
-        <EmptyState pose={2} title="Aucun profil" text={`Crée un profil pour « ${game.name} » afin d'installer et d'organiser tes mods.`}>
+        <EmptyState pose={3} title="Aucun profil" text={`Crée un profil pour « ${game.name} » afin d'installer et d'organiser tes mods.`}>
           <button className="btn btn-primary" onClick={props.onCreateProfile}>
             <Plus size={15} /> Créer un profil
           </button>
@@ -556,7 +558,12 @@ export function InstalledPage(props: {
                 </span>
               )}
             </div>
-            <div className="text-[11.5px] text-muted mt-0.5">
+            <div className="text-[11.5px] text-muted mt-0.5" data-loader-variant={loaderStatus.variant || "none"}>
+              {loaderStatus.variantName ? (
+                <>
+                  Variante détectée : <span className="text-ink-soft font-semibold">{loaderStatus.variantName}</span> ·{" "}
+                </>
+              ) : null}
               {loaderStatus.installedVersion ? (
                 <>
                   Version installée : <span className="text-ink-soft font-semibold">{loaderStatus.installedVersion}</span> ·{" "}
@@ -663,7 +670,7 @@ export function InstalledPage(props: {
 
       {mods.length === 0 ? (
         <div className="card">
-          <EmptyState pose={5} title="Profil vide" text={`Aucun mod installé dans « ${profile} ». Parcours le catalogue pour trouver des mods pour ${game.name}, ou importe un mod local.`}>
+          <EmptyState pose={8} title="Profil vide" text={`Aucun mod installé dans « ${profile} ». Parcours le catalogue pour trouver des mods pour ${game.name}, ou importe un mod local.`}>
             <button className="btn btn-primary" onClick={props.onGoDiscover}>
               <Download size={15} /> Découvrir des mods
             </button>
@@ -671,7 +678,7 @@ export function InstalledPage(props: {
         </div>
       ) : filtered.length === 0 ? (
         <div className="card">
-          <EmptyState pose={2} title="Aucun résultat" text="Aucun mod installé ne correspond à cette recherche." />
+          <EmptyState pose={7} title="Aucun résultat" text="Aucun mod installé ne correspond à cette recherche." />
         </div>
       ) : (
         <div className="flex flex-col gap-2">
@@ -991,7 +998,7 @@ export function ProfilesPage(props: {
 
       {profiles.length === 0 ? (
         <div className="card">
-          <EmptyState pose={5} title="Aucun profil pour ce jeu" text="Crée ton premier profil pour installer des mods et lancer le jeu. Tu peux aussi importer un profil exporté (.zip).">
+          <EmptyState pose={8} title="Aucun profil pour ce jeu" text="Crée ton premier profil pour installer des mods et lancer le jeu. Tu peux aussi importer un profil exporté (.zip).">
             <button className="btn btn-primary" onClick={props.onCreate}>
               <Plus size={15} /> Nouveau profil
             </button>
@@ -1090,13 +1097,14 @@ export function LocalPage(props: {
   game: GameInfo;
   profile: string | null;
   installed: InstalledPayload | null;
+  refreshTick?: number;
   onImportFile: () => void;
   onImportFolder: () => void;
   onExportProfile: () => void;
   onImportProfile: () => void;
   onUninstall: (mods: InstalledItem[]) => void;
   onRefresh: () => void;
-  onToast: (kind: "success" | "error" | "info", title: string, message?: string) => void;
+  onToast: (kind: "success" | "error" | "info" | "warning", title: string, message?: string) => void;
   onImported: (state: AppState, installed: InstalledPayload) => void;
   onStateChanged: () => void;
 }) {
@@ -1276,6 +1284,7 @@ export function LocalPage(props: {
   };
 
   return (
+    <div className="flex flex-col gap-4">
     <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-4 items-start">
       <div className="flex flex-col gap-4">
         <div className="card p-5">
@@ -1286,14 +1295,14 @@ export function LocalPage(props: {
             <div className="min-w-0 flex-1">
               <div className="text-[15px] font-bold tracking-tight">Importer un mod maison</div>
               <p className="text-[12.5px] text-muted leading-relaxed mt-1">
-                Ajoute un <span className="text-ink-soft">.zip</span>, un <span className="text-ink-soft">.dll</span>
+                Ajoute un <span className="text-ink-soft">.zip</span>, <span className="text-ink-soft">.7z</span>, <span className="text-ink-soft">.rar</span>, un <span className="text-ink-soft">.dll</span>
                 {game.isMinecraft ? " ou un .jar" : ""} ou un dossier de mod dans le profil actif{" "}
                 {profile ? <span className="text-ink-soft">« {profile} »</span> : "(aucun profil pour l'instant)"}. Les fichiers sont copiés dans{" "}
-                <span className="font-mono text-[11.5px] text-ink-soft">{loaderDir}</span>, sans résolution de dépendances.
+                <span className="font-mono text-[11.5px] text-ink-soft">{loaderDir}</span>, sans résolution de dépendances. Les <span className="text-ink-soft">.exe</span> ne sont jamais lancés.
               </p>
               <div className="flex items-center gap-2 mt-4 flex-wrap">
                 <button className="btn btn-primary" onClick={props.onImportFile}>
-                  <Upload size={15} /> Importer un fichier (.zip / .dll{game.isMinecraft ? " / .jar" : ""})
+                  <Upload size={15} /> Importer un fichier (.zip / .7z / .rar / .dll{game.isMinecraft ? " / .jar" : ""})
                 </button>
                 <button className="btn" onClick={props.onImportFolder}>
                   <FolderPlus size={15} /> Importer un dossier
@@ -1547,6 +1556,15 @@ export function LocalPage(props: {
         />
       )}
     </div>
+    <LocalFilesManager
+      game={game}
+      profile={profile}
+      refreshTick={props.refreshTick}
+      onToast={props.onToast}
+      onChanged={props.onRefresh}
+      onRefreshState={props.onStateChanged}
+    />
+    </div>
   );
 }
 
@@ -1591,7 +1609,7 @@ export function ModulesSettingsCard({ modules, onSetModuleEnabled, webPrefs, onS
   return (
     <div className="card p-5" data-setting="modules" data-testid="modules-settings">
       <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-3.5 flex items-center gap-2">
-        <Puzzle size={13} /> Modules
+        <img src={banane.inappListe} alt="" draggable={false} data-asset="modules-icon" className="w-[18px] h-[18px] object-contain select-none" /> Modules
       </div>
       <div className="text-[11.5px] text-muted leading-relaxed mb-3.5">
         Les modules internes ajoutent des fonctions à KiwiHub (menu, réglages, permissions déclarées). Seuls les modules livrés avec KiwiHub existent : aucun module externe n'est découvert, téléchargé ou chargé. Un module désactivé ne charge rien (ni WebView2, ni requête).
@@ -2372,7 +2390,7 @@ export function SettingsPage(props: {
           {/* Outils */}
           <div className="card p-5">
             <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-3.5 flex items-center gap-2">
-              <Wrench size={13} /> Outils & maintenance
+              <img src={banane.inappEngrenage} alt="" draggable={false} data-asset="settings-tools" className="w-[18px] h-[18px] object-contain select-none" /> Outils & maintenance
             </div>
             <div className="grid grid-cols-2 gap-2">
               <button className="btn justify-start" onClick={props.onRestoreInjection} title="Retirer l'injection Doorstop du dossier du jeu et restaurer les fichiers d'origine">
@@ -2407,7 +2425,7 @@ export function SettingsPage(props: {
           {/* Espace disque & entretien */}
           <div className="card p-5">
             <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-3.5 flex items-center gap-2">
-              <HardDrive size={13} /> Espace disque & entretien
+              <img src={banane.inappDossier} alt="" draggable={false} data-asset="settings-disk" className="w-[18px] h-[18px] object-contain select-none" /> Espace disque & entretien
             </div>
             {!stats ? (
               <div className="flex items-center gap-2 text-[12.5px] text-muted">
@@ -2446,20 +2464,31 @@ export function SettingsPage(props: {
           </div>
 
           {/* A propos */}
-          <div className="card p-5">
-            <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-3">KiwiHub {settings.version}</div>
-            <div className="text-[12.5px] text-muted leading-relaxed space-y-1.5">
-              <div>
-                Données : <span className="font-mono text-[11.5px] text-ink-soft">{settings.dataRoot}</span>
+          <div className="card p-5" data-about>
+            <div className="flex items-start gap-4">
+              <div className="flex items-center gap-3 shrink-0">
+                <img src={banane.badgeBouclier} alt="" draggable={false} data-asset="about-badge" className="w-[46px] h-[46px] object-contain select-none" />
+                <img src={banane.charSalut} alt="" draggable={false} data-asset="about-mascot" className="hidden sm:block w-[62px] h-[62px] object-contain select-none -my-1" />
               </div>
-              <div>
-                Moteur : C# .NET 10 + interface web embarquée (WebView2) · aucune donnée envoyée ailleurs que vers les API des catalogues.
-              </div>
-              <div className="flex items-center gap-2 flex-wrap pt-1">
-                <span className="kbd">Ctrl+K</span> palette de commandes
-                <span className="kbd ml-2">Ctrl+F</span> recherche
-                <span className="kbd ml-2">F5</span> rafraîchir
-                <span className="kbd ml-2">Échap</span> fermer
+              <div className="min-w-0 flex-1">
+                <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-faint mb-2 flex items-center gap-2">
+                  KiwiHub {settings.version}
+                  <img src={banane.miniBananes} alt="" draggable={false} data-asset="about-divider" className="h-[14px] w-auto object-contain opacity-90 select-none" />
+                </div>
+                <div className="text-[12.5px] text-muted leading-relaxed space-y-1.5">
+                  <div>
+                    Données : <span className="font-mono text-[11.5px] text-ink-soft">{settings.dataRoot}</span>
+                  </div>
+                  <div>
+                    Moteur : C# .NET 10 + interface web embarquée (WebView2) · aucune donnée envoyée ailleurs que vers les API des catalogues.
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap pt-1">
+                    <span className="kbd">Ctrl+K</span> palette de commandes
+                    <span className="kbd ml-2">Ctrl+F</span> recherche
+                    <span className="kbd ml-2">F5</span> rafraîchir
+                    <span className="kbd ml-2">Échap</span> fermer
+                  </div>
+                </div>
               </div>
             </div>
           </div>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowRight, BookOpen, Coffee, Compass, Gamepad2, Globe, Info, Lightbulb, Package, Puzzle, RefreshCw, Search, Settings as SettingsIcon, ShieldCheck, Wrench, X } from "lucide-react";
 import type { GameInfo, PageId } from "./types";
 import { EmptyState, Fold, cn } from "./lib";
+import { banane } from "./banane";
 
 // ---------------------------------------------------------------------------
 // Guide complet : sections, recherche, sommaire, liens vers les ecrans
@@ -168,8 +169,8 @@ const SECTIONS: GuideSection[] = [
           "**Installer une version précise** : onglet « Versions » de la fiche → bouton « Cette version » (la version actuellement installée est marquée « installée »).",
           "**Verrouiller un mod** : cadenas dans « Mods installés ». Sa version est ignorée par « Vérifier les mises à jour » et « Tout mettre à jour ».",
           "**Désinstaller** : la corbeille place les fichiers du mod dans la corbeille KiwiHub (restaurables 7 jours, Réglages → Corbeille).",
-          "**Mods locaux** : onglet « Mods locaux » → importe un .zip, .dll/.jar ou un dossier ; les .jar déposés directement dans `mods\\` (Minecraft) sont détectés automatiquement (« Mods détectés dans mods\\ ») → « Ajouter » ou « Tout ajouter ».",
-          "**Glisser-déposer** : dépose un .zip, .jar ou .dll sur la fenêtre KiwiHub pour l'importer dans le profil actif (128 Mo max).",
+          "**Mods locaux** : onglet « Mods locaux » → importe un .zip, .7z, .rar, .dll/.jar ou un dossier (les installeurs .exe sont refusés et jamais lancés). Le gestionnaire de fichiers du profil (Liste ou Arborescence) permet de rechercher, filtrer, trier, créer un dossier, renommer, déplacer, copier, activer/désactiver (suffixe `.disabled`, dossiers : tous les .dll/.jar internes) et supprimer vers la Corbeille Windows. En cas de conflit : Annuler, Conserver les deux ou Remplacer, jamais d'écrasement silencieux. Un fichier verrouillé (jeu en cours) affiche un message clair et reste intact. Les .jar déposés directement dans `mods\\` (Minecraft) sont détectés automatiquement (« Mods détectés dans mods\\ ») → « Ajouter » ou « Tout ajouter ».",
+          "**Glisser-déposer** : dépose un .zip, .7z, .rar, .jar ou .dll sur la fenêtre KiwiHub pour l'importer dans le profil actif (128 Mo max par fichier, 5 fichiers max) ; tu peux aussi déposer un dossier (300 fichiers, 64 Mo, 8 niveaux max).",
           "**Retour à la version précédente** : dans « Mods installés », le bouton « v… » d'un mod remet la version sauvegardée dans la corbeille lors de sa dernière mise à jour ou réinstallation (la version actuelle est retirée proprement). Disponible pour toutes les sources.",
           "**Notes personnelles** : dans la fiche d'un mod, « Ma note » enregistre un mémo local (non partagé, non envoyé sur le réseau)."
         ]
@@ -279,7 +280,7 @@ const SECTIONS: GuideSection[] = [
           "**Migrer ce profil…** (même carte) : choisis une version + loader cibles installés → « Analyser » montre les mods compatibles, incompatibles (avec la raison) et les mods locaux non migrés → « Créer le profil migré » crée une copie avec les mods réinstallés dans leur version compatible. Le profil d'origine reste intact."
         ]
       },
-      { t: "p", text: "**Loaders Unity (BepInEx 5 Mono, BepInEx 6 IL2CPP, MelonLoader)** : dans Mods installés, la carte « Loader du profil » indique l'état (Complet, Absent, Incomplet, Mauvais loader), la version installée et les fichiers manquants. « Installer / Réparer » retélécharge le pack officiel Thunderstore (BepInExPack, BepInExPack_IL2CPP ou MelonLoader), le réextrait sans toucher aux mods ni aux configurations, et le réinjecte dans le dossier du jeu (avec sauvegarde). « Mettre à jour » installe la dernière version officielle quand elle est plus récente. Le Mod Doctor contrôle aussi l'état du loader." },
+      { t: "p", text: "**Loaders Unity (BepInEx 5 Mono, BepInEx 6 Mono, BepInEx 6 IL2CPP, MelonLoader)** : dans Mods installés, la carte « Loader du profil » indique la variante détectée, l'état (Complet, Absent, Incomplet, Mauvais loader), la version installée et les fichiers réellement manquants pour cette variante. La vérification lit `doorstop_config.ini` avec `target_assembly` (Doorstop 4) comme avec `targetAssembly` (anciens packs 5.4.21xx) ; un profil BepInEx 6 IL2CPP correct n'est plus signalé « incomplet » à tort et son lancement n'est plus bloqué. « Installer / Réparer » retélécharge le pack officiel Thunderstore (BepInExPack, BepInExPack_IL2CPP ou MelonLoader), le réextrait sans toucher aux mods ni aux configurations, remplace aussi `doorstop_config.ini`, `.doorstop_version` et `winhttp.dll` dans le dossier du jeu (avec sauvegarde), puis réinjecte le loader. « Mettre à jour » installe la dernière version officielle quand elle est plus récente. Le Mod Doctor signale aussi un écart de variante entre le profil et le dossier du jeu." },
       { t: "warn", text: "L'installation d'un loader télécharge des fichiers officiels dans `.minecraft\\libraries` et crée une version dans `.minecraft\\versions` (comme le launcher officiel). Le Java requis par la version cible doit être présent (onglet Java)." }
     ],
     actions: [
@@ -480,7 +481,8 @@ const SECTIONS: GuideSection[] = [
     icon: <Search size={15} />,
     blocks: [
       { t: "p", text: "KiwiHub embarque des auto-tests accessibles en ligne de commande : `KiwiHub.exe --selftest`, `--selftest-install`, `--selftest-cw`, `--selftest-mc`, `--selftest-games`, `--selftest-scan`, `--selftest-bridge`, `--selftest-minecraft`, `--selftest-java`. Les résultats sont écrits dans %APPDATA%\\KiwiHub\\selftest*.txt (aucun jeu n'est lancé)." },
-      { t: "p", text: "La 0.20.3 étend `--selftest-bridge` : détection et extraction ZIP/7z/RAR, refus du zip-slip et des archives trop volumineuses ou corrompues, téléchargement tronqué, installeur jamais lancé automatiquement (confirmation, altération, dossier `downloads`), conservation et pages récentes du module Web, absence de fuite des clés et URL signées." },
+      { t: "p", text: "La 0.20.4 étend `--selftest-bridge` (312 contrôles OK) : variantes réelles BepInEx 5 Mono, BepInEx 6 Mono et IL2CPP (fichiers manquants ciblés, réparation Doorstop avec sauvegarde, lecture des deux formats de doorstop_config.ini, lancement non bloqué), gestionnaire de fichiers des Mods locaux (liste, dossiers, conflits Annuler/Conserver les deux/Remplacer, noms et chemins interdits, jonction refusée, copier/déplacer/renommer, activer/désactiver fichiers et dossiers, verrou, Corbeille Windows, imports 7z/RAR et dossier, refus des EXE, isolement du module Web)." },
+      { t: "p", text: "Assets Banane 0.20.4 : 39 PNG supplémentaires (poses de la mascotte, icônes in-app, stickers, badges, bannière) sont intégrés localement dans l'interface — toasts, états vides, Guide, Réglages et À propos, notes de version, bannière de mise à jour et accueil. Les fichiers sont compressés (≤ 512 px, bannière 716×136 exceptée), sans métadonnée ni référence distante ; le détail et les poids figurent dans LISEZ-MOI.txt." },
       { t: "tip", text: "Mode portable : crée un fichier vide `portable.txt` à côté de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) pour ranger toutes les données dans `KiwiHubData` à côté de l'exécutable. Pratique pour une clé USB." }
     ]
   }
@@ -631,9 +633,7 @@ export default function GuidePage({ game, onNavigate }: { game: GameInfo | null;
       {/* Sommaire */}
       <div className="card p-4 xl:sticky xl:top-0">
         <div className="flex items-center gap-2 mb-3">
-          <div className="w-8 h-8 rounded-[10px] bg-kiwi/10 border border-kiwi/20 text-kiwi flex items-center justify-center shrink-0">
-            <BookOpen size={15} />
-          </div>
+          <img src={banane.stickerIdee} alt="" draggable={false} data-asset="guide-idee" className="w-8 h-8 object-contain shrink-0 select-none" />
           <div className="min-w-0">
             <div className="text-[13px] font-bold tracking-tight">Guide KiwiHub</div>
             <div className="text-[11px] text-faint">Tout comprendre, pas à pas</div>
@@ -674,6 +674,20 @@ export default function GuidePage({ game, onNavigate }: { game: GameInfo | null;
 
       {/* Contenu */}
       <div className="flex flex-col gap-4 min-w-0">
+        {!q.trim() && (
+          <div className="card overflow-hidden p-4 flex flex-col sm:flex-row items-center gap-4" data-guide-hero>
+            <img src={banane.banniere} alt="" draggable={false} data-asset="guide-banner" className="w-full sm:w-[340px] h-auto object-contain rounded-[10px] select-none" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 mb-1">
+                <img src={banane.badgeBouclier} alt="" draggable={false} data-asset="guide-badge" className="w-7 h-7 object-contain select-none" />
+                <div className="text-[14px] font-extrabold tracking-tight">Guide KiwiHub</div>
+              </div>
+              <div className="text-[12.5px] text-muted leading-relaxed">
+                Tous les écrans expliqués pas à pas : prise en main, jeux Unity et Minecraft, loaders (dont BepInEx 6 Mono et IL2CPP), gestionnaire de fichiers des mods locaux, profils, sauvegardes, dépannage et confidentialité.
+              </div>
+            </div>
+          </div>
+        )}
         {filtered.length === 0 && (
           <div className="card">
             <EmptyState pose={2} title="Aucun résultat dans le guide" text={`Aucune section ne contient « ${q} ». Essaie un mot plus simple (java, profil, mod, lancer, corbeille…).`}>

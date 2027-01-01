@@ -3,13 +3,11 @@ import {
   AlertCircle,
   AlertTriangle,
   Check,
-  CheckCircle2,
   ChevronDown,
   Command,
   Download,
   FolderOpen,
   HelpCircle,
-  Info,
   Loader2,
   Plus,
   Radar,
@@ -17,6 +15,7 @@ import {
   Sparkles,
   X
 } from "lucide-react";
+import { banane } from "./banane";
 import { call } from "./bridge";
 import type { AppState, CommunityOption, DetectedGameInfo, GameFields, GameInfo, InstallProgress, NexusGamesPayload, ScanCandidatesPayload, ScanProgress, SourceInfo } from "./types";
 import { Checkbox, EmptyState, Field, ModIcon, Modal, PoseImg, Spinner, cn, Fold, fmtDate, fmtDateShort, fmtNum, sourceStyle } from "./lib";
@@ -27,7 +26,7 @@ import { Checkbox, EmptyState, Field, ModIcon, Modal, PoseImg, Spinner, cn, Fold
 
 export interface ToastItem {
   id: number;
-  kind: "success" | "error" | "info";
+  kind: "success" | "error" | "info" | "warning";
   title: string;
   message?: string;
 }
@@ -40,13 +39,17 @@ export function Toasts({ items, onDismiss }: { items: ToastItem[]; onDismiss: (i
           key={t.id}
           className={cn(
             "anim-toast pointer-events-auto rounded-[13px] border px-3.5 py-3 flex items-start gap-2.5 shadow-2xl shadow-black/50 backdrop-blur",
-            t.kind === "success" ? "border-kiwi/30" : t.kind === "error" ? "border-danger/35" : "border-line",
+            t.kind === "success" ? "border-kiwi/30" : t.kind === "error" ? "border-danger/35" : t.kind === "warning" ? "border-warn/35" : "border-line",
             "bg-[#151a24]/95"
           )}
         >
-          <span className={cn("mt-0.5 shrink-0", t.kind === "success" ? "text-kiwi" : t.kind === "error" ? "text-danger" : "text-info")}>
-            {t.kind === "success" ? <CheckCircle2 size={16} /> : t.kind === "error" ? <AlertCircle size={16} /> : <Info size={16} />}
-          </span>
+          <img
+            src={t.kind === "success" ? banane.inappCheck : t.kind === "error" ? banane.inappCroix : t.kind === "warning" ? banane.stickerGene : banane.inappCloche}
+            alt=""
+            draggable={false}
+            data-asset={`toast-${t.kind}`}
+            className="w-[24px] h-[24px] object-contain shrink-0 -mt-0.5 select-none"
+          />
           <div className="min-w-0 flex-1">
             <div className="text-[12.5px] font-bold leading-snug">{t.title}</div>
             {t.message && <div className="text-[12px] text-muted mt-0.5 leading-relaxed break-words whitespace-pre-line">{t.message}</div>}

@@ -233,7 +233,12 @@ public static class InjectionManager
             else if (File.Exists(target))
             {
                 bool identical = FilesEqual(target, src);
-                bool isCore = rel.StartsWith(Path.Combine("BepInEx", "core") + "\\", StringComparison.OrdinalIgnoreCase);
+                // Fichiers du loader (coeur BepInEx + fichiers Doorstop a la racine) : remplaces avec sauvegarde,
+                // pour qu'une reparation aboutisse a une injection reellement fonctionnelle.
+                bool isCore = rel.StartsWith(Path.Combine("BepInEx", "core") + "\\", StringComparison.OrdinalIgnoreCase)
+                    || rel.Equals("doorstop_config.ini", StringComparison.OrdinalIgnoreCase)
+                    || rel.Equals(".doorstop_version", StringComparison.OrdinalIgnoreCase)
+                    || rel.Equals("winhttp.dll", StringComparison.OrdinalIgnoreCase);
                 if (identical)
                 {
                     entry = new InjectionEntry { Path = rel, Kind = "file", Existed = true, Written = false };
