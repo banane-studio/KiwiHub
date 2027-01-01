@@ -1796,7 +1796,7 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.20.0, 1 jeu, aucun profil", Str(st, "version") == "0.20.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.20.1, 1 jeu, aucun profil", Str(st, "version") == "0.20.1" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
 
@@ -1854,7 +1854,7 @@ public static class SelfTest
                 ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
             Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
                 webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
-                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.20.0" && Str(webModule, "entry") == "web" &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.20.1" && Str(webModule, "entry") == "web" &&
                 webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
                 webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
                 webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
@@ -3318,7 +3318,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.20.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.20"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.20.1" && (s.Ua ?? "").StartsWith("KiwiHub/0.20"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 
@@ -3808,6 +3808,44 @@ public static class SelfTest
                     && upUserBad.Available && !upUserBad.Downloadable && upUserBad.Message.Contains("identifiants"),
                     $"{upHostBad.Message} | {upHttpBad.Message} | {upUserBad.Message}");
 
+                // 0.20.1 : redirection officielle GitHub release-assets.githubusercontent.com + hotes usurpes / port
+                string upReleaseAssetUrl = "https://release-assets.githubusercontent.com/github-production-release-asset/asset?X-Amz=1";
+                var up201 = await AppUpdater.CheckAsync("0.20.0", (_, _) => Task.FromResult(JsonResp(ReleaseJson("v0.20.1", digest: goodDigest, url: upReleaseAssetUrl))));
+                Check(sb, ref errors, "MAJ KiwiHub : 0.20.0 detecte la release 0.20.1 servie par release-assets.githubusercontent.com",
+                    up201.Checked && up201.Available && up201.LatestVersion == "0.20.1" && up201.Downloadable && up201.Sha256 == upSha,
+                    $"v={up201.LatestVersion} dispo={up201.Available} dl={up201.Downloadable} msg={up201.Message}");
+
+                var upEvilPrefix = await AppUpdater.CheckAsync("0.20.0", (_, _) => Task.FromResult(JsonResp(ReleaseJson("v0.20.1", digest: goodDigest, url: "https://evil-githubusercontent.com/KiwiHub.exe"))));
+                var upEvilSuffix = await AppUpdater.CheckAsync("0.20.0", (_, _) => Task.FromResult(JsonResp(ReleaseJson("v0.20.1", digest: goodDigest, url: "https://githubusercontent.com.evil.com/KiwiHub.exe"))));
+                var upEvilTwin = await AppUpdater.CheckAsync("0.20.0", (_, _) => Task.FromResult(JsonResp(ReleaseJson("v0.20.1", digest: goodDigest, url: "https://release-assets.githubusercontent.com.evil.com/KiwiHub.exe"))));
+                var upPortBad = await AppUpdater.CheckAsync("0.20.0", (_, _) => Task.FromResult(JsonResp(ReleaseJson("v0.20.1", digest: goodDigest, url: "https://github.com:8443/banane-studio/KiwiHub/releases/download/v0.20.1/KiwiHub.exe"))));
+                var upReleaseHttp = await AppUpdater.CheckAsync("0.20.0", (_, _) => Task.FromResult(JsonResp(ReleaseJson("v0.20.1", digest: goodDigest, url: "http://release-assets.githubusercontent.com/KiwiHub.exe"))));
+                Check(sb, ref errors, "MAJ KiwiHub : hotes usurpes (evil-githubusercontent.com, githubusercontent.com.evil.com), http et port inattendu refuses",
+                    !upEvilPrefix.Downloadable && !upEvilSuffix.Downloadable && !upEvilTwin.Downloadable && !upPortBad.Downloadable && !upReleaseHttp.Downloadable
+                    && upPortBad.Message.Contains("port"),
+                    $"{upEvilPrefix.Message} | {upEvilSuffix.Message} | {upEvilTwin.Message} | {upPortBad.Message} | {upReleaseHttp.Message}");
+
+                string allowPosReason = "";
+                bool allowPos = AppUpdater.AssetHosts.Contains("github.com") && AppUpdater.AssetHosts.Contains("objects.githubusercontent.com")
+                    && AppUpdater.AssetHosts.Contains("release-assets.githubusercontent.com") && AppUpdater.AssetHosts.Count == 3
+                    && HttpDownloader.IsAllowedHttpsUri(new Uri("https://github.com/banane-studio/KiwiHub/releases/download/v0.20.1/KiwiHub.exe"), AppUpdater.AssetHosts, out _)
+                    && HttpDownloader.IsAllowedHttpsUri(new Uri("https://objects.githubusercontent.com/asset"), AppUpdater.AssetHosts, out _)
+                    && HttpDownloader.IsAllowedHttpsUri(new Uri(upReleaseAssetUrl), AppUpdater.AssetHosts, out allowPosReason);
+                Check(sb, ref errors, "Liste blanche MAJ : les 3 hotes officiels (dont release-assets) sont acceptes en HTTPS",
+                    allowPos, allowPosReason);
+
+                string allowBad1 = "", allowBad2 = "", allowBad3 = "", allowBad4 = "", allowBad5 = "", allowBad6 = "";
+                bool allowNeg = !HttpDownloader.IsAllowedHttpsUri(new Uri("https://evil-githubusercontent.com/KiwiHub.exe"), AppUpdater.AssetHosts, out allowBad1)
+                    && !HttpDownloader.IsAllowedHttpsUri(new Uri("https://githubusercontent.com.evil.com/KiwiHub.exe"), AppUpdater.AssetHosts, out allowBad2)
+                    && !HttpDownloader.IsAllowedHttpsUri(new Uri("https://release-assets.githubusercontent.com.evil.com/KiwiHub.exe"), AppUpdater.AssetHosts, out allowBad3)
+                    && !HttpDownloader.IsAllowedHttpsUri(new Uri("http://github.com/KiwiHub.exe"), AppUpdater.AssetHosts, out allowBad4)
+                    && !HttpDownloader.IsAllowedHttpsUri(new Uri("https://github.com:8443/KiwiHub.exe"), AppUpdater.AssetHosts, out allowBad5)
+                    && !HttpDownloader.IsAllowedHttpsUri(new Uri("https://user@github.com/KiwiHub.exe"), AppUpdater.AssetHosts, out allowBad6)
+                    && allowBad1.Contains("non autoris") && allowBad2.Contains("non autoris") && allowBad3.Contains("non autoris")
+                    && allowBad4.Contains("HTTPS") && allowBad5.Contains("port") && allowBad6.Contains("identifiants");
+                Check(sb, ref errors, "Liste blanche MAJ : suffixes usurpes, http, port inattendu et identifiants refuses (egalite stricte)",
+                    allowNeg, $"{allowBad1} | {allowBad2} | {allowBad3} | {allowBad4} | {allowBad5} | {allowBad6}");
+
                 int apiRedirectCalls = 0;
                 string apiRedirectMsg = "";
                 try
@@ -3885,7 +3923,7 @@ public static class SelfTest
                             if (req.RequestUri!.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
                             {
                                 var rr = new HttpResponseMessage(HttpStatusCode.Found);
-                                rr.Headers.Location = new Uri("https://release-assets.githubusercontent.com/asset");
+                                rr.Headers.Location = new Uri("https://evil-githubusercontent.com/asset");
                                 return Task.FromResult(rr);
                             }
                             return Task.FromResult(BytesResp(upPayload));
@@ -3918,6 +3956,51 @@ public static class SelfTest
                 Check(sb, ref errors, "MAJ telechargement : redirection HTTPS vers objects.githubusercontent.com autorisee",
                     directRedirOkErr == "" && redirOkCalls == 2 && File.Exists(directRedirOk) && !File.Exists(directRedirOk + ".part"), directRedirOkErr);
 
+                var directRedirRelease = Path.Combine(directDir, "redir-release-assets.exe");
+                int redirReleaseCalls = 0;
+                string directRedirReleaseErr = "";
+                try
+                {
+                    await HttpDownloader.DownloadToPathVerifiedSha256Async(upAssetUrl, directRedirRelease, AppUpdater.MaxUpdateBytes, upSha, upPayload.Length, AppUpdater.AssetHosts,
+                        (req, _) =>
+                        {
+                            redirReleaseCalls++;
+                            if (req.RequestUri!.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var rr = new HttpResponseMessage(HttpStatusCode.Found);
+                                rr.Headers.Location = new Uri("https://release-assets.githubusercontent.com/github-production-release-asset/asset?X-Amz=1");
+                                return Task.FromResult(rr);
+                            }
+                            if (req.RequestUri!.Host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+                                return Task.FromResult(BytesResp(upPayload));
+                            throw new InvalidOperationException("hote inattendu " + req.RequestUri!.Host);
+                        });
+                }
+                catch (Exception ex) { directRedirReleaseErr = ex.Message; }
+                Check(sb, ref errors, "MAJ telechargement : redirection GitHub vers release-assets.githubusercontent.com suivie et SHA256 verifie",
+                    directRedirReleaseErr == "" && redirReleaseCalls == 2 && File.Exists(directRedirRelease)
+                    && File.ReadAllBytes(directRedirRelease).SequenceEqual(upPayload) && !File.Exists(directRedirRelease + ".part"),
+                    $"calls={redirReleaseCalls} err={directRedirReleaseErr}");
+
+                var directRedirLoop = Path.Combine(directDir, "redir-loop.exe");
+                int redirLoopCalls = 0;
+                string directRedirLoopMsg = "";
+                try
+                {
+                    await HttpDownloader.DownloadToPathVerifiedSha256Async(upAssetUrl, directRedirLoop, AppUpdater.MaxUpdateBytes, upSha, upPayload.Length, AppUpdater.AssetHosts,
+                        (_, _) =>
+                        {
+                            redirLoopCalls++;
+                            var rr = new HttpResponseMessage(HttpStatusCode.Found);
+                            rr.Headers.Location = new Uri("https://objects.githubusercontent.com/asset");
+                            return Task.FromResult(rr);
+                        });
+                }
+                catch (Exception ex) { directRedirLoopMsg = ex.Message; }
+                Check(sb, ref errors, "MAJ telechargement : plus de 5 redirections -> refus, .part supprime",
+                    redirLoopCalls == 6 && directRedirLoopMsg.Contains("redirection") && !File.Exists(directRedirLoop) && !File.Exists(directRedirLoop + ".part"),
+                    $"calls={redirLoopCalls} msg={directRedirLoopMsg}");
+
                 // Remplacement : ApplyFiles (succes + echec sans toucher a l'ancienne version) et RunHelper
                 string repDir = Path.Combine(testRoot, "update-replace");
                 Directory.CreateDirectory(repDir);
@@ -3942,6 +4025,40 @@ public static class SelfTest
                 bool failOk = AppUpdater.ApplyFiles(failTarget, failNew, failOldDir, out var failErr);
                 Check(sb, ref errors, "MAJ remplacement : echec -> ancienne version intacte et erreur claire",
                     !failOk && failErr.Length > 0 && File.ReadAllText(failTarget) == "ancienne-version" && File.Exists(failNew), failErr);
+
+                string restoreDir = Path.Combine(testRoot, "update-restore");
+                Directory.CreateDirectory(restoreDir);
+                string rsTarget = Path.Combine(restoreDir, "KiwiHub.exe");
+                string rsNew = Path.Combine(restoreDir, AppUpdater.StagedFileName);
+                string rsOld = Path.Combine(restoreDir, AppUpdater.OldFileName);
+                File.WriteAllText(rsTarget, "ancienne-version-restauree");
+                File.WriteAllText(rsNew, "nouvelle-version-a-restaurer");
+                bool rsOk;
+                string rsErr;
+                AppUpdater.TestAfterBackupHook = t => { File.WriteAllText(t, "contenu-corrompu"); throw new IOException("echec simule apres sauvegarde"); };
+                try { rsOk = AppUpdater.ApplyFiles(rsTarget, rsNew, rsOld, out rsErr); }
+                finally { AppUpdater.TestAfterBackupHook = null; }
+                Check(sb, ref errors, "MAJ remplacement : echec apres sauvegarde .old -> restauration de l'ancienne version",
+                    !rsOk && rsErr.Contains("echec simule") && File.ReadAllText(rsTarget) == "ancienne-version-restauree"
+                    && File.ReadAllText(rsOld) == "ancienne-version-restauree" && File.Exists(rsNew),
+                    $"ok={rsOk} err={rsErr} cible={File.ReadAllText(rsTarget)}");
+
+                string hrDir = Path.Combine(testRoot, "update-helper-restore");
+                Directory.CreateDirectory(hrDir);
+                string hrTarget = Path.Combine(hrDir, "KiwiHub.exe");
+                string hrNew = Path.Combine(hrDir, AppUpdater.StagedFileName);
+                string hrOld = Path.Combine(hrDir, AppUpdater.OldFileName);
+                byte[] hrNewBytes = Encoding.UTF8.GetBytes("nouvelle-version-helper-restauree");
+                string hrNewSha = Convert.ToHexString(SHA256.HashData(hrNewBytes)).ToLowerInvariant();
+                File.WriteAllText(hrTarget, "ancienne-version-helper-restauree");
+                File.WriteAllBytes(hrNew, hrNewBytes);
+                int hrRc;
+                AppUpdater.TestAfterBackupHook = t => { File.WriteAllText(t, "contenu-corrompu"); throw new IOException("echec simule helper"); };
+                try { hrRc = AppUpdater.RunHelper(new[] { "--target=" + hrTarget, "--new=" + hrNew, "--old=" + hrOld, "--sha256=" + hrNewSha }); }
+                finally { AppUpdater.TestAfterBackupHook = null; }
+                Check(sb, ref errors, "MAJ helper : echec pendant le remplacement -> restauration depuis .old, code d'erreur",
+                    hrRc != 0 && File.ReadAllText(hrTarget) == "ancienne-version-helper-restauree" && File.ReadAllText(hrOld) == "ancienne-version-helper-restauree",
+                    $"rc={hrRc} cible={File.ReadAllText(hrTarget)}");
 
                 string helperDir = Path.Combine(testRoot, "update-helper");
                 Directory.CreateDirectory(helperDir);
@@ -3994,6 +4111,12 @@ public static class SelfTest
                     }
                     if (host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
                     {
+                        var rr = new HttpResponseMessage(HttpStatusCode.Found);
+                        rr.Headers.Location = new Uri("https://release-assets.githubusercontent.com/github-production-release-asset/asset?X-Amz=1");
+                        return Task.FromResult(rr);
+                    }
+                    if (host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+                    {
                         assetCalls++;
                         byte[] data = senderMode == "download-bad" ? Enumerable.Repeat((byte)'X', upPayload.Length).ToArray() : upPayload;
                         return Task.FromResult(BytesResp(data));
@@ -4019,7 +4142,7 @@ public static class SelfTest
                     await persistBridge.HandleMessageAsync(JsonSerializer.Serialize(new { id = "persist-1", cmd = "markAppNotesSeen", args = new { } }));
                     var upSeenReload = SettingsStore.Load();
                     Check(sb, ref errors, "MAJ notes : markAppNotesSeen mémorise la version vue dans les reglages (persistant)",
-                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.20.0" && copy.LastSeenAppNotesVersion == "0.20.0" && upSeenReload.LastSeenAppNotesVersion == "0.20.0",
+                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.20.1" && copy.LastSeenAppNotesVersion == "0.20.1" && upSeenReload.LastSeenAppNotesVersion == "0.20.1",
                         $"etat={Str(upSeenSettings, "lastSeenAppNotesVersion")} disque={upSeenReload.LastSeenAppNotesVersion}");
 
                     string rawCheck = await RawCall("checkAppUpdate", new { auto = true });
@@ -4124,6 +4247,7 @@ public static class SelfTest
                 finally
                 {
                     AppUpdater.TestSenderOverride = null;
+                    AppUpdater.TestAfterBackupHook = null;
                     AppUpdater.ExeDirOverride = null;
                     AppUpdater.HelperLauncherOverride = null;
                     HttpDownloader.TestSenderOverride = null;

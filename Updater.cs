@@ -34,7 +34,7 @@ public static class AppUpdater
     public static readonly IReadOnlySet<string> ApiHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "api.github.com" };
     public static readonly IReadOnlySet<string> AssetHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "github.com", "objects.githubusercontent.com"
+        "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"
     };
 
     private static readonly Regex StableTag = new(@"^v?(\d+(?:\.\d+){1,3})$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -43,6 +43,8 @@ public static class AppUpdater
     internal static string? ExeDirOverride { get; set; }
     internal static Func<int, string, string, string, string, bool>? HelperLauncherOverride { get; set; }
     internal static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TestSenderOverride { get; set; }
+    /// <summary>Point d'injection reserve aux auto-tests pour simuler un echec apres la sauvegarde .old.</summary>
+    internal static Action<string>? TestAfterBackupHook { get; set; }
 
     public static string ExeDir => ExeDirOverride ?? Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory) ?? AppContext.BaseDirectory;
 
@@ -167,6 +169,7 @@ public static class AppUpdater
         try
         {
             if (hadOld) File.Copy(target, oldExe, true);
+            TestAfterBackupHook?.Invoke(target);
             File.Move(newExe, target, true);
             if (!File.Exists(target)) throw new IOException("Executable cible absent apres remplacement.");
             return true;

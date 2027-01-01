@@ -312,7 +312,24 @@ public static class HttpDownloader
             reason = "URL avec identifiants refusee";
             return false;
         }
-        if (allowedHosts != null && !allowedHosts.Contains(uri.Host))
+        if (uri.Port != 443)
+        {
+            reason = "port non autorisé (" + uri.Port + ")";
+            return false;
+        }
+        var hostAllowed = false;
+        if (allowedHosts != null)
+        {
+            foreach (var host in allowedHosts)
+            {
+                if (string.Equals(host, uri.Host, StringComparison.OrdinalIgnoreCase))
+                {
+                    hostAllowed = true;
+                    break;
+                }
+            }
+        }
+        if (allowedHosts != null && !hostAllowed)
         {
             reason = "hôte non autorisé (" + uri.Host + ")";
             return false;
