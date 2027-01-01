@@ -361,7 +361,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.20.0";
+    public const string AppVersion = "0.20.1";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {

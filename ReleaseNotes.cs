@@ -4,12 +4,12 @@ namespace KiwiHub;
 public static class ReleaseNotes
 {
     public const string Current = """
-## Mises a jour de KiwiHub
+## Correction du telechargement des mises a jour
 
-- Verification silencieuse au demarrage via les releases GitHub officielles (canal stable, desactivable dans Reglages, au plus une fois par 24 h).
-- Banniere discrete « Version X disponible » avec consultation des notes et telechargement uniquement sur ton action.
-- Telechargement verifie par SHA256, sauvegarde de l'ancienne version et restauration automatique en cas d'echec.
-- Aucune installation silencieuse : tu confirmes toujours l'installation et la relance.
+- Correction 0.20.1 : les mises a jour KiwiHub suivent a nouveau la redirection officielle de GitHub vers release-assets.githubusercontent.com. Le telechargement et l'installation automatiques fonctionnent.
+- Utilisateurs de la 0.20.0 : installe la 0.20.1 a la main (telecharge KiwiHub.exe depuis la release GitHub), car ta mise a jour automatique est bloquee.
+- Securite inchangee : HTTPS uniquement, hotes autorises en egalite stricte (github.com, objects.githubusercontent.com, release-assets.githubusercontent.com), port 443 uniquement, redirections controlees (max 5), SHA256 obligatoire, plafond de taille et fichier temporaire supprime si le hash differe.
+- Remplacement : sauvegarde KiwiHub.exe.old, restauration automatique en cas d'echec, aucune installation silencieuse.
 
 ## Thunderstore
 
@@ -24,7 +24,6 @@ public static class ReleaseNotes
 ## Limites connues
 
 - Canal stable uniquement ; les pre-releases sont ignorees.
-- Les telechargements de mise a jour sont limites aux hôtes autorises.
 - Executable non signe : SmartScreen peut afficher un avertissement.
 """;
 }
