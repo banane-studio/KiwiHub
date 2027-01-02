@@ -224,7 +224,7 @@ internal sealed class PriceUnavailableException : Exception
 /// Prix et promotions : CheapShark (sans cle, principal), Steam (secondaire, ID Steam requis), IsThereAnyDeal (cle personnelle DPAPI).
 /// Cache local 6 h dans le dossier de donnees KiwiHub (jamais settings.json), files d'attente espacees par fournisseur.
 /// </summary>
-public sealed class PriceService
+public sealed partial class PriceService
 {
     public static readonly TimeSpan CacheTtl = TimeSpan.FromHours(6);
     private const int MaxCacheEntries = 200;
@@ -298,7 +298,7 @@ public sealed class PriceService
     };
 
     /// <summary>Espacement strict des requetes par fournisseur (file d'attente + delai minimal + cooldown 429).</summary>
-    private async Task<(string Body, int Status)> SendRateLimitedAsync(string provider, HttpMethod method, string url, string? itadKey, string? jsonBody, CancellationToken ct)
+    private async Task<(string Body, int Status)> SendRateLimitedAsync(string provider, HttpMethod method, string url, string? itadKey, string? jsonBody, CancellationToken ct, Action<HttpResponseMessage>? onResponse = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("URL d'API de prix invalide.");
@@ -320,7 +320,7 @@ public sealed class PriceService
             gate.NextAllowedUtc = now + interval;
             try
             {
-                return await SendOnceAsync(provider, method, uri, itadKey, jsonBody, ct).ConfigureAwait(false);
+                return await SendOnceAsync(provider, method, uri, itadKey, jsonBody, ct, onResponse).ConfigureAwait(false);
             }
             catch (PriceHttpException ex) when (ex.Status == 429)
             {
@@ -337,7 +337,7 @@ public sealed class PriceService
         }
     }
 
-    private async Task<(string Body, int Status)> SendOnceAsync(string provider, HttpMethod method, Uri uri, string? itadKey, string? jsonBody, CancellationToken ct)
+    private async Task<(string Body, int Status)> SendOnceAsync(string provider, HttpMethod method, Uri uri, string? itadKey, string? jsonBody, CancellationToken ct, Action<HttpResponseMessage>? onResponse = null)
     {
         using var req = new HttpRequestMessage(method, uri);
         req.Headers.TryAddWithoutValidation("Accept", "application/json");
@@ -347,6 +347,7 @@ public sealed class PriceService
         using var resp = Env.Sender != null
             ? await Env.Sender(req, ct).ConfigureAwait(false)
             : await SharedHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        onResponse?.Invoke(resp);
         int status = (int)resp.StatusCode;
         if (status == 429)
         {
@@ -390,9 +391,9 @@ public sealed class PriceService
         return (body, status);
     }
 
-    private async Task<JsonDocument> GetJsonAsync(string provider, string url, string? itadKey, CancellationToken ct, HttpMethod? method = null, string? jsonBody = null)
+    private async Task<JsonDocument> GetJsonAsync(string provider, string url, string? itadKey, CancellationToken ct, HttpMethod? method = null, string? jsonBody = null, Action<HttpResponseMessage>? onResponse = null)
     {
-        var (body, _) = await SendRateLimitedAsync(provider, method ?? HttpMethod.Get, url, itadKey, jsonBody, ct).ConfigureAwait(false);
+        var (body, _) = await SendRateLimitedAsync(provider, method ?? HttpMethod.Get, url, itadKey, jsonBody, ct, onResponse).ConfigureAwait(false);
         return JsonDocument.Parse(body);
     }
 
@@ -564,7 +565,9 @@ public sealed class PriceService
     {
         try
         {
-            var files = new DirectoryInfo(CacheDirectory).GetFiles("prix-*.json");
+            var files = new DirectoryInfo(CacheDirectory).GetFiles("*.json")
+                .Where(f => f.Name.StartsWith("prix-", StringComparison.Ordinal) || f.Name.StartsWith("promo-", StringComparison.Ordinal))
+                .ToArray();
             if (files.Length <= MaxCacheEntries) return;
             foreach (var old in files.OrderBy(f => f.LastWriteTimeUtc).Take(files.Length - MaxCacheEntries))
             {
@@ -586,7 +589,7 @@ public sealed class PriceService
         try
         {
             if (!Directory.Exists(CacheDirectory)) return 0;
-            foreach (var name in new[] { "prix-*.json", "prix-*.json.tmp", "cheapshark-stores.json" })
+            foreach (var name in new[] { "prix-*.json", "prix-*.json.tmp", "promo-*.json", "promo-*.json.tmp", "cheapshark-stores.json" })
             {
                 foreach (var file in Directory.GetFiles(CacheDirectory, name))
                 {
@@ -840,7 +843,18 @@ public sealed class PriceService
             if (store.ValueKind != JsonValueKind.Object) continue;
             var id = Str(store, "storeID");
             var name = Str(store, "storeName");
-            if (id.Length > 0 && name.Length > 0) map[id] = name;
+            if (id.Length == 0 || name.Length == 0) continue;
+            if (store.TryGetProperty("isActive", out var activeEl))
+            {
+                bool active = true;
+                if (activeEl.ValueKind == JsonValueKind.Number && activeEl.TryGetInt32(out var activeNum)) active = activeNum != 0;
+                else if (activeEl.ValueKind == JsonValueKind.String) active = !string.Equals(activeEl.GetString(), "0", StringComparison.Ordinal);
+                else if (activeEl.ValueKind == JsonValueKind.False) active = false;
+                if (!active) continue;
+            }
+            if (PriceFilters.IsResellerStore(name)) continue;
+            if (!IsSafeId(id)) continue;
+            map[id] = name;
         }
         lock (_storesSync)
         {

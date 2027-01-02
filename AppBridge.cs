@@ -376,7 +376,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.22.0";
+    public const string AppVersion = "0.22.1";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -1358,6 +1358,21 @@ public sealed partial class AppBridge
                 var removed = Prices.ClearCache();
                 return new SimpleResultDto { Ok = true, Count = removed, Message = "Cache des prix vidé." };
             }
+
+            case "promotionsCatalog":
+                return await PromotionsCatalogCommandAsync(a);
+
+            case "promotionsGame":
+                return await PromotionsGameCommandAsync(a);
+
+            case "promotionsWatchCheck":
+                return await PromotionsWatchCheckCommandAsync();
+
+            case "promotionsWatchAdd":
+                return PromotionsWatchAddCommand(a);
+
+            case "promotionsWatchRemove":
+                return PromotionsWatchRemoveCommand(a);
 
             default:
                 if (IsWebCommand(cmd)) return await DispatchWebAsync(cmd, a);

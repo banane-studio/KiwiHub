@@ -1839,7 +1839,7 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.22.0, 1 jeu, aucun profil", Str(st, "version") == "0.22.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.22.1, 1 jeu, aucun profil", Str(st, "version") == "0.22.1" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
 
@@ -1897,7 +1897,7 @@ public static class SelfTest
                 ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
             Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
                 webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
-                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.22.0" && Str(webModule, "entry") == "web" &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.22.1" && Str(webModule, "entry") == "web" &&
                 webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
                 webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
                 webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
@@ -3743,7 +3743,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.22.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.22"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.22.1" && (s.Ua ?? "").StartsWith("KiwiHub/0.22"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 
@@ -4660,7 +4660,7 @@ public static class SelfTest
                     await persistBridge.HandleMessageAsync(JsonSerializer.Serialize(new { id = "persist-1", cmd = "markAppNotesSeen", args = new { } }));
                     var upSeenReload = SettingsStore.Load();
                     Check(sb, ref errors, "MAJ notes : markAppNotesSeen mémorise la version vue dans les reglages (persistant)",
-                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.22.0" && copy.LastSeenAppNotesVersion == "0.22.0" && upSeenReload.LastSeenAppNotesVersion == "0.22.0",
+                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.22.1" && copy.LastSeenAppNotesVersion == "0.22.1" && upSeenReload.LastSeenAppNotesVersion == "0.22.1",
                         $"etat={Str(upSeenSettings, "lastSeenAppNotesVersion")} disque={upSeenReload.LastSeenAppNotesVersion}");
 
                     string rawCheck = await RawCall("checkAppUpdate", new { auto = true });
@@ -6041,6 +6041,358 @@ public static class SelfTest
                 Check(sb, ref errors, "prix : nettoyage final (cle ITAD supprimee, prix desactives, pays FR)", prCleanup,
                     $"fichier={File.Exists(prItadFile)} enabled={copy.PriceEnabled}");
                 bridge.Prices = new PriceService();
+            }
+
+            // ---- 0.22.1 : catalogue de promotions, fiche jeu et liste de suivi (CheapShark simule, aucun appel reseau reel) ----
+            {
+                var pmDisabled = await Call("promotionsCatalog", new { pageSize = 24 });
+                var pmGameDisabled = await Call("promotionsGame", new { gameId = "100" });
+                var pmWatchDisabled = await Call("promotionsWatchCheck");
+                var pmWatchAddDisabled = await Call("promotionsWatchAdd", new { gameId = "100", title = "Jeu Test", targetPrice = 8 });
+                Check(sb, ref errors, "promotions : desactivees -> catalogue, fiche et suivi en statut disabled, aucun reseau, aucun fichier de suivi",
+                    Str(pmDisabled, "status") == "disabled" && Str(pmDisabled, "message") == "Prix et promotions désactivés"
+                    && Str(pmGameDisabled, "status") == "disabled" && Str(pmGameDisabled, "message") == "Prix et promotions désactivés"
+                    && Str(pmWatchDisabled, "status") == "disabled" && Int(pmWatchDisabled, "badgeCount") == 0
+                    && Str(pmWatchAddDisabled, "status") == "disabled" && Len(pmWatchAddDisabled, "items") == 0
+                    && !File.Exists(PriceWatchlistStore.FilePath),
+                    $"catalogue={Str(pmDisabled, "status")} fiche={Str(pmGameDisabled, "status")} suivi={Str(pmWatchDisabled, "status")} fichier={File.Exists(PriceWatchlistStore.FilePath)}");
+
+                const string pmSecret = "promo-secret-test-9271";
+                var pmEnabled = await Call("saveSettings", new { priceEnabled = true, priceCountry = "FR", priceProviderOrder = new[] { "cheapshark", "steam", "itad" }, priceSteamEnabled = true, itadKey = pmSecret });
+                string pmItadFile = Path.Combine(AppPaths.Root, "secrets", "isthereanydeal.dpapi");
+                Check(sb, ref errors, "promotions : activation des prix et cle ITAD chiffree DPAPI, aucun secret dans l'etat",
+                    Bool(pmEnabled.GetProperty("settings"), "priceEnabled") && Bool(pmEnabled.GetProperty("settings"), "itadKeySet")
+                    && ItadKeyStore.GetKey() == pmSecret && File.Exists(pmItadFile)
+                    && !pmEnabled.ToString().Contains(pmSecret, StringComparison.Ordinal),
+                    $"enabled={Bool(pmEnabled.GetProperty("settings"), "priceEnabled")} cle={ItadKeyStore.GetKey() == pmSecret}");
+
+                var pmOldLibEnv = bridge.LibraryEnv;
+                var pmClock = new DateTime(2027, 1, 2, 4, 0, 0, DateTimeKind.Utc);
+                var pmRequests = new List<string>();
+                var pmDelays = new List<TimeSpan>();
+                string pmStoresJson = """
+                    [{"storeID":"1","storeName":"Steam","isActive":1},
+                     {"storeID":"2","storeName":"GamersGate","isActive":1},
+                     {"storeID":"7","storeName":"Boutique Test","isActive":1},
+                     {"storeID":"88","storeName":"G2A","isActive":1},
+                     {"storeID":"15","storeName":"Instant Gaming","isActive":1},
+                     {"storeID":"3","storeName":"Ancien Magasin","isActive":0}]
+                    """;
+                string pmDealA = """{"gameID":"100","title":"Jeu Test","steamAppID":"424242","storeID":"1","salePrice":"9.99","normalPrice":"19.99","savings":"50.0","dealRating":"8.5","dealID":"dealA","thumb":"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/424242/header.jpg"}""";
+                string pmDealB = """{"gameID":"200","title":"Autre Jeu","steamAppID":null,"storeID":"2","salePrice":"4.99","normalPrice":"19.99","savings":"75.0","dealRating":"6.0","dealID":"dealB","thumb":"https://evil.example/p.jpg"}""";
+                string pmDealReseller = """{"gameID":"300","title":"Jeu Revendeur","storeID":"88","salePrice":"1.00","normalPrice":"20.00","savings":"95.0","dealRating":"9.9","dealID":"dealRes"}""";
+                string pmDealInactive = """{"gameID":"301","title":"Jeu Ancien","storeID":"3","salePrice":"2.00","normalPrice":"20.00","savings":"90.0","dealRating":"9.0","dealID":"dealOld"}""";
+                string pmDealE = """{"gameID":"400","title":"Petit Jeu","storeID":"7","salePrice":"15.00","normalPrice":"20.00","savings":"25.0","dealRating":"5.0","dealID":"dealE"}""";
+                string pmDealF = """{"gameID":"500","title":"Jeu Test","storeID":"7","salePrice":"18.00","normalPrice":"20.00","savings":"10.0","dealRating":"4.0","dealID":"dealF"}""";
+                string pmDealBadId = """{"gameID":"../x","title":"Indesirable","storeID":"1","salePrice":"1.00","normalPrice":"20.00","savings":"95.0","dealRating":"9.0","dealID":"dealBad"}""";
+                string pmDealsPage0 = "[" + string.Join(",", pmDealA, pmDealB, pmDealReseller, pmDealInactive, pmDealE, pmDealF, pmDealBadId) + "]";
+                string pmDealFilterOk = """{"gameID":"100","title":"Jeu Test","storeID":"1","salePrice":"9.99","normalPrice":"19.99","savings":"50.0","dealRating":"8.5","dealID":"dealA"}""";
+                string pmDealTooHigh = """{"gameID":"110","title":"Jeu Test","storeID":"1","salePrice":"16.99","normalPrice":"19.99","savings":"15.0","dealRating":"8.0","dealID":"dealH"}""";
+                string pmDealLowDiscount = """{"gameID":"111","title":"Jeu Test","storeID":"1","salePrice":"9.99","normalPrice":"19.99","savings":"20.0","dealRating":"8.0","dealID":"dealD"}""";
+                string pmDealLowRating = """{"gameID":"112","title":"Jeu Test","storeID":"1","salePrice":"8.99","normalPrice":"19.99","savings":"55.0","dealRating":"5.0","dealID":"dealR"}""";
+                string pmDealsFiltered = "[" + string.Join(",", pmDealFilterOk, pmDealTooHigh, pmDealLowDiscount, pmDealLowRating) + "]";
+                string pmGame100 = """
+                    {"info":{"title":"Jeu Test","steamAppID":"424242","thumb":"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/424242/header.jpg"},
+                     "cheapestPriceEver":{"price":"4.99"},
+                     "deals":[{"storeID":"1","dealID":"dealA","price":"9.99","retailPrice":"19.99","savings":"50.0"},
+                              {"storeID":"2","dealID":"dealB","price":"5.99","retailPrice":"19.99","savings":"70.0"},
+                              {"storeID":"88","dealID":"dealRes","price":"1.00","retailPrice":"19.99","savings":"95.0"}]}
+                    """;
+                HttpResponseMessage PmPage(string json, int totalPages)
+                {
+                    var resp = TestJsonResponse(json);
+                    resp.Headers.TryAddWithoutValidation("X-Total-Page-Count", totalPages.ToString());
+                    return resp;
+                }
+                var pmRoutes = new Dictionary<string, Func<HttpRequestMessage, HttpResponseMessage>>(StringComparer.Ordinal)
+                {
+                    ["/api/1.0/stores"] = _ => TestJsonResponse(pmStoresJson),
+                    ["/api/1.0/deals?pageNumber=0&pageSize=24&sortBy=DealRating&desc=1"] = _ => PmPage(pmDealsPage0, 3),
+                    ["/api/1.0/deals?pageNumber=1&pageSize=24&sortBy=DealRating&desc=1"] = _ => PmPage("[" + pmDealA + "]", 3),
+                    ["/api/1.0/deals?pageNumber=2&pageSize=24&sortBy=DealRating&desc=1"] = _ => PmPage("[" + pmDealB + "]", 3),
+                    ["/api/1.0/deals?pageNumber=0&pageSize=10&storeID=1&upperPrice=15&title=Jeu%20Test&sortBy=Price&desc=0"] = _ => PmPage(pmDealsFiltered, 5),
+                    ["/api/1.0/deals?pageNumber=0&pageSize=24&sortBy=Savings&desc=1"] = _ => PmPage("[]", 0),
+                    ["/api/1.0/deals?pageNumber=0&pageSize=24&sortBy=Recent&desc=1"] = _ => PmPage("[]", 0),
+                    ["/api/1.0/games?id=100"] = _ => TestJsonResponse(pmGame100),
+                    ["/api/1.0/games?id=998"] = _ => TestJsonResponse("{}", HttpStatusCode.InternalServerError)
+                };
+                for (int pmId = 101; pmId <= 107; pmId++)
+                {
+                    var gid = pmId.ToString();
+                    pmRoutes["/api/1.0/games?id=" + gid] = _ => TestJsonResponse(
+                        "{\"info\":{\"title\":\"Jeu " + gid + "\",\"steamAppID\":\"424242\"},\"cheapestPriceEver\":{\"price\":\"4.99\"},\"deals\":["
+                        + "{\"storeID\":\"2\",\"price\":\"9.99\",\"retailPrice\":\"19.99\",\"savings\":\"50.0\",\"dealID\":\"deal" + gid + "\"},"
+                        + "{\"storeID\":\"88\",\"price\":\"1.00\",\"retailPrice\":\"19.99\",\"savings\":\"95.0\",\"dealID\":\"bad" + gid + "\"}]}");
+                }
+                var pmLibDir = Path.Combine(testRoot, "LibJeuTest");
+                Directory.CreateDirectory(pmLibDir);
+                bridge.LibraryEnv = new LibraryEnvironment
+                {
+                    DetectGames = () => new List<LauncherGame> { new() { Launcher = "steam", Id = "424242", Name = "Jeu Test", InstallDir = pmLibDir } },
+                    DetectLauncherExes = () => new Dictionary<string, string>(),
+                    OwnedSteamAppIds = () => null
+                };
+                bridge.Prices = new PriceService(new PriceEnvironment
+                {
+                    Sender = TestPriceRouter(pmRoutes, pmRequests),
+                    UtcNow = () => pmClock,
+                    Delay = ts => { pmDelays.Add(ts); pmClock = pmClock.Add(ts); return Task.CompletedTask; },
+                    CheapSharkInterval = TimeSpan.FromMilliseconds(1500)
+                });
+                try
+                {
+                    string pmLogBefore = File.Exists(AppPaths.LogFile) ? File.ReadAllText(AppPaths.LogFile) : "";
+                    var pmCatalog = await Call("promotionsCatalog", new { pageSize = 24 });
+                    var pmDeals = pmCatalog.GetProperty("deals");
+                    JsonElement? PmDeal(string gameId)
+                    {
+                        foreach (var d in pmDeals.EnumerateArray()) if (Str(d, "gameId") == gameId) return d;
+                        return null;
+                    }
+                    var pmDealAEl = PmDeal("100");
+                    var pmDealBEl = PmDeal("200");
+                    var pmDealEEl = PmDeal("400");
+                    var pmDealFEl = PmDeal("500");
+                    var pmStores = pmCatalog.GetProperty("stores").EnumerateArray().Select(x => Str(x, "name")).ToArray();
+                    var pmGameJson = pmCatalog.ToString();
+                    Check(sb, ref errors, "promotions : offres du moment (statut ok, USD, attribution, 4 offres valides, pagination X-Total-Page-Count)",
+                        Str(pmCatalog, "status") == "ok" && Str(pmCatalog, "provider") == "cheapshark"
+                        && Str(pmCatalog, "attribution") == "Prix fournis par CheapShark" && Str(pmCatalog, "currency") == "USD"
+                        && Len(pmCatalog, "deals") == 4 && Int(pmCatalog, "totalPages") == 3 && Bool(pmCatalog, "hasMore")
+                        && Int(pmCatalog, "page") == 0 && Int(pmCatalog, "pageSize") == 24,
+                        $"status={Str(pmCatalog, "status")} offres={Len(pmCatalog, "deals")} pages={Int(pmCatalog, "totalPages")}");
+                    Check(sb, ref errors, "promotions : boutiques issues de /stores, revendeurs (G2A, Instant Gaming) et boutique inactive exclus",
+                        pmStores.Length == 3 && pmStores.Contains("Steam") && pmStores.Contains("GamersGate") && pmStores.Contains("Boutique Test")
+                        && !pmGameJson.Contains("G2A", StringComparison.OrdinalIgnoreCase) && !pmGameJson.Contains("Instant Gaming", StringComparison.OrdinalIgnoreCase)
+                        && !pmGameJson.Contains("Ancien Magasin", StringComparison.OrdinalIgnoreCase) && !pmGameJson.Contains("Revendeur", StringComparison.OrdinalIgnoreCase),
+                        $"boutiques={string.Join(",", pmStores)}");
+                    Check(sb, ref errors, "promotions : offres correctement mappees (prix, prix normal, remise, note, vignette valide sinon vide, lien redirect)",
+                        pmDealAEl.HasValue && Str(pmDealAEl.Value, "title") == "Jeu Test" && pmDealAEl.Value.GetProperty("price").GetDecimal() == 9.99m
+                        && pmDealAEl.Value.GetProperty("regularPrice").GetDecimal() == 19.99m && Int(pmDealAEl.Value, "discountPercent") == 50
+                        && pmDealAEl.Value.GetProperty("rating").GetDecimal() == 8.5m
+                        && Str(pmDealAEl.Value, "thumb") == "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/424242/header.jpg"
+                        && Str(pmDealAEl.Value, "url") == "https://www.cheapshark.com/redirect?dealID=dealA"
+                        && pmDealBEl.HasValue && Str(pmDealBEl.Value, "thumb") == "" && Int(pmDealBEl.Value, "discountPercent") == 75
+                        && !pmDeals.EnumerateArray().Any(d => Str(d, "gameId") == "300" || Str(d, "gameId") == "301" || Str(d, "gameId") == "../x"),
+                        $"A={(pmDealAEl.HasValue ? Str(pmDealAEl.Value, "url") : "absent")} B={(pmDealBEl.HasValue ? Str(pmDealBEl.Value, "thumb") : "absent")}");
+                    Check(sb, ref errors, "promotions : marque 'Dans ma bibliotheque' par id Steam ou titre exact, sans compte",
+                        pmDealAEl.HasValue && Bool(pmDealAEl.Value, "inLibrary") && pmDealFEl.HasValue && Bool(pmDealFEl.Value, "inLibrary")
+                        && pmDealBEl.HasValue && !Bool(pmDealBEl.Value, "inLibrary") && pmDealEEl.HasValue && !Bool(pmDealEEl.Value, "inLibrary"),
+                        $"A={(pmDealAEl.HasValue && Bool(pmDealAEl.Value, "inLibrary"))} B={(pmDealBEl.HasValue && Bool(pmDealBEl.Value, "inLibrary"))} F={(pmDealFEl.HasValue && Bool(pmDealFEl.Value, "inLibrary"))}");
+                    Check(sb, ref errors, "promotions : vignettes HTTPS validees (http, hote usurpe, port, userinfo refuses)",
+                        PriceService.TryValidatePromoThumb("https://shared.fastly.steamstatic.com/a.jpg", out _)
+                        && !PriceService.TryValidatePromoThumb("http://shared.fastly.steamstatic.com/a.jpg", out _)
+                        && !PriceService.TryValidatePromoThumb("https://shared.fastly.steamstatic.com.evil.example/a.jpg", out _)
+                        && !PriceService.TryValidatePromoThumb("https://shared.fastly.steamstatic.com:8443/a.jpg", out _)
+                        && !PriceService.TryValidatePromoThumb("https://user@shared.fastly.steamstatic.com/a.jpg", out _));
+
+                    int pmReqAfterFirst = pmRequests.Count;
+                    Check(sb, ref errors, "promotions : premiere requete /deals = sortBy=DealRating&desc=1 (popularite), /stores puis /deals",
+                        pmRequests.Any(r => r == "www.cheapshark.com/api/1.0/stores")
+                        && pmRequests.Any(r => r == "www.cheapshark.com/api/1.0/deals?pageNumber=0&pageSize=24&sortBy=DealRating&desc=1"),
+                        string.Join(" | ", pmRequests));
+                    var pmCatalogCache = await Call("promotionsCatalog", new { pageSize = 24 });
+                    Check(sb, ref errors, "promotions : cache local 6 h -> seconde demande servie par le cache sans requete",
+                        Bool(pmCatalogCache, "fromCache") && Str(pmCatalogCache, "status") == "ok" && Len(pmCatalogCache, "deals") == 4 && pmRequests.Count == pmReqAfterFirst,
+                        $"fromCache={Bool(pmCatalogCache, "fromCache")} req={pmRequests.Count}/{pmReqAfterFirst}");
+                    pmClock = pmClock.Add(TimeSpan.FromHours(6).Add(TimeSpan.FromMinutes(1)));
+                    var pmCatalogExpired = await Call("promotionsCatalog", new { pageSize = 24 });
+                    Check(sb, ref errors, "promotions : cache expire apres 6 h -> nouvelle requete /deals",
+                        !Bool(pmCatalogExpired, "fromCache") && pmRequests.Count == pmReqAfterFirst + 1,
+                        $"fromCache={Bool(pmCatalogExpired, "fromCache")} req={pmRequests.Count}");
+
+                    var pmFiltered = await Call("promotionsCatalog", new { query = "Jeu Test", storeId = "1", maxPrice = 15, minDiscount = 30, minRating = 7, sort = "price", page = 0, pageSize = 10 });
+                    var pmFilteredDeals = pmFiltered.GetProperty("deals");
+                    Check(sb, ref errors, "promotions : recherche + filtres (boutique, prix max, remise min, note min) + tri prix -> une seule offre valide, parametres transmis",
+                        Str(pmFiltered, "status") == "ok" && Len(pmFiltered, "deals") == 1
+                        && Str(pmFilteredDeals[0], "gameId") == "100"
+                        && pmRequests.Contains("www.cheapshark.com/api/1.0/deals?pageNumber=0&pageSize=10&storeID=1&upperPrice=15&title=Jeu%20Test&sortBy=Price&desc=0")
+                        && Int(pmFiltered, "totalPages") == 5 && Bool(pmFiltered, "hasMore"),
+                        $"offres={Len(pmFiltered, "deals")} req={string.Join(" | ", pmRequests.Where(r => r.Contains("/deals?")))}");
+
+                    int pmReqBeforeStore = pmRequests.Count;
+                    var pmResellerStore = await Call("promotionsCatalog", new { storeId = "88", pageSize = 24 });
+                    Check(sb, ref errors, "promotions : boutique revendeuse absente de la liste -> resultat vide sans requete /deals",
+                        Str(pmResellerStore, "status") == "ok" && Len(pmResellerStore, "deals") == 0 && Len(pmResellerStore, "stores") == 3
+                        && pmRequests.Count == pmReqBeforeStore,
+                        $"offres={Len(pmResellerStore, "deals")} req={pmRequests.Count}/{pmReqBeforeStore}");
+
+                    await Call("promotionsCatalog", new { sort = "discount", pageSize = 24 });
+                    await Call("promotionsCatalog", new { sort = "recent", pageSize = 24 });
+                    var pmPage1 = await Call("promotionsCatalog", new { page = 1, pageSize = 24 });
+                    var pmPage2 = await Call("promotionsCatalog", new { page = 2, pageSize = 24 });
+                    Check(sb, ref errors, "promotions : tris remise/recence et pagination par lots (hasMore vrai page 1, faux page 2)",
+                        pmRequests.Contains("www.cheapshark.com/api/1.0/deals?pageNumber=0&pageSize=24&sortBy=Savings&desc=1")
+                        && pmRequests.Contains("www.cheapshark.com/api/1.0/deals?pageNumber=0&pageSize=24&sortBy=Recent&desc=1")
+                        && Int(pmPage1, "page") == 1 && Bool(pmPage1, "hasMore") && Len(pmPage1, "deals") == 1
+                        && Int(pmPage2, "page") == 2 && !Bool(pmPage2, "hasMore") && Len(pmPage2, "deals") == 1,
+                        $"page1={Int(pmPage1, "page")}/{Bool(pmPage1, "hasMore")} page2={Int(pmPage2, "page")}/{Bool(pmPage2, "hasMore")}");
+                    Check(sb, ref errors, "promotions : espacement des requetes CheapShark (intervalle 1,5 s)",
+                        pmDelays.Any(d => d >= TimeSpan.FromMilliseconds(1500)),
+                        string.Join(",", pmDelays.Select(d => d.TotalMilliseconds)));
+
+                    // Fiche d'offre d'un jeu : toutes les boutiques triees par prix, historique, marque bibliotheque.
+                    var pmGame = await Call("promotionsGame", new { gameId = "100" });
+                    var pmGameOffers = pmGame.GetProperty("offers");
+                    Check(sb, ref errors, "promotions : fiche jeu (toutes boutiques triees par prix, revendeur exclu, historique 4.99 USD, dans ma bibliotheque)",
+                        Str(pmGame, "status") == "ok" && Str(pmGame, "gameId") == "100" && Str(pmGame, "title") == "Jeu Test"
+                        && Str(pmGame, "attribution") == "Prix fournis par CheapShark" && Str(pmGame, "currency") == "USD"
+                        && pmGame.GetProperty("historicalLow").GetDecimal() == 4.99m && Bool(pmGame, "inLibrary")
+                        && Len(pmGame, "offers") == 2
+                        && Str(pmGameOffers[0], "store") == "GamersGate" && pmGameOffers[0].GetProperty("price").GetDecimal() == 5.99m
+                        && Str(pmGameOffers[0], "url") == "https://www.cheapshark.com/redirect?dealID=dealB"
+                        && Str(pmGameOffers[1], "store") == "Steam" && pmGameOffers[1].GetProperty("price").GetDecimal() == 9.99m
+                        && !pmGame.ToString().Contains("G2A", StringComparison.OrdinalIgnoreCase),
+                        $"status={Str(pmGame, "status")} offres={Len(pmGame, "offers")} jeu={Str(pmGame, "title")}");
+                    int pmReqAfterGame = pmRequests.Count;
+                    var pmGameCached = await Call("promotionsGame", new { gameId = "100" });
+                    Check(sb, ref errors, "promotions : fiche jeu en cache 6 h, marque bibliotheque recalculee, aucune requete",
+                        Bool(pmGameCached, "fromCache") && Bool(pmGameCached, "inLibrary") && pmRequests.Count == pmReqAfterGame,
+                        $"fromCache={Bool(pmGameCached, "fromCache")} req={pmRequests.Count}/{pmReqAfterGame}");
+                    var pmGameInvalid = await Call("promotionsGame", new { gameId = "../x" });
+                    var pmGameMissing = await Call("promotionsGame", new { gameId = "999" });
+                    var pmGameError = await Call("promotionsGame", new { gameId = "998" });
+                    Check(sb, ref errors, "promotions : fiche jeu identifiant invalide/404 -> not_found 'Jeu non trouvé', erreur serveur -> unavailable discret",
+                        Str(pmGameInvalid, "status") == "not_found" && Str(pmGameInvalid, "message") == "Jeu non trouvé"
+                        && Str(pmGameMissing, "status") == "not_found" && Str(pmGameMissing, "message") == "Jeu non trouvé"
+                        && Str(pmGameError, "status") == "unavailable" && Str(pmGameError, "message") == "Prix indisponible pour le moment",
+                        $"invalide={Str(pmGameInvalid, "status")} 404={Str(pmGameMissing, "status")} 500={Str(pmGameError, "status")}");
+
+                    // Liste de suivi : fichier separe, cible, verification 6 h par lots de 6, badge.
+                    var pmWatchAdded = await Call("promotionsWatchAdd", new { gameId = "100", title = "Jeu Test", steamAppId = 424242, thumb = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/424242/header.jpg", targetPrice = 8 });
+                    var pmWatchItem0 = pmWatchAdded.GetProperty("items")[0];
+                    Check(sb, ref errors, "promotions : ajout au suivi -> fichier separe dans le dossier de donnees, cible enregistree, aucun chemin dans l'etat",
+                        Str(pmWatchAdded, "status") == "ok" && Str(pmWatchAdded, "message") == "Jeu ajouté à la liste de suivi."
+                        && Len(pmWatchAdded, "items") == 1 && Str(pmWatchItem0, "gameId") == "100"
+                        && pmWatchItem0.GetProperty("targetPrice").GetDecimal() == 8m
+                        && File.Exists(PriceWatchlistStore.FilePath) && Path.GetDirectoryName(PriceWatchlistStore.FilePath) == AppPaths.Root
+                        && !pmWatchAdded.ToString().Contains(AppPaths.Root, StringComparison.OrdinalIgnoreCase),
+                        $"items={Len(pmWatchAdded, "items")} fichier={File.Exists(PriceWatchlistStore.FilePath)}");
+                    var pmWatchUpdated = await Call("promotionsWatchAdd", new { gameId = "100", title = "Jeu Test", steamAppId = 424242, targetPrice = 4 });
+                    Check(sb, ref errors, "promotions : mise a jour d'un jeu suivi -> cible modifiee, pas de doublon",
+                        Str(pmWatchUpdated, "message") == "Prix cible mis à jour." && Len(pmWatchUpdated, "items") == 1
+                        && pmWatchUpdated.GetProperty("items")[0].GetProperty("targetPrice").GetDecimal() == 4m
+                        && Int(pmWatchUpdated, "badgeCount") == 0,
+                        $"message={Str(pmWatchUpdated, "message")} items={Len(pmWatchUpdated, "items")}");
+                    await Call("promotionsWatchAdd", new { gameId = "100", title = "Jeu Test", steamAppId = 424242, targetPrice = 8 });
+                    for (int pmId = 101; pmId <= 107; pmId++)
+                        await Call("promotionsWatchAdd", new { gameId = pmId.ToString(), title = "Jeu " + pmId, steamAppId = 424242, targetPrice = 1 });
+                    var pmWatchAfterAdds = await Call("promotionsWatchAdd", new { gameId = "100", title = "Jeu Test", steamAppId = 424242, targetPrice = 8 });
+                    int pmWatchItems = Len(pmWatchAfterAdds, "items");
+                    string pmSettingsRaw = File.ReadAllText(AppPaths.SettingsFile, Encoding.UTF8);
+                    string pmWatchFileRaw = File.ReadAllText(PriceWatchlistStore.FilePath, Encoding.UTF8);
+                    Check(sb, ref errors, "promotions : liste de suivi dans price-watchlist.json (hors settings.json), 8 jeux, aucun secret ni chemin dans le fichier",
+                        pmWatchItems == 8 && File.Exists(PriceWatchlistStore.FilePath)
+                        && Path.GetDirectoryName(PriceWatchlistStore.FilePath) == AppPaths.Root
+                        && !pmSettingsRaw.Contains("watchlist", StringComparison.OrdinalIgnoreCase) && !pmSettingsRaw.Contains("Jeu 107", StringComparison.Ordinal)
+                        && pmWatchFileRaw.Contains("Jeu 107", StringComparison.Ordinal) && !pmWatchFileRaw.Contains(pmSecret, StringComparison.Ordinal)
+                        && !pmWatchFileRaw.Contains(AppPaths.Root, StringComparison.OrdinalIgnoreCase),
+                        $"items={pmWatchItems} settingsWatch={pmSettingsRaw.Contains("watchlist", StringComparison.OrdinalIgnoreCase)}");
+
+                    int pmGameReqBefore = pmRequests.Count(r => r.Contains("/api/1.0/games?id="));
+                    var pmWatchChecked = await Call("promotionsWatchCheck");
+                    var pmWatchItemsArr = pmWatchChecked.GetProperty("items");
+                    int pmCheckedFlags = pmWatchItemsArr.EnumerateArray().Count(x => !IsNull(x, "lastCheckedUtc"));
+                    var pmWatched100 = pmWatchItemsArr.EnumerateArray().FirstOrDefault(x => Str(x, "gameId") == "100");
+                    int pmGameReqAfter = pmRequests.Count(r => r.Contains("/api/1.0/games?id="));
+                    Check(sb, ref errors, "promotions : verification du suivi par lots limites (6 jeux), prix actualise, badge sous cible",
+                        Bool(pmWatchChecked, "checkedNow") && Int(pmWatchChecked, "checkedCount") == 6
+                        && pmCheckedFlags == 6 && Int(pmWatchChecked, "badgeCount") == 1
+                        && pmGameReqAfter - pmGameReqBefore == 6
+                        && pmWatched100.ValueKind == JsonValueKind.Object && Bool(pmWatched100, "belowTarget")
+                        && pmWatched100.GetProperty("lastPrice").GetDecimal() == 5.99m && Str(pmWatched100, "store") == "GamersGate",
+                        $"checked={Int(pmWatchChecked, "checkedCount")} flags={pmCheckedFlags} badge={Int(pmWatchChecked, "badgeCount")} req={(pmGameReqAfter - pmGameReqBefore)}");
+                    var pmWatchAgain = await Call("promotionsWatchCheck");
+                    Check(sb, ref errors, "promotions : suivi deja verifie il y a moins de 6 h -> aucune requete, badge conserve",
+                        !Bool(pmWatchAgain, "checkedNow") && Int(pmWatchAgain, "checkedCount") == 0
+                        && Int(pmWatchAgain, "badgeCount") == 1 && pmRequests.Count(r => r.Contains("/api/1.0/games?id=")) == pmGameReqAfter,
+                        $"checkedNow={Bool(pmWatchAgain, "checkedNow")} badge={Int(pmWatchAgain, "badgeCount")} req={pmRequests.Count(r => r.Contains("/api/1.0/games?id="))}/{pmGameReqAfter}");
+                    pmClock = pmClock.Add(TimeSpan.FromHours(6).Add(TimeSpan.FromMinutes(1)));
+                    var pmWatchNext = await Call("promotionsWatchCheck");
+                    Check(sb, ref errors, "promotions : apres 6 h, nouvelle verification par lot de 6 sans tache de fond",
+                        Bool(pmWatchNext, "checkedNow") && Int(pmWatchNext, "checkedCount") == 6,
+                        $"checkedNow={Bool(pmWatchNext, "checkedNow")} checked={Int(pmWatchNext, "checkedCount")}");
+                    var pmWatchRemoved = await Call("promotionsWatchRemove", new { gameId = "101" });
+                    var pmWatchRemoveAgain = await Call("promotionsWatchRemove", new { gameId = "101" });
+                    Check(sb, ref errors, "promotions : retrait du suivi et jeu absent -> messages clairs, liste a 7 jeux",
+                        Str(pmWatchRemoved, "message") == "Jeu retiré de la liste de suivi." && Len(pmWatchRemoved, "items") == 7
+                        && Str(pmWatchRemoveAgain, "message") == "Jeu absent de la liste de suivi." && Len(pmWatchRemoveAgain, "items") == 7,
+                        $"retire={Len(pmWatchRemoved, "items")} absent={Str(pmWatchRemoveAgain, "message")}");
+                    var pmWatchLower = await Call("promotionsWatchAdd", new { gameId = "100", title = "Jeu Test", targetPrice = 4 });
+                    var pmWatched100Lower = pmWatchLower.GetProperty("items").EnumerateArray().FirstOrDefault(x => Str(x, "gameId") == "100");
+                    Check(sb, ref errors, "promotions : cible abaissee sous le dernier prix -> badge retire, cible conservee",
+                        pmWatched100Lower.ValueKind == JsonValueKind.Object && !Bool(pmWatched100Lower, "belowTarget") && Int(pmWatchLower, "badgeCount") == 0
+                        && pmWatched100Lower.GetProperty("targetPrice").GetDecimal() == 4m,
+                        $"badge={Int(pmWatchLower, "badgeCount")} items={Len(pmWatchLower, "items")}");
+                    var pmTargetErr = await CallError("promotionsWatchAdd", new { gameId = "100", title = "Jeu Test", targetPrice = "abc" });
+                    Check(sb, ref errors, "promotions : cible invalide refusee avec message clair",
+                        pmTargetErr == "Prix cible invalide.", $"erreur={pmTargetErr}");
+
+                    // Validation des liens a l'ouverture, navigateur par defaut uniquement, aucun secret/chemin dans les reponses ou le journal.
+                    string pmPromoUrl = "https://www.cheapshark.com/redirect?dealID=dealA";
+                    string? pmOpenBefore = host.LastOpenedUrl;
+                    var pmOpen = await Call("priceOpenOffer", new { url = pmPromoUrl, provider = "cheapshark" });
+                    int pmBadOpen = 0;
+                    string[] pmBadLinks =
+                    {
+                        "http://www.cheapshark.com/redirect?dealID=dealA",
+                        "https://www.cheapshark.com.evil.example/redirect?dealID=dealA",
+                        "https://www.cheapshark.com:8443/redirect?dealID=dealA",
+                        "https://user@www.cheapshark.com/redirect?dealID=dealA",
+                        "https://evil.example/redirect?dealID=dealA"
+                    };
+                    foreach (var pmBad in pmBadLinks)
+                    {
+                        var pmErr = await CallError("priceOpenOffer", new { url = pmBad, provider = "cheapshark" });
+                        if (pmErr.Length == 0 || host.LastOpenedUrl != pmPromoUrl || pmErr.Contains("evil", StringComparison.OrdinalIgnoreCase)) pmBadOpen++;
+                    }
+                    Check(sb, ref errors, "promotions : 'Voir l'offre' ouvre le navigateur par defaut, refuse http, hote usurpe, port, userinfo et hote hors liste",
+                        Bool(pmOpen, "ok") && host.LastOpenedUrl == pmPromoUrl && pmBadOpen == 0,
+                        $"url={host.LastOpenedUrl} refus={pmBadOpen}");
+
+                    string pmLogRaw = File.Exists(AppPaths.LogFile) ? File.ReadAllText(AppPaths.LogFile) : "";
+                    string pmLogDelta = pmLogRaw.StartsWith(pmLogBefore, StringComparison.Ordinal) ? pmLogRaw[pmLogBefore.Length..] : pmLogRaw;
+                    string pmSettingsNow = File.ReadAllText(AppPaths.SettingsFile, Encoding.UTF8);
+                    Check(sb, ref errors, "promotions : aucune fuite de cle, chemin ou secret dans l'etat, le suivi, settings.json ou le journal",
+                        !pmCatalog.ToString().Contains(pmSecret, StringComparison.Ordinal) && !pmGame.ToString().Contains(pmSecret, StringComparison.Ordinal)
+                        && !pmWatchLower.ToString().Contains(pmSecret, StringComparison.Ordinal) && !pmWatchLower.ToString().Contains(AppPaths.Root, StringComparison.OrdinalIgnoreCase)
+                        && !pmLogDelta.Contains(pmSecret, StringComparison.Ordinal) && !pmLogDelta.Contains(testRoot, StringComparison.OrdinalIgnoreCase)
+                        && !pmSettingsNow.Contains(pmSecret, StringComparison.Ordinal) && !pmWatchFileRaw.Contains(pmSecret, StringComparison.Ordinal)
+                        && !pmWatchFileRaw.Contains(testRoot, StringComparison.OrdinalIgnoreCase),
+                        "fuiteSecret=" + (pmLogDelta.Contains(pmSecret, StringComparison.Ordinal) || pmSettingsNow.Contains(pmSecret, StringComparison.Ordinal))
+                        + " fuiteChemin=" + (pmLogDelta.Contains(testRoot, StringComparison.OrdinalIgnoreCase) || pmWatchLower.ToString().Contains(AppPaths.Root, StringComparison.OrdinalIgnoreCase) || pmWatchFileRaw.Contains(testRoot, StringComparison.OrdinalIgnoreCase)));
+
+                    // Limite de debit : HTTP 429 + Retry-After -> message discret, cooldown sans nouvelle requete.
+                    var pm429Clock = new DateTime(2027, 1, 2, 5, 0, 0, DateTimeKind.Utc);
+                    var pm429Req = new List<string>();
+                    var pm429Service = new PriceService(new PriceEnvironment
+                    {
+                        Sender = TestPriceRouter(new Dictionary<string, Func<HttpRequestMessage, HttpResponseMessage>>(StringComparer.Ordinal)
+                        {
+                            ["/api/1.0/stores"] = _ => TestJsonResponse(pmStoresJson),
+                            ["/api/1.0/deals?pageNumber=0&pageSize=24&sortBy=Recent&desc=1"] = _ => TestJsonResponse("{}", (HttpStatusCode)429, 30)
+                        }, pm429Req),
+                        UtcNow = () => pm429Clock,
+                        Delay = ts => { pm429Clock = pm429Clock.Add(ts); return Task.CompletedTask; },
+                        CheapSharkInterval = TimeSpan.FromMilliseconds(1500)
+                    });
+                    var pm429First = await pm429Service.GetPromotionsAsync(copy, new PromoCatalogRequest { Sort = "recent", PageSize = 24 });
+                    int pm429Deals = pm429Req.Count(r => r.Contains("/api/1.0/deals?"));
+                    var pm429Second = await pm429Service.GetPromotionsAsync(copy, new PromoCatalogRequest { Sort = "recent", PageSize = 24 });
+                    Check(sb, ref errors, "promotions : HTTP 429 + Retry-After -> etat indisponible discret puis cooldown sans nouvelle requete",
+                        pm429First.Status == "unavailable" && pm429First.Message == "Prix indisponible pour le moment"
+                        && pm429Second.Status == "unavailable" && pm429Deals == 1 && pm429Req.Count(r => r.Contains("/api/1.0/deals?")) == 1,
+                        $"status={pm429First.Status} req={pm429Req.Count(r => r.Contains("/api/1.0/deals?"))}/{pm429Deals}");
+                }
+                finally
+                {
+                    bridge.LibraryEnv = pmOldLibEnv;
+                    bridge.Prices = new PriceService();
+                    await Call("saveSettings", new { priceEnabled = false, priceCountry = "FR", priceProviderOrder = new[] { "cheapshark", "steam", "itad" }, priceSteamEnabled = true, itadKey = "" });
+                }
+                Check(sb, ref errors, "promotions : nettoyage final (prix desactives, cle ITAD supprimee, service restaure)",
+                    !copy.PriceEnabled && ItadKeyStore.GetKey() == null && !File.Exists(pmItadFile),
+                    $"enabled={copy.PriceEnabled} fichier={File.Exists(pmItadFile)}");
             }
 
             // Restauration injection dossier jeu factice

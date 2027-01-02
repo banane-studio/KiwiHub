@@ -26,12 +26,14 @@ import {
   Settings as SettingsIcon,
   ShieldAlert,
   Sparkles,
+  Tag,
+  Target,
   Terminal,
   UserRound
 } from "lucide-react";
 import { call, hasHost, on } from "./bridge";
 import { banane } from "./banane";
-import type { AppState, AppUpdateInfo, CatalogPayload, CatalogSearchRequest, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmInstaller, NexusNxmResult, PageId, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
+import type { AppState, AppUpdateInfo, CatalogPayload, CatalogSearchRequest, GameFields, GameInfo, GameLogLine, GameStatus, GlobalSearchItem, InstallProgress, InstalledItem, InstalledPayload, LaunchResult, McWorld, NexusNxmInstaller, NexusNxmResult, PageId, PriceWatchState, ScanCandidatesPayload, ScanProgress, UpdatesPayload } from "./types";
 import CatalogPage from "./CatalogPage";
 import GameConsole from "./GameConsole";
 import GuidePage from "./GuidePage";
@@ -39,6 +41,7 @@ import LibraryPage from "./LibraryPage";
 import WebPage from "./WebPage";
 import { GamesCatalogPage, InstalledPage, JavaPage, LocalPage, ModulesSettingsCard, ProfilesPage, SettingsPage } from "./Panels";
 import { PriceSettingsCard } from "./PricePanel";
+import { PromotionsPage } from "./PromotionsPage";
 import { GlobalSearchModal, WorldsModal } from "./ToolModals";
 import { CommandPalette, ConfirmModal, GameEditModal, ProgressCard, PromptModal, ScanModal, Toasts, type PaletteItem, type ScanUiState, type ToastItem } from "./Dialogs";
 import { EmptyState, Markdown, Modal, PoseImg, Spinner, cn, external, fmtNum, fmtSize, modKey } from "./lib";
@@ -203,19 +206,37 @@ export default function App() {
   const [localTick, setLocalTick] = useState(0);
   const [bootError, setBootError] = useState<string | null>(null);
   const [page, setPage] = useState<PageId>("discover");
+  const [promoWatch, setPromoWatch] = useState<PriceWatchState | null>(null);
+  const promoCheckStarted = useRef(false);
   const pages = useMemo(() => {
     const mods = (state?.modules ?? [])
       .filter((m) => m.enabled && m.menu && m.entry && !PAGES.some((p) => p.id === m.entry))
       .sort((a, b) => (a.menu?.order ?? 100) - (b.menu?.order ?? 100));
-    if (mods.length === 0) return PAGES;
+    const promo = state?.settings.priceEnabled ? [{ id: "promotions" as PageId, label: "Promotions", icon: <Tag size={17} /> }] : [];
+    if (mods.length === 0 && promo.length === 0) return PAGES;
     const extra = mods.map((m) => ({ id: m.entry as PageId, label: m.menu?.label ?? m.name, icon: moduleIcon(m.menu?.icon ?? "globe") }));
     const idx = PAGES.findIndex((p) => p.id === "discover");
-    return [...PAGES.slice(0, idx + 1), ...extra, ...PAGES.slice(idx + 1)];
-  }, [state?.modules]);
+    return [...PAGES.slice(0, idx + 1), ...promo, ...extra, ...PAGES.slice(idx + 1)];
+  }, [state?.modules, state?.settings.priceEnabled]);
   useEffect(() => {
     if (!state) return;
     if (!pages.some((p) => p.id === page)) setPage("discover");
   }, [state, page, pages]);
+  useEffect(() => {
+    if (!state) return;
+    if (!state.settings.priceEnabled) {
+      promoCheckStarted.current = false;
+      setPromoWatch(null);
+      return;
+    }
+    if (promoCheckStarted.current) return;
+    promoCheckStarted.current = true;
+    let alive = true;
+    void call<PriceWatchState>("promotionsWatchCheck")
+      .then((w) => { if (alive) setPromoWatch(w); })
+      .catch(() => { if (alive) promoCheckStarted.current = false; });
+    return () => { alive = false; };
+  }, [state?.settings.priceEnabled]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
   const [confirm, setConfirm] = useState<{ title: string; message: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean; action: () => Promise<void> | void } | null>(null);
@@ -1493,6 +1514,8 @@ export default function App() {
       ? game
         ? `${game.name} · ${game.isMinecraft ? `Minecraft ${game.minecraftLoader}` : "Thunderstore " + (game.community || "—")}`
         : "Aucun jeu sélectionné"
+      : page === "promotions"
+        ? "Offres du moment et suivi de prix (CheapShark, prix en USD)."
       : page === "library"
         ? "Grille unifiée Steam, Epic Games, Ubisoft Connect, Rockstar Games et EA : lancement, installation et dossier d'installation."
       : page === "installed"
@@ -1560,6 +1583,11 @@ export default function App() {
                 )}
                 {p.id === "profiles" && (game?.profiles.length ?? 0) > 0 && (
                   <span className="badge bg-white/[0.06] text-muted border border-line min-w-[22px] justify-center">{game?.profiles.length}</span>
+                )}
+                {p.id === "promotions" && (promoWatch?.badgeCount ?? 0) > 0 && (
+                  <span className="badge bg-kiwi/12 text-kiwi border border-kiwi/25 min-w-[22px] justify-center" data-promo-badge title={`${promoWatch!.badgeCount} jeu${promoWatch!.badgeCount > 1 ? "x" : ""} sous le prix cible`}>
+                    <Target size={11} /> {promoWatch!.badgeCount}
+                  </span>
                 )}
               </button>
             );
@@ -1790,6 +1818,10 @@ export default function App() {
             ) : (
               noGame
             ))}
+
+          {page === "promotions" && state.settings.priceEnabled && (
+            <PromotionsPage state={state} onToast={toast} initialWatchState={promoWatch} onWatchStateChange={setPromoWatch} />
+          )}
 
           {page === "library" && <LibraryPage state={state} onToast={toast} onSetFavorite={setLibraryFavoriteGame} />}
 
