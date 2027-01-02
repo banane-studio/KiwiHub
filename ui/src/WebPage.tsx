@@ -18,6 +18,7 @@ import {
   Star
 } from "lucide-react";
 import { call, on } from "./bridge";
+import { PricePanel } from "./PricePanel";
 import type { AppState, GameInfo, WebState } from "./types";
 import charQuestion from "./assets/mascot/char-question.png";
 import charSalut from "./assets/mascot/char-salut.png";
@@ -534,6 +535,13 @@ export default function WebPage({
               </div>
             </div>
           </div>
+
+          <PricePanel
+            settings={state.settings}
+            target={{ key: selectedGame.key, name: selectedGame.name, steamAppId: selectedGame.steamAppId ?? null }}
+            variant="full"
+            onToast={onToast}
+          />
 
           {/* Boutons fournisseurs */}
           <section className="space-y-2.5">

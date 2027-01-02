@@ -38,6 +38,7 @@ import GuidePage from "./GuidePage";
 import LibraryPage from "./LibraryPage";
 import WebPage from "./WebPage";
 import { GamesCatalogPage, InstalledPage, JavaPage, LocalPage, ModulesSettingsCard, ProfilesPage, SettingsPage } from "./Panels";
+import { PriceSettingsCard } from "./PricePanel";
 import { GlobalSearchModal, WorldsModal } from "./ToolModals";
 import { CommandPalette, ConfirmModal, GameEditModal, ProgressCard, PromptModal, ScanModal, Toasts, type PaletteItem, type ScanUiState, type ToastItem } from "./Dialogs";
 import { EmptyState, Markdown, Modal, PoseImg, Spinner, cn, external, fmtNum, fmtSize, modKey } from "./lib";
@@ -1903,6 +1904,7 @@ export default function App() {
             ) : (
               <div className="space-y-4">
                 {noGame}
+                <PriceSettingsCard settings={state.settings} onToast={toast} onRefreshState={refreshAll} />
                 <ModulesSettingsCard modules={state.modules} onSetModuleEnabled={setModuleEnabled} webPrefs={state.webPrefs} onSaveWebPrivacy={saveWebPrivacy} />
               </div>
             ))}

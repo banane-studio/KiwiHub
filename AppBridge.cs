@@ -122,6 +122,11 @@ public sealed class SettingsInfoDto
     public int WorldBackupKeep { get; set; } = 5;
     public int WorldBackupMaxMb { get; set; } = 500;
     public List<SourceInfoDto> ModSources { get; set; } = new();
+    public bool PriceEnabled { get; set; }
+    public string PriceCountry { get; set; } = "FR";
+    public List<string> PriceProviderOrder { get; set; } = new() { "cheapshark", "steam", "itad" };
+    public bool PriceSteamEnabled { get; set; } = true;
+    public bool ItadKeySet { get; set; }
 }
 
 public sealed class AppStateDto
@@ -371,7 +376,7 @@ public sealed class SimpleResultDto
 /// <summary>Cœur de l'application expose a l'interface web : etat, catalogue, profils, installation, lancement.</summary>
 public sealed partial class AppBridge
 {
-    public const string AppVersion = "0.21.0";
+    public const string AppVersion = "0.22.0";
 
     private static readonly JsonSerializerOptions JsonOut = new()
     {
@@ -386,6 +391,10 @@ public sealed partial class AppBridge
     private readonly IBridgeHost _host;
     private readonly Action<string> _send;
     private readonly Action<AppSettings> _save;
+    private PriceService _prices = new();
+
+    /// <summary>Service des prix (remplacable dans les auto-tests par un service simule, sans reseau).</summary>
+    public PriceService Prices { get => _prices; set => _prices = value; }
 
     private readonly object _sync = new();
     private readonly Dictionary<string, CatalogVersion?> _latestCache = new(StringComparer.OrdinalIgnoreCase);
@@ -1188,6 +1197,34 @@ public sealed partial class AppBridge
                     _settings.WorldBackupKeep = Math.Clamp(wbk, 1, 30);
                 if (a.TryGetProperty("worldBackupMaxMb", out var wbmEl) && wbmEl.ValueKind == JsonValueKind.Number && wbmEl.TryGetInt32(out var wbm))
                     _settings.WorldBackupMaxMb = Math.Clamp(wbm, 0, 20000);
+                if (a.TryGetProperty("priceEnabled", out var pEnabledEl) && (pEnabledEl.ValueKind == JsonValueKind.True || pEnabledEl.ValueKind == JsonValueKind.False))
+                    _settings.PriceEnabled = pEnabledEl.GetBoolean();
+                if (a.TryGetProperty("priceSteamEnabled", out var pSteamEl) && (pSteamEl.ValueKind == JsonValueKind.True || pSteamEl.ValueKind == JsonValueKind.False))
+                    _settings.PriceSteamEnabled = pSteamEl.GetBoolean();
+                if (a.TryGetProperty("priceCountry", out var pCountryEl) && pCountryEl.ValueKind == JsonValueKind.String)
+                    _settings.PriceCountry = PriceSettings.NormalizeCountry(pCountryEl.GetString());
+                if (a.TryGetProperty("priceProviderOrder", out var pOrderEl) && pOrderEl.ValueKind == JsonValueKind.Array)
+                {
+                    var order = new List<string>();
+                    foreach (var item in pOrderEl.EnumerateArray())
+                        if (item.ValueKind == JsonValueKind.String) order.Add(item.GetString() ?? "");
+                    _settings.PriceProviderOrder = PriceSettings.NormalizeProviderOrder(order);
+                }
+                if (a.TryGetProperty("itadKey", out var itadKeyEl) && itadKeyEl.ValueKind == JsonValueKind.String)
+                {
+                    var itadKey = (itadKeyEl.GetString() ?? "").Trim();
+                    try
+                    {
+                        if (itadKey.Length == 0) ItadKeyStore.Delete();
+                        else ItadKeyStore.Save(itadKey);
+                    }
+                    catch
+                    {
+                        // Ne jamais journaliser la cle ni l'exception DPAPI brute.
+                        AppPaths.Log("Cle API IsThereAnyDeal : enregistrement DPAPI impossible (" + (itadKey.Length == 0 ? "suppression" : "ecriture") + ").");
+                        throw new InvalidOperationException("Clé API IsThereAnyDeal refusée.");
+                    }
+                }
                 Save();
                 return BuildState();
             }
@@ -1286,6 +1323,41 @@ public sealed partial class AppBridge
 
             case "librarySetFavorite":
                 return LibrarySetFavoriteCommand(a);
+
+            case "priceGet":
+            {
+                var key = ArgStr(a, "key");
+                var g = _settings.Games.FirstOrDefault(x => x.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+                var name = g?.Name ?? ArgStr(a, "name");
+                int? steamId = g?.SteamAppId;
+                if (steamId == null && a.TryGetProperty("steamAppId", out var sidEl))
+                {
+                    if (sidEl.ValueKind == JsonValueKind.Number && sidEl.TryGetInt32(out var sidNum) && sidNum > 0) steamId = sidNum;
+                    else if (sidEl.ValueKind == JsonValueKind.String && int.TryParse((sidEl.GetString() ?? "").Trim(), out var sidStr) && sidStr > 0) steamId = sidStr;
+                }
+                var target = new PriceLookupTarget { Key = g?.Key ?? key, Name = name, SteamAppId = steamId };
+                return await Prices.GetAsync(_settings, target);
+            }
+
+            case "priceOpenOffer":
+            {
+                var offerUrl = ArgStr(a, "url");
+                var provider = ArgStr(a, "provider").Trim().ToLowerInvariant();
+                if (!PriceLinks.TryValidate(offerUrl, provider, out _))
+                {
+                    AppPaths.Log("Ouverture offre refusee (fournisseur " + (provider.Length > 0 ? provider : "inconnu") + ").");
+                    throw new InvalidOperationException("Lien d'offre refuse.");
+                }
+                // Toujours le navigateur par defaut, jamais le WebView2 du module Web.
+                _host.OpenUrl(offerUrl.Trim());
+                return new SimpleResultDto();
+            }
+
+            case "priceClearCache":
+            {
+                var removed = Prices.ClearCache();
+                return new SimpleResultDto { Ok = true, Count = removed, Message = "Cache des prix vidé." };
+            }
 
             default:
                 if (IsWebCommand(cmd)) return await DispatchWebAsync(cmd, a);
@@ -1470,7 +1542,12 @@ public sealed partial class AppBridge
         WorldBackups = _settings.WorldBackups,
         WorldBackupKeep = _settings.WorldBackupKeep,
         WorldBackupMaxMb = _settings.WorldBackupMaxMb,
-        ModSources = ModSources.All.Select(s => new SourceInfoDto { Id = s.Id, Name = s.DisplayName }).ToList()
+        ModSources = ModSources.All.Select(s => new SourceInfoDto { Id = s.Id, Name = s.DisplayName }).ToList(),
+        PriceEnabled = _settings.PriceEnabled,
+        PriceCountry = PriceSettings.NormalizeCountry(_settings.PriceCountry),
+        PriceProviderOrder = PriceSettings.NormalizeProviderOrder(_settings.PriceProviderOrder),
+        PriceSteamEnabled = _settings.PriceSteamEnabled,
+        ItadKeySet = ItadKeyStore.HasKey
     };
 
     private InstalledPayloadDto BuildInstalled()

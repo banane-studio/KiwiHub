@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowRight, BookOpen, Coffee, Compass, Gamepad2, Globe, Info, Lightbulb, Package, Puzzle, RefreshCw, Search, Settings as SettingsIcon, ShieldCheck, Wrench, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, BookOpen, Coffee, Compass, Gamepad2, Globe, Info, Lightbulb, Package, Puzzle, RefreshCw, Search, Settings as SettingsIcon, ShieldCheck, Tag, Wrench, X } from "lucide-react";
 import type { GameInfo, PageId } from "./types";
 import { EmptyState, Fold, cn } from "./lib";
 import { banane } from "./banane";
@@ -246,6 +246,29 @@ const SECTIONS: GuideSection[] = [
       { label: "Ouvrir la Bibliothèque", page: "library", primary: true },
       { label: "Catalogue de jeux", page: "games" }
     ]
+  },
+  {
+    id: "prix-promotions",
+    title: "Prix et promotions (CheapShark, Steam, IsThereAnyDeal)",
+    icon: <Tag size={15} />,
+    intro: "Depuis la 0.22.0, KiwiHub affiche le meilleur prix courant d'un jeu sur sa fiche (module Web) et, à la demande, sur les cartes de la bibliothèque. Désactivé par défaut : active-le dans Réglages > Prix et promotions.",
+    blocks: [
+      {
+        t: "list",
+        items: [
+          "**Activation et pays** : réglage « Activer les prix et promotions » (désactivé par défaut), pays des prix (France par défaut, utilisé par Steam et IsThereAnyDeal ; CheapShark publie en USD).",
+          "**CheapShark (principal, sans clé)** : recherche par identifiant Steam s'il est connu, sinon par titre exact ou rapprochement prudent ; en cas de doute, « Jeu non trouvé ». Offres triées par prix, sans recommandation de magasin, avec remise en pourcentage et plus bas historique quand il est fourni. Les revendeurs de clés (Instant Gaming, G2A, Kinguin, Eneba, CDKeys, Gamivo, K4G, G2Play, HRK, MMOGA…) sont filtrés avant affichage. Attribution : « Prix fournis par CheapShark ».",
+          "**Steam (secondaire, optionnel)** : utilisé seulement pour les jeux dont l'identifiant Steam est connu, avec le prix du magasin Steam pour le pays choisi ; désactivable. API publique non officielle, tolérée aux erreurs et aux changements de format. Attribution : « Prix fournis par Steam ».",
+          "**IsThereAnyDeal (optionnel)** : inactif sans clé personnelle ; message « Clé IsThereAnyDeal non renseignée ». La clé se saisit dans Réglages > Prix et promotions et reste chiffrée par DPAPI dans `secrets\\isthereanydeal.dpapi`, jamais dans settings.json ni dans les journaux. Attribution : « Prix fournis par IsThereAnyDeal ».",
+          "**Priorité des fournisseurs** : réordonne la liste (CheapShark, Steam, IsThereAnyDeal) ; un seul fournisseur actif est interrogé par recherche, sans fusion d'offres entre sources.",
+          "**Cache et retenue** : cache local de 6 h dans `price-cache\\` (dossier des données KiwiHub, jamais settings.json), requêtes mises en file et espacées par fournisseur, aucune rafale sur la grille (chargement à la demande sur les cartes, automatique sur la fiche). Erreur réseau ou limite atteinte : message discret, aucune donnée n'est devinée.",
+          "**Voir l'offre** : ouvre le lien dans ton navigateur par défaut, jamais dans le WebView2 du module. Le lien est validé avant ouverture : HTTPS uniquement, hôte en liste blanche exacte (égalité stricte, jamais suffixe), port 443, sans identifiants. Lien invalide : bouton masqué. Liens CheapShark : redirection officielle `https://www.cheapshark.com/redirect?dealID=...`, sans paramètre d'affiliation KiwiHub.",
+          "**Offres** : le meilleur prix, le magasin, la remise, le plus bas historique éventuel et les autres offres triées par prix sont affichés tels que fournis après filtrage ; KiwiHub ne vend rien et ne recommande aucun magasin."
+        ]
+      },
+      { t: "warn", text: "Aucun compte ni mot de passe n'est demandé pour les prix ; aucune clé n'est obligatoire (CheapShark fonctionne sans clé). IsThereAnyDeal reste facultatif et nécessite ta propre clé, dont l'enregistrement de nouvelles applications est actuellement en pause. Les prix sont indicatifs : vérifie le montant final sur le site du magasin avant tout achat." }
+    ],
+    actions: [{ label: "Réglages", page: "settings", primary: true }]
   },
   {
     id: "modpacks",
@@ -507,6 +530,7 @@ const SECTIONS: GuideSection[] = [
       { t: "p", text: "KiwiHub embarque des auto-tests accessibles en ligne de commande : `KiwiHub.exe --selftest`, `--selftest-install`, `--selftest-cw`, `--selftest-mc`, `--selftest-games`, `--selftest-scan`, `--selftest-bridge`, `--selftest-minecraft`, `--selftest-java`. Les résultats sont écrits dans %APPDATA%\\KiwiHub\\selftest*.txt (aucun jeu n'est lancé)." },
       { t: "p", text: "La 0.20.4 étend `--selftest-bridge` (312 contrôles OK) : variantes réelles BepInEx 5 Mono, BepInEx 6 Mono et IL2CPP (fichiers manquants ciblés, réparation Doorstop avec sauvegarde, lecture des deux formats de doorstop_config.ini, lancement non bloqué), gestionnaire de fichiers des Mods locaux (liste, dossiers, conflits Annuler/Conserver les deux/Remplacer, noms et chemins interdits, jonction refusée, copier/déplacer/renommer, activer/désactiver fichiers et dossiers, verrou, Corbeille Windows, imports 7z/RAR et dossier, refus des EXE, isolement du module Web)." },
       { t: "p", text: "La 0.21.0 étend `--selftest-bridge` (340 contrôles OK) : bibliothèque multi-lanceurs avec détection Steam multibibliothèques, manifestes Epic, entrées Ubisoft/Rockstar/EA sur dossiers synthétiques, fusion sans doublon par dossier normalisé, validation stricte des identifiants (injection refusée), liste blanche fermée des protocoles (steam, com.epicgames.launcher, uplay), installation Steam conditionnée à une liste locale des jeux possédés, favoris de bibliothèque et vérification qu'aucune écriture n'a lieu dans les dossiers des lanceurs." },
+      { t: "p", text: "La 0.22.0 étend `--selftest-bridge` (377 contrôles OK) : prix et promotions avec serveurs simulés CheapShark, Steam et IsThereAnyDeal (aucun appel réseau dans les auto-tests), cache local de 6 h et expiration, espacement des requêtes et cooldown après HTTP 429, clé IsThereAnyDeal absente puis chiffrée DPAPI sans fuite dans l'état, le cache, settings.json ou le journal, jeu non trouvé et titres ambigus, revendeurs de clés filtrés, validation des liens (http refusé, hôte hors liste, suffixe usurpé, port inattendu, userinfo), ouverture dans le navigateur par défaut et jamais dans le WebView2." },
       { t: "p", text: "Assets Banane 0.20.4 : 39 PNG supplémentaires (poses de la mascotte, icônes in-app, stickers, badges, bannière) sont intégrés localement dans l'interface — toasts, états vides, Guide, Réglages et À propos, notes de version, bannière de mise à jour et accueil. Les fichiers sont compressés (≤ 512 px, bannière 716×136 exceptée), sans métadonnée ni référence distante ; le détail et les poids figurent dans LISEZ-MOI.txt." },
       { t: "tip", text: "Mode portable : crée un fichier vide `portable.txt` à côté de KiwiHub.exe (ou variable KIWIHUB_PORTABLE=1) pour ranger toutes les données dans `KiwiHubData` à côté de l'exécutable. Pratique pour une clé USB." }
     ]

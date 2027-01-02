@@ -51,6 +51,7 @@ import { ConfigEditorModal, CrashModal, ExternalProfilesModal, LoaderModal, Migr
 import type { AdoptResult, AppState, CollectionInfo, DoctorFixResult, DoctorPayload, GameCatalogDto, GameCatalogItem, GameFields, GameInfo, InstallResult, InstalledItem, InstalledPayload, JavaListDto, JavaMajorInfo, JavaProgress, LooseModsPayload, MinecraftVersionsDto, ModuleInfo, NexusStatus, PackImportResult, PacksList, SettingsInfo, StatsInfo, TrashList, TrashModHistoryItem, TrashRestoreResult, UnityLoaderAction, UnityLoaderStatus, UnityLoaderVersions, UpdatesPayload, WebPrefs } from "./types";
 import { EmptyState, Modal, ModIcon, SourceBadge, Spinner, Toggle, cn, Fold, fmtDate, fmtSize, modKey } from "./lib";
 import { banane } from "./banane";
+import { PriceSettingsCard } from "./PricePanel";
 
 const JVM_PRESETS: { id: string; label: string; args: string; minJava?: number }[] = [
   { id: "default", label: "Par défaut (aucun argument en plus)", args: "" },
@@ -2012,6 +2013,8 @@ export function SettingsPage(props: {
           )}
         </div>
       </div>
+
+      <PriceSettingsCard settings={settings} onToast={props.onToast} onRefreshState={props.onRefreshState} />
 
       {game.isMinecraft && (
         <div className="card p-5">

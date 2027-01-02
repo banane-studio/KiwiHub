@@ -28,6 +28,18 @@ public static class CurseForgeKeyStore
     internal static void ResetCacheForTests() => Store.ResetCacheForTests();
 }
 
+/// <summary>Stockage DPAPI (CurrentUser) de la cle API IsThereAnyDeal : jamais en clair dans settings.json ni dans les logs.</summary>
+public static class ItadKeyStore
+{
+    private static readonly DpapiSecretStore Store = new("isthereanydeal.dpapi", "KiwiHub IsThereAnyDeal API key", "Cle API IsThereAnyDeal");
+
+    public static string? GetKey() => Store.GetKey();
+    public static bool HasKey => Store.HasKey;
+    public static void Save(string? key) => Store.Save(key);
+    public static void Delete() => Store.Delete();
+    internal static void ResetCacheForTests() => Store.ResetCacheForTests();
+}
+
 internal sealed class DpapiSecretStore
 {
     private readonly string _fileName;

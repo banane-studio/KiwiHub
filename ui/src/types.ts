@@ -69,6 +69,35 @@ export interface SettingsInfo {
   worldBackupKeep: number;
   worldBackupMaxMb: number;
   modSources: SourceInfo[];
+  priceEnabled: boolean;
+  priceCountry: string;
+  priceProviderOrder: string[];
+  priceSteamEnabled: boolean;
+  itadKeySet: boolean;
+}
+
+export interface PriceOffer {
+  store: string;
+  price: number;
+  regularPrice: number;
+  currency: string;
+  discountPercent: number;
+  url: string;
+}
+
+export interface PriceResult {
+  status: string;
+  message: string;
+  provider: string;
+  providerLabel: string;
+  attribution: string;
+  gameTitle: string;
+  currency: string;
+  historicalLow: number | null;
+  historicalLowCurrency: string;
+  offers: PriceOffer[];
+  fromCache: boolean;
+  fetchedAtUtc: string;
 }
 
 export interface ModuleMenu {
@@ -993,6 +1022,7 @@ export interface LibraryEntry {
   activeProfile: string;
   artworkDataUrl: string;
   favorite: boolean;
+  steamAppId: number | null;
   canLaunch: boolean;
   launchMethod: string;
   launchReason: string;

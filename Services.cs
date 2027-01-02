@@ -182,6 +182,10 @@ public static class SettingsStore
         var webLevel = WebPrivacy.NormalizeLevel(s.WebTrackingLevel);
         if (!string.Equals(s.WebTrackingLevel, webLevel, StringComparison.Ordinal)) { s.WebTrackingLevel = webLevel; changed = true; }
         if (s.WebFavoriteGames == null) { s.WebFavoriteGames = new(); changed = true; }
+        var priceCountry = PriceSettings.NormalizeCountry(s.PriceCountry);
+        if (!string.Equals(s.PriceCountry, priceCountry, StringComparison.Ordinal)) { s.PriceCountry = priceCountry; changed = true; }
+        var priceOrder = PriceSettings.NormalizeProviderOrder(s.PriceProviderOrder);
+        if (s.PriceProviderOrder == null || !priceOrder.SequenceEqual(s.PriceProviderOrder, StringComparer.Ordinal)) { s.PriceProviderOrder = priceOrder; changed = true; }
 
         foreach (var g in s.Games)
         {
@@ -1749,6 +1753,30 @@ public static class SelfTest
         public Task<CatalogVersion?> GetLatestVersionAsync(GameConfig game, CatalogMod mod, CancellationToken ct = default) => Task.FromResult<CatalogVersion?>(null);
     }
 
+    private static HttpResponseMessage TestJsonResponse(string json, HttpStatusCode status = HttpStatusCode.OK, int? retryAfterSeconds = null)
+    {
+        var resp = new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+        if (retryAfterSeconds is int seconds) resp.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(seconds));
+        return resp;
+    }
+
+    /// <summary>Routeur HTTP simule des auto-tests de prix : cle = chemin + requete, aucune requete reelle.</summary>
+    private static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> TestPriceRouter(
+        Dictionary<string, Func<HttpRequestMessage, HttpResponseMessage>> routes, List<string> seen)
+    {
+        return (req, ct) =>
+        {
+            var uri = req.RequestUri!;
+            lock (seen) seen.Add(uri.Host + uri.PathAndQuery);
+            return Task.FromResult(routes.TryGetValue(uri.PathAndQuery, out var handler)
+                ? handler(req)
+                : TestJsonResponse("{}", HttpStatusCode.NotFound));
+        };
+    }
+
+    private static string TestRequestBody(HttpRequestMessage req)
+        => req.Content == null ? "" : req.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
     /// <summary>Selftest du pont UI (AppBridge) : etat, profils persistants, catalogue, details, installation, actions en lot, lancement (sans lancer de jeu), edition de jeux.</summary>
     public static async Task<int> RunBridge(AppSettings settings)
     {
@@ -1811,7 +1839,7 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.21.0, 1 jeu, aucun profil", Str(st, "version") == "0.21.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.22.0, 1 jeu, aucun profil", Str(st, "version") == "0.22.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
 
@@ -1869,7 +1897,7 @@ public static class SelfTest
                 ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
             Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
                 webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
-                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.21.0" && Str(webModule, "entry") == "web" &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.22.0" && Str(webModule, "entry") == "web" &&
                 webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
                 webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
                 webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
@@ -3715,7 +3743,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.21.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.21"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.22.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.22"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 
@@ -4632,7 +4660,7 @@ public static class SelfTest
                     await persistBridge.HandleMessageAsync(JsonSerializer.Serialize(new { id = "persist-1", cmd = "markAppNotesSeen", args = new { } }));
                     var upSeenReload = SettingsStore.Load();
                     Check(sb, ref errors, "MAJ notes : markAppNotesSeen mémorise la version vue dans les reglages (persistant)",
-                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.21.0" && copy.LastSeenAppNotesVersion == "0.21.0" && upSeenReload.LastSeenAppNotesVersion == "0.21.0",
+                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.22.0" && copy.LastSeenAppNotesVersion == "0.22.0" && upSeenReload.LastSeenAppNotesVersion == "0.22.0",
                         $"etat={Str(upSeenSettings, "lastSeenAppNotesVersion")} disque={upSeenReload.LastSeenAppNotesVersion}");
 
                     string rawCheck = await RawCall("checkAppUpdate", new { auto = true });
@@ -5614,6 +5642,405 @@ public static class SelfTest
                     copy.Games.Remove(cfgEpic);
                     copy.WebFavoriteGames.Clear();
                 }
+            }
+
+            // ---- 0.22.0 : prix et promotions (fournisseurs simules, aucun appel reseau reel) ----
+            {
+                var prInit = await Call("init");
+                var prInitSettings = prInit.GetProperty("settings");
+                bool prDefaults = !Bool(prInitSettings, "priceEnabled")
+                    && Str(prInitSettings, "priceCountry") == "FR"
+                    && Bool(prInitSettings, "priceSteamEnabled")
+                    && !Bool(prInitSettings, "itadKeySet")
+                    && prInitSettings.GetProperty("priceProviderOrder").EnumerateArray().Select(x => x.GetString()).SequenceEqual(new[] { "cheapshark", "steam", "itad" });
+                Check(sb, ref errors, "prix : desactives par defaut, pays FR, ordre CheapShark/Steam/ITAD, aucune cle ITAD", prDefaults,
+                    $"enabled={Bool(prInitSettings, "priceEnabled")} pays={Str(prInitSettings, "priceCountry")}");
+
+                var prDisabled = await Call("priceGet", new { key = "bridge-test" });
+                Check(sb, ref errors, "prix : desactives -> statut disabled, aucun reseau",
+                    Str(prDisabled, "status") == "disabled" && !Directory.Exists(PriceService.CacheDirectory),
+                    $"status={Str(prDisabled, "status")}");
+
+                var prSet = await Call("saveSettings", new { priceEnabled = true, priceCountry = "be", priceProviderOrder = new[] { "itad", "inconnu", "steam", "itad" }, priceSteamEnabled = false });
+                var prSetS = prSet.GetProperty("settings");
+                var prOrderSaved = prSetS.GetProperty("priceProviderOrder").EnumerateArray().Select(x => x.GetString()).ToArray();
+                Check(sb, ref errors, "prix : reglages enregistres, pays normalise BE, ordre prioritaire normalise (inconnu retire, doublon retire, CheapShark complete)",
+                    Bool(prSetS, "priceEnabled") && Str(prSetS, "priceCountry") == "BE" && !Bool(prSetS, "priceSteamEnabled")
+                    && prOrderSaved.SequenceEqual(new[] { "itad", "steam", "cheapshark" }),
+                    $"pays={Str(prSetS, "priceCountry")} ordre={string.Join(",", prOrderSaved)}");
+
+                // ITAD prioritaire sans cle : message explicite, aucun appel reseau, aucun repli silencieux.
+                int prNoKeyCalls = 0;
+                bridge.Prices = new PriceService(new PriceEnvironment
+                {
+                    Sender = (req, ct) => { prNoKeyCalls++; return Task.FromResult(TestJsonResponse("{}")); },
+                    Delay = _ => Task.CompletedTask
+                });
+                var prNoKey = await Call("priceGet", new { key = "bridge-test" });
+                Check(sb, ref errors, "prix ITAD sans cle : statut no_key, message 'Clé IsThereAnyDeal non renseignée', aucun appel reseau",
+                    Str(prNoKey, "status") == "no_key" && Str(prNoKey, "message") == "Clé IsThereAnyDeal non renseignée"
+                    && Str(prNoKey, "provider") == "itad" && prNoKeyCalls == 0,
+                    $"status={Str(prNoKey, "status")} appels={prNoKeyCalls}");
+
+                // Cle ITAD : cycle DPAPI, aucune fuite en clair, suppression.
+                ItadKeyStore.ResetCacheForTests();
+                ItadKeyStore.Delete();
+                const string prItadSecret = "itad-secret-test-9271";
+                string prItadFile = Path.Combine(AppPaths.Root, "secrets", "isthereanydeal.dpapi");
+                var prKeySaveRaw = await RawCall("saveSettings", new { itadKey = prItadSecret });
+                bool prKeySaveState = prKeySaveRaw.Contains("\"itadKeySet\":true", StringComparison.Ordinal) && !prKeySaveRaw.Contains(prItadSecret, StringComparison.Ordinal);
+                bool prKeyDpapi = ItadKeyStore.GetKey() == prItadSecret && File.Exists(prItadFile)
+                    && !Encoding.UTF8.GetString(File.ReadAllBytes(prItadFile)).Contains(prItadSecret, StringComparison.Ordinal);
+                System.Threading.Thread.Sleep(30);
+                string prSettingsAfterKey = File.Exists(AppPaths.SettingsFile) ? File.ReadAllText(AppPaths.SettingsFile) : "";
+                string prLogAfterKey = File.Exists(AppPaths.LogFile) ? File.ReadAllText(AppPaths.LogFile) : "";
+                Check(sb, ref errors, "prix ITAD : cle chiffree DPAPI (secrets/isthereanydeal.dpapi), etat/settings/journal sans clair",
+                    prKeySaveState && prKeyDpapi && !prSettingsAfterKey.Contains(prItadSecret, StringComparison.Ordinal) && !prSettingsAfterKey.Contains("itadKey", StringComparison.OrdinalIgnoreCase)
+                    && !prLogAfterKey.Contains(prItadSecret, StringComparison.Ordinal),
+                    $"etat={prKeySaveState} dpapi={prKeyDpapi} settingsClair={prSettingsAfterKey.Contains(prItadSecret, StringComparison.Ordinal)}");
+
+                var prKeyDelRaw = await RawCall("saveSettings", new { itadKey = "" });
+                Check(sb, ref errors, "prix ITAD : suppression de la cle -> fichier DPAPI retire, etat itadKeySet=false",
+                    prKeyDelRaw.Contains("\"itadKeySet\":false", StringComparison.Ordinal) && ItadKeyStore.GetKey() == null && !File.Exists(prItadFile),
+                    $"fichier={File.Exists(prItadFile)}");
+                var prKeyAgain = await Call("saveSettings", new { itadKey = prItadSecret });
+                Check(sb, ref errors, "prix ITAD : cle de nouveau enregistree pour les tests simules", Bool(prKeyAgain.GetProperty("settings"), "itadKeySet"));
+
+                // --- CheapShark : reponse simulee, tri, filtre revendeur, lien de redirection, cache 6 h, espacement ---
+                var prCheapSet = await Call("saveSettings", new { priceEnabled = true, priceProviderOrder = new[] { "cheapshark", "steam", "itad" }, priceCountry = "FR", priceSteamEnabled = true });
+                var prClock = new DateTime(2027, 1, 2, 3, 0, 0, DateTimeKind.Utc);
+                var prRequests = new List<string>();
+                var prDelays = new List<TimeSpan>();
+                var prRoutes = new Dictionary<string, Func<HttpRequestMessage, HttpResponseMessage>>(StringComparer.Ordinal)
+                {
+                    ["/api/1.0/games?steamAppID=424242"] = _ => TestJsonResponse("""[{"gameID":"777","steamAppID":"424242","title":"Jeu Test"}]"""),
+                    ["/api/1.0/games?id=777"] = _ => TestJsonResponse("""{"info":{"title":"Jeu Test","steamAppID":"424242"},"cheapestPriceEver":{"price":"4.99","date":1700000000},"deals":[{"storeID":"1","dealID":"dealA","price":"9.99","retailPrice":"19.99","savings":"50.000000"},{"storeID":"2","dealID":"dealB","price":"12.50","retailPrice":"16.66","savings":"25.0"},{"storeID":"88","dealID":"dealG2A","price":"5.00","retailPrice":"19.99","savings":"75.0"},{"storeID":"99","dealID":"dealUnknown","price":"1.00","retailPrice":"19.99","savings":"95.0"}]}"""),
+                    ["/api/1.0/stores"] = _ => TestJsonResponse("""[{"storeID":"1","storeName":"Steam"},{"storeID":"2","storeName":"GamersGate"},{"storeID":"88","storeName":"G2A"}]"""),
+                    ["/api/1.0/games?title=Jeu%20Test&limit=10"] = _ => TestJsonResponse("""[{"gameID":"777","steamAppID":null,"title":"Jeu Test"},{"gameID":"779","title":"Autre Jeu"}]"""),
+                    ["/api/1.0/games?title=Ambigu%20Test&limit=10"] = _ => TestJsonResponse("""[{"gameID":"780","title":"Ambigu Test Deluxe Edition"},{"gameID":"781","title":"Ambigu Test Ultimate Edition"}]"""),
+                    ["/api/1.0/games?title=Jeu%20Inconnu&limit=10"] = _ => TestJsonResponse("[]"),
+                    ["/api/1.0/games?steamAppID=55555555"] = _ => TestJsonResponse("[]")
+                };
+                bridge.Prices = new PriceService(new PriceEnvironment
+                {
+                    Sender = TestPriceRouter(prRoutes, prRequests),
+                    UtcNow = () => prClock,
+                    Delay = ts => { prDelays.Add(ts); prClock = prClock.Add(ts); return Task.CompletedTask; },
+                    CheapSharkInterval = TimeSpan.FromMilliseconds(1500),
+                    SteamInterval = TimeSpan.FromMilliseconds(1500),
+                    ItadInterval = TimeSpan.FromMilliseconds(700)
+                });
+                var prCheap = await Call("priceGet", new { key = "lib:test", name = "Jeu Test", steamAppId = 424242 });
+                var prOffers = prCheap.GetProperty("offers");
+                bool prCheapOk = Str(prCheap, "status") == "ok" && Str(prCheap, "provider") == "cheapshark"
+                    && Str(prCheap, "attribution") == "Prix fournis par CheapShark" && Str(prCheap, "currency") == "USD"
+                    && prCheap.GetProperty("historicalLow").GetDecimal() == 4.99m
+                    && Len(prCheap, "offers") == 2
+                    && Str(prOffers[0], "store") == "Steam" && prOffers[0].GetProperty("price").GetDecimal() == 9.99m
+                    && Int(prOffers[0], "discountPercent") == 50
+                    && Str(prOffers[0], "url") == "https://www.cheapshark.com/redirect?dealID=dealA"
+                    && Str(prOffers[1], "store") == "GamersGate" && prOffers[1].GetProperty("price").GetDecimal() == 12.50m
+                    && Int(prOffers[1], "discountPercent") == 25
+                    && Str(prOffers[1], "url") == "https://www.cheapshark.com/redirect?dealID=dealB"
+                    && !prCheap.ToString().Contains("G2A", StringComparison.Ordinal) && prRequests.All(r => r.StartsWith("www.cheapshark.com/", StringComparison.Ordinal));
+                Check(sb, ref errors, "prix CheapShark : offres triees par prix, revendeur G2A filtre, magasin inconnu ignore, historique 4.99 USD, lien redirect dealID",
+                    prCheapOk, $"status={Str(prCheap, "status")} offres={Len(prCheap, "offers")} req={string.Join(" | ", prRequests)}");
+                var prStoredClock = prClock;
+                Check(sb, ref errors, "prix CheapShark : lien 'Voir l'offre' = https://www.cheapshark.com/redirect?dealID=... (aucun parametre d'affiliation)",
+                    Str(prOffers[0], "url") == "https://www.cheapshark.com/redirect?dealID=dealA" && PriceLinks.BuildCheapSharkRedirect("a&b=c") == "" && PriceLinks.BuildCheapSharkRedirect("abc") == "https://www.cheapshark.com/redirect?dealID=abc");
+
+                int prReqAfterFirst = prRequests.Count;
+                var prCacheHit = await Call("priceGet", new { key = "lib:test", name = "Jeu Test", steamAppId = 424242 });
+                Check(sb, ref errors, "prix : cache local 6 h -> seconde recherche servie par le cache sans requete",
+                    Bool(prCacheHit, "fromCache") && Str(prCacheHit, "status") == "ok" && Len(prCacheHit, "offers") == 2 && prRequests.Count == prReqAfterFirst,
+                    $"fromCache={Bool(prCacheHit, "fromCache")} req={prRequests.Count}/{prReqAfterFirst}");
+                prClock = prStoredClock.AddHours(6).AddMinutes(-1);
+                var prCacheStill = await Call("priceGet", new { key = "lib:test", name = "Jeu Test", steamAppId = 424242 });
+                Check(sb, ref errors, "prix : cache toujours valide a 5 h 59 (6 h non ecoulees)",
+                    Bool(prCacheStill, "fromCache") && prRequests.Count == prReqAfterFirst);
+                bool prCacheLocation = Directory.GetFiles(PriceService.CacheDirectory, "prix-*.json").Length > 0
+                    && Path.GetFullPath(PriceService.CacheDirectory).StartsWith(Path.GetFullPath(AppPaths.Root), StringComparison.OrdinalIgnoreCase)
+                    && !Path.GetFullPath(PriceService.CacheDirectory).Equals(Path.GetFullPath(Path.GetDirectoryName(AppPaths.SettingsFile) ?? ""), StringComparison.OrdinalIgnoreCase)
+                    && !(File.Exists(AppPaths.SettingsFile) && File.ReadAllText(AppPaths.SettingsFile).Contains("dealA", StringComparison.Ordinal));
+                Check(sb, ref errors, "prix : cache stocke dans price-cache du dossier de donnees KiwiHub, jamais dans settings.json", prCacheLocation, PriceService.CacheDirectory);
+                prClock = prStoredClock.AddHours(6).AddSeconds(1);
+                var prExpired = await Call("priceGet", new { key = "lib:test", name = "Jeu Test", steamAppId = 424242 });
+                Check(sb, ref errors, "prix : apres 6 h, cache expire -> nouvelle requete reseau",
+                    !Bool(prExpired, "fromCache") && Str(prExpired, "status") == "ok" && prRequests.Count > prReqAfterFirst,
+                    $"fromCache={Bool(prExpired, "fromCache")} req={prRequests.Count}");
+                Check(sb, ref errors, "prix : file d'attente espacee par fournisseur (delais de 1,5 s entre requetes CheapShark)",
+                    prDelays.Count >= 3 && prDelays.All(d => d == TimeSpan.FromMilliseconds(1500)),
+                    $"delais={string.Join(",", prDelays.Select(d => d.TotalMilliseconds))}");
+
+                // Recherche par titre : exacte, ambiguë (Jeu non trouvé), inconnue.
+                int prReqBeforeTitle = prRequests.Count;
+                var prTitle = await Call("priceGet", new { key = "lib:title", name = "Jeu Test" });
+                Check(sb, ref errors, "prix CheapShark : recherche par titre exacte validee, details recuperes",
+                    Str(prTitle, "status") == "ok" && Str(prTitle, "gameTitle") == "Jeu Test" && prRequests.Count > prReqBeforeTitle,
+                    $"status={Str(prTitle, "status")} req={prRequests.Count}");
+                int prReqBeforeAmbiguous = prRequests.Count;
+                var prAmbiguous = await Call("priceGet", new { key = "lib:amb", name = "Ambigu Test" });
+                bool prAmbiguousOk = Str(prAmbiguous, "status") == "not_found" && Str(prAmbiguous, "message") == "Jeu non trouvé"
+                    && prRequests.Count == prReqBeforeAmbiguous + 1 && !prRequests.Skip(prReqBeforeAmbiguous).Any(r => r.Contains("/games?id=", StringComparison.Ordinal));
+                Check(sb, ref errors, "prix CheapShark : deux titres proches ambigus -> 'Jeu non trouvé', aucune offre devinee",
+                    prAmbiguousOk, $"status={Str(prAmbiguous, "status")} req={string.Join(" | ", prRequests.Skip(prReqBeforeAmbiguous))}");
+                var prUnknown = await Call("priceGet", new { key = "lib:unk", name = "Jeu Inconnu" });
+                var prSteamUnknown = await Call("priceGet", new { key = "lib:unk2", name = "Jeu Test", steamAppId = 55555555 });
+                Check(sb, ref errors, "prix CheapShark : titre inconnu et identifiant Steam absent -> 'Jeu non trouvé'",
+                    Str(prUnknown, "status") == "not_found" && Str(prUnknown, "message") == "Jeu non trouvé"
+                    && Str(prSteamUnknown, "status") == "not_found" && Str(prSteamUnknown, "message") == "Jeu non trouvé",
+                    $"titre={Str(prUnknown, "status")} steam={Str(prSteamUnknown, "status")}");
+
+                Check(sb, ref errors, "prix : filtre revendeurs de cles (Instant Gaming, G2A, Kinguin, Eneba, CDKeys, Gamivo, K4G, MMOGA...) et magasins officiels conserves",
+                    new[] { "Instant Gaming", "instant-gaming", "G2A.COM", "Kinguin", "Eneba", "CDKeys", "Gamivo", "K4G.com", "G2Play", "HRK Game", "MMOGA" }.All(PriceFilters.IsResellerStore)
+                    && new[] { "Steam", "GamersGate", "GreenManGaming", "Fanatical", "GOG", "Humble Store", "Epic Games Store" }.All(n => !PriceFilters.IsResellerStore(n)));
+                Check(sb, ref errors, "prix : normalisation et rapprochement de titres prudents (Raft(TM), qualificatifs d'edition, suites refusees)",
+                    PriceService.NormalizeTitle("Raft™") == "raft" && PriceService.NormalizeTitle("Sons Of The Forest") == "sons of the forest"
+                    && PriceService.IsValidatedNearTitle("test game", "test game deluxe edition")
+                    && !PriceService.IsValidatedNearTitle("test game", "test game 2")
+                    && !PriceService.IsValidatedNearTitle("raft", "raft survival")
+                    && !PriceService.IsValidatedNearTitle("test", "test deluxe edition"));
+
+                // Limite de debit 429 : cooldown respecte, aucune seconde requete, statut discret.
+                int pr429Calls = 0;
+                bridge.Prices = new PriceService(new PriceEnvironment
+                {
+                    Sender = (req, ct) => { pr429Calls++; return Task.FromResult(TestJsonResponse("{}", (HttpStatusCode)429, 30)); },
+                    UtcNow = () => prClock,
+                    Delay = _ => Task.CompletedTask
+                });
+                var pr429First = await Call("priceGet", new { key = "lib:429", name = "Rate Limit Game", steamAppId = 991122 });
+                var pr429Second = await Call("priceGet", new { key = "lib:429", name = "Rate Limit Game", steamAppId = 991122 });
+                Check(sb, ref errors, "prix : HTTP 429 -> indisponible discret, aucune nouvelle requete pendant le cooldown",
+                    Str(pr429First, "status") == "unavailable" && Str(pr429Second, "status") == "unavailable" && pr429Calls == 1,
+                    $"appels={pr429Calls} statuts={Str(pr429First, "status")}/{Str(pr429Second, "status")}");
+                int pr500Calls = 0;
+                bridge.Prices = new PriceService(new PriceEnvironment
+                {
+                    Sender = (req, ct) => { pr500Calls++; return Task.FromResult(TestJsonResponse("{}", HttpStatusCode.InternalServerError)); },
+                    UtcNow = () => prClock,
+                    Delay = _ => Task.CompletedTask
+                });
+                var pr500 = await Call("priceGet", new { key = "lib:500", name = "Erreur Serveur", steamAppId = 991123 });
+                Check(sb, ref errors, "prix : erreur HTTP fournisseur -> statut unavailable silencieux, rien en cache",
+                    Str(pr500, "status") == "unavailable" && pr500Calls == 1
+                    && !Directory.GetFiles(PriceService.CacheDirectory, "prix-*.json").Any(f => File.ReadAllText(f).Contains("Erreur Serveur", StringComparison.Ordinal)),
+                    $"status={Str(pr500, "status")}");
+
+                // --- Steam : secondaire, ID Steam requis, pays, repli sans filtre, gratuit / introuvable ---
+                await Call("saveSettings", new { priceEnabled = true, priceProviderOrder = new[] { "steam", "cheapshark", "itad" }, priceCountry = "BE", priceSteamEnabled = true });
+                var prSteamClock = new DateTime(2027, 1, 2, 12, 0, 0, DateTimeKind.Utc);
+                var prSteamReq = new List<string>();
+                var prSteamRoutes = new Dictionary<string, Func<HttpRequestMessage, HttpResponseMessage>>(StringComparer.Ordinal)
+                {
+                    ["/api/appdetails?appids=730&cc=be&l=fr&filters=price_overview"] = _ => TestJsonResponse("""{"730":{"success":true,"data":{"name":"Test Steam","price_overview":{"currency":"EUR","initial":5999,"final":2999,"discount_percent":50,"initial_formatted":"59,99€","final_formatted":"29,99€"}}}}"""),
+                    ["/api/appdetails?appids=730&cc=fr&l=fr&filters=price_overview"] = _ => TestJsonResponse("""{"730":{"success":true,"data":{"name":"Test Steam","price_overview":{"currency":"EUR","initial":5999,"final":2999,"discount_percent":50,"initial_formatted":"59,99€","final_formatted":"29,99€"}}}}"""),
+                    ["/api/appdetails?appids=731&cc=fr&l=fr&filters=price_overview"] = _ => TestJsonResponse("""{"731":{"success":true,"data":[]}}"""),
+                    ["/api/appdetails?appids=731&cc=fr&l=fr"] = _ => TestJsonResponse("""{"731":{"success":true,"data":{"name":"Retour Steam","price_overview":{"currency":"EUR","initial":2000,"final":1000,"discount_percent":50}}}}"""),
+                    ["/api/appdetails?appids=732&cc=fr&l=fr&filters=price_overview"] = _ => TestJsonResponse("""{"732":{"success":false}}"""),
+                    ["/api/appdetails?appids=733&cc=fr&l=fr&filters=price_overview"] = _ => TestJsonResponse("""{"733":{"success":true,"data":{"name":"Jeu Gratuit","is_free":true}}}""")
+                };
+                bridge.Prices = new PriceService(new PriceEnvironment
+                {
+                    Sender = TestPriceRouter(prSteamRoutes, prSteamReq),
+                    UtcNow = () => prSteamClock,
+                    Delay = _ => Task.CompletedTask,
+                    SteamInterval = TimeSpan.FromMilliseconds(1500)
+                });
+                var prSteam = await Call("priceGet", new { key = "lib:steam", name = "Test Steam", steamAppId = 730 });
+                var prSteamOffer = Len(prSteam, "offers") > 0 ? prSteam.GetProperty("offers")[0] : default;
+                bool prSteamOk = Str(prSteam, "status") == "ok" && Str(prSteam, "provider") == "steam"
+                    && Str(prSteam, "attribution") == "Prix fournis par Steam" && Str(prSteam, "currency") == "EUR"
+                    && Len(prSteam, "offers") == 1 && Str(prSteamOffer, "store") == "Steam"
+                    && prSteamOffer.GetProperty("price").GetDecimal() == 29.99m && prSteamOffer.GetProperty("regularPrice").GetDecimal() == 59.99m
+                    && Int(prSteamOffer, "discountPercent") == 50 && Str(prSteamOffer, "url") == "https://store.steampowered.com/app/730/"
+                    && prSteamReq.Count == 1 && prSteamReq.All(r => r.StartsWith("store.steampowered.com/", StringComparison.Ordinal))
+                    && prSteamReq[0].Contains("cc=be", StringComparison.Ordinal);
+                Check(sb, ref errors, "prix Steam : ID Steam connu -> prix EUR, remise, lien magasin officiel, aucun appel CheapShark",
+                    prSteamOk, $"status={Str(prSteam, "status")} req={string.Join(" | ", prSteamReq)}");
+                var prSteamCached = await Call("priceGet", new { key = "lib:steam", name = "Test Steam", steamAppId = 730 });
+                await Call("saveSettings", new { priceCountry = "FR" });
+                var prSteamFr = await Call("priceGet", new { key = "lib:steam", name = "Test Steam", steamAppId = 730 });
+                Check(sb, ref errors, "prix Steam : cache par pays, changement BE -> FR declenche une requete cc=fr",
+                    Bool(prSteamCached, "fromCache") && !Bool(prSteamFr, "fromCache") && Str(prSteamFr, "status") == "ok"
+                    && prSteamReq.Count == 2 && prSteamReq[1].Contains("cc=fr", StringComparison.Ordinal),
+                    $"req={string.Join(" | ", prSteamReq)}");
+
+                var prSteamFallback = await Call("priceGet", new { key = "lib:steam2", name = "Retour Steam", steamAppId = 731 });
+                Check(sb, ref errors, "prix Steam : reponse filtree vide -> second essai sans filtre, meme file espacee",
+                    Str(prSteamFallback, "status") == "ok" && prSteamFallback.GetProperty("offers")[0].GetProperty("price").GetDecimal() == 10m
+                    && Str(prSteamFallback.GetProperty("offers")[0], "currency") == "EUR"
+                    && prSteamReq.Count(r => r.Contains("appids=731", StringComparison.Ordinal)) == 2,
+                    $"status={Str(prSteamFallback, "status")}");
+                var prSteamNotFound = await Call("priceGet", new { key = "lib:steam3", name = "Absent Steam", steamAppId = 732 });
+                var prSteamFree = await Call("priceGet", new { key = "lib:steam4", name = "Jeu Gratuit", steamAppId = 733 });
+                Check(sb, ref errors, "prix Steam : appid introuvable -> 'Jeu non trouvé' ; jeu gratuit -> 'Jeu gratuit'",
+                    Str(prSteamNotFound, "status") == "not_found" && Str(prSteamNotFound, "message") == "Jeu non trouvé"
+                    && Str(prSteamFree, "status") == "no_offer" && Str(prSteamFree, "message") == "Jeu gratuit",
+                    $"absent={Str(prSteamNotFound, "status")} gratuit={Str(prSteamFree, "status")}");
+
+                // Steam desactive -> repli sur le fournisseur suivant (CheapShark), un seul fournisseur actif par recherche.
+                await Call("saveSettings", new { priceEnabled = true, priceProviderOrder = new[] { "steam", "cheapshark", "itad" }, priceCountry = "FR", priceSteamEnabled = false });
+                var prFallbackReq = new List<string>();
+                var prFallbackRoutes = new Dictionary<string, Func<HttpRequestMessage, HttpResponseMessage>>(StringComparer.Ordinal)
+                {
+                    ["/api/1.0/games?steamAppID=730"] = _ => TestJsonResponse("""[{"gameID":"778","steamAppID":"730","title":"Test Steam"}]"""),
+                    ["/api/1.0/games?id=778"] = _ => TestJsonResponse("""{"info":{"title":"Test Steam"},"cheapestPriceEver":{"price":"4.99","date":1700000000},"deals":[{"storeID":"1","dealID":"deal730","price":"9.99","retailPrice":"19.99","savings":"50.0"}]}"""),
+                    ["/api/1.0/stores"] = _ => TestJsonResponse("""[{"storeID":"1","storeName":"Steam"}]""")
+                };
+                bridge.Prices = new PriceService(new PriceEnvironment
+                {
+                    Sender = TestPriceRouter(prFallbackRoutes, prFallbackReq),
+                    UtcNow = () => prSteamClock,
+                    Delay = _ => Task.CompletedTask
+                });
+                var prSteamOff = await Call("priceGet", new { key = "lib:steamoff", name = "Test Steam", steamAppId = 730 });
+                Check(sb, ref errors, "prix : Steam desactive -> fournisseur suivant (CheapShark) seul interroge",
+                    Str(prSteamOff, "status") == "ok" && Str(prSteamOff, "provider") == "cheapshark"
+                    && prFallbackReq.Count > 0 && prFallbackReq.All(r => r.StartsWith("www.cheapshark.com/", StringComparison.Ordinal)),
+                    $"provider={Str(prSteamOff, "provider")} req={string.Join(" | ", prFallbackReq)}");
+                await Call("saveSettings", new { priceEnabled = true, priceProviderOrder = new[] { "steam", "cheapshark", "itad" }, priceCountry = "FR", priceSteamEnabled = true });
+                int prNoIdCalls = 0;
+                bridge.Prices = new PriceService(new PriceEnvironment
+                {
+                    Sender = (req, ct) => { prNoIdCalls++; return Task.FromResult(TestJsonResponse("{}", HttpStatusCode.NotFound)); },
+                    UtcNow = () => prSteamClock,
+                    Delay = _ => Task.CompletedTask
+                });
+                var prNoSteamId = await Call("priceGet", new { key = "lib:noid", name = "Sans Identifiant Steam" });
+                Check(sb, ref errors, "prix : Steam prioritaire sans ID Steam -> ignore, repli CheapShark, jamais d'appel Steam",
+                    Str(prNoSteamId, "provider") == "cheapshark" && prNoIdCalls == 1,
+                    $"provider={Str(prNoSteamId, "provider")} appels={prNoIdCalls}");
+
+                // --- IsThereAnyDeal : cle en en-tete, UUID en corps, filtre revendeur, URL d'affiliation conservee, lien invalide masque ---
+                await Call("saveSettings", new { priceEnabled = true, priceProviderOrder = new[] { "itad", "cheapshark", "steam" }, priceCountry = "FR", priceSteamEnabled = true });
+                const string prItadUuid = "018f5f6e-1111-4222-8333-444444444444";
+                var prItadSeen = new List<string>();
+                var prItadHeaders = new List<string>();
+                var prItadBodies = new List<string>();
+                Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> prItadSender = (req, ct) =>
+                {
+                    var uri = req.RequestUri!;
+                    lock (prItadSeen) { prItadSeen.Add(uri.Host + uri.PathAndQuery); }
+                    if (req.Method == HttpMethod.Post) lock (prItadBodies) prItadBodies.Add(TestRequestBody(req));
+                    if (req.Headers.TryGetValues("ITAD-API-Key", out var keyValues)) lock (prItadHeaders) prItadHeaders.AddRange(keyValues);
+                    if (uri.PathAndQuery == "/games/lookup/v1?appid=730")
+                        return Task.FromResult(TestJsonResponse("""{"found":true,"game":{"id":"018f5f6e-1111-4222-8333-444444444444","title":"Test ITAD"}}"""));
+                    if (uri.PathAndQuery == "/games/prices/v3?country=FR" && req.Method == HttpMethod.Post)
+                        return Task.FromResult(TestJsonResponse("""
+                        [{"id":"018f5f6e-1111-4222-8333-444444444444","historyLow":{"all":{"amount":4.99,"currency":"EUR"}},"deals":[
+                          {"shop":{"id":"1","title":"Kinguin"},"price":{"amount":2.99,"currency":"EUR"},"regular":{"amount":9.99,"currency":"EUR"},"cut":70,"url":"https://www.kinguin.net/catalog/test"},
+                          {"shop":{"id":"2","title":"GOG"},"price":{"amount":9.99,"currency":"EUR"},"regular":{"amount":19.99,"currency":"EUR"},"cut":50,"url":"https://www.gog.com/game/test?ttag=abc123"},
+                          {"shop":{"id":"3","title":"Steam"},"price":{"amount":7.99,"currency":"EUR"},"regular":{"amount":15.99,"currency":"EUR"},"cut":50,"url":"https://store.steampowered.com/app/730/?snr=affiliate"},
+                          {"shop":{"id":"4","title":"Boutique Piege"},"price":{"amount":8.50,"currency":"EUR"},"regular":{"amount":10.00,"currency":"EUR"},"cut":15,"url":"https://store.steampowered.com.evil.example/app/730"}
+                        ]}]
+                        """));
+                    if (uri.PathAndQuery == "/games/lookup/v1?appid=555")
+                        return Task.FromResult(TestJsonResponse("""{"found":false}"""));
+                    return Task.FromResult(TestJsonResponse("{}", HttpStatusCode.NotFound));
+                };
+                bridge.Prices = new PriceService(new PriceEnvironment
+                {
+                    Sender = prItadSender,
+                    UtcNow = () => prSteamClock,
+                    Delay = _ => Task.CompletedTask,
+                    ItadInterval = TimeSpan.FromMilliseconds(700)
+                });
+                var prItad = await Call("priceGet", new { key = "lib:itad", name = "Test ITAD", steamAppId = 730 });
+                var prItadOffers = Len(prItad, "offers") == 3 ? prItad.GetProperty("offers") : default;
+                bool prItadOk = Str(prItad, "status") == "ok" && Str(prItad, "provider") == "itad"
+                    && Str(prItad, "attribution") == "Prix fournis par IsThereAnyDeal" && Str(prItad, "gameTitle") == "Test ITAD"
+                    && prItad.GetProperty("historicalLow").GetDecimal() == 4.99m && Str(prItad, "historicalLowCurrency") == "EUR"
+                    && Len(prItad, "offers") == 3
+                    && Str(prItadOffers[0], "store") == "Steam" && prItadOffers[0].GetProperty("price").GetDecimal() == 7.99m
+                    && Str(prItadOffers[0], "url") == "https://store.steampowered.com/app/730/?snr=affiliate"
+                    && Str(prItadOffers[1], "store") == "Boutique Piege" && prItadOffers[1].GetProperty("price").GetDecimal() == 8.50m
+                    && Str(prItadOffers[1], "url") == ""
+                    && Str(prItadOffers[2], "store") == "GOG" && prItadOffers[2].GetProperty("price").GetDecimal() == 9.99m
+                    && Str(prItadOffers[2], "url") == "https://www.gog.com/game/test?ttag=abc123"
+                    && !prItad.ToString().Contains("Kinguin", StringComparison.Ordinal)
+                    && prItadSeen.Count == 2 && prItadSeen.All(r => r.StartsWith("api.isthereanydeal.com/", StringComparison.Ordinal) && !r.Contains(prItadSecret, StringComparison.Ordinal))
+                    && prItadHeaders.Count == 2 && prItadHeaders.All(h => h == prItadSecret)
+                    && prItadBodies.Count == 1 && prItadBodies[0] == "[\"" + prItadUuid + "\"]";
+                Check(sb, ref errors, "prix ITAD : lookup + POST prices, cle en en-tete ITAD-API-Key (jamais dans l'URL), UUID en corps, tri, filtre Kinguin, historique, attribution",
+                    prItadOk, $"status={Str(prItad, "status")} offres={Len(prItad, "offers")} vus={string.Join(" | ", prItadSeen)}");
+                Check(sb, ref errors, "prix ITAD : URL d'affiliation conservee telle quelle ; lien hors liste blanche (evil.example) omis -> bouton masque",
+                    Str(prItadOffers[2], "url") == "https://www.gog.com/game/test?ttag=abc123" && Str(prItadOffers[1], "url") == "" && Str(prItadOffers[0], "url") == "https://store.steampowered.com/app/730/?snr=affiliate");
+                string prCacheAll = string.Join("\n", Directory.GetFiles(PriceService.CacheDirectory, "prix-*.json").Select(File.ReadAllText));
+                bool prItadLeak = prCacheAll.Contains(prItadSecret, StringComparison.Ordinal)
+                    || (File.Exists(AppPaths.SettingsFile) && File.ReadAllText(AppPaths.SettingsFile).Contains(prItadSecret, StringComparison.Ordinal))
+                    || (File.Exists(AppPaths.LogFile) && File.ReadAllText(AppPaths.LogFile).Contains(prItadSecret, StringComparison.Ordinal))
+                    || prItad.ToString().Contains(prItadSecret, StringComparison.Ordinal);
+                Check(sb, ref errors, "prix ITAD : aucune fuite de la cle dans l'etat, le cache, settings.json ou le journal", !prItadLeak);
+                var prItadNotFound = await Call("priceGet", new { key = "lib:itad2", name = "Absent ITAD", steamAppId = 555 });
+                Check(sb, ref errors, "prix ITAD : lookup found=false -> 'Jeu non trouvé'",
+                    Str(prItadNotFound, "status") == "not_found" && Str(prItadNotFound, "message") == "Jeu non trouvé",
+                    $"status={Str(prItadNotFound, "status")}");
+
+                // --- Validation stricte des liens (https, hote exact, port, userinfo) et ouverture navigateur par defaut ---
+                string[] prValidLinks =
+                {
+                    "https://www.cheapshark.com/redirect?dealID=dealA",
+                    "https://store.steampowered.com/app/730/"
+                };
+                string[] prInvalidLinks =
+                {
+                    "http://www.cheapshark.com/redirect?dealID=dealA",
+                    "https://evilcheapshark.com/redirect?dealID=dealA",
+                    "https://cheapshark.com.evil.example/redirect?dealID=dealA",
+                    "https://www.cheapshark.com.evil.example/redirect?dealID=dealA",
+                    "https://www.cheapshark.com:8443/redirect?dealID=dealA",
+                    "https://www.cheapshark.com:444/redirect?dealID=dealA",
+                    "https://user:pass@www.cheapshark.com/redirect?dealID=dealA",
+                    "https://www.cheapshark.com@evil.example/redirect?dealID=dealA",
+                    "https://g2a.com/game/x",
+                    "javascript:alert(1)",
+                    "file:///C:/Windows/win.ini",
+                    "https://127.0.0.1/redirect",
+                    "https://www.cheapshark.com.evil.example/"
+                };
+                Check(sb, ref errors, "prix : validation de liens https valides (CheapShark, Steam) acceptee",
+                    PriceLinks.TryValidate(prValidLinks[0], "cheapshark", out _) && PriceLinks.TryValidate(prValidLinks[1], "steam", out _)
+                    && PriceLinks.TryValidate("https://www.gog.com/game/test?ttag=abc", "itad", out _));
+                Check(sb, ref errors, "prix : validation de liens refuse http, hote hors liste, suffixe evil, port inattendu, userinfo, schema inconnu, fournisseur inconnu",
+                    prInvalidLinks.All(u => !PriceLinks.TryValidate(u, "cheapshark", out _))
+                    && !PriceLinks.TryValidate("https://www.gog.com/game/test", "cheapshark", out _)
+                    && !PriceLinks.TryValidate("https://example.com/x", "itad", out _)
+                    && !PriceLinks.TryValidate("https://www.cheapshark.com/redirect?dealID=x", "inconnu", out _));
+
+                string? prOpenBefore = host.LastOpenedUrl;
+                int prWebBefore = host.WebOpenCalls;
+                string prLastWebBefore = host.LastWebOpenedUrl;
+                var prOpenOk = await Call("priceOpenOffer", new { url = prValidLinks[0], provider = "cheapshark" });
+                Check(sb, ref errors, "prix : 'Voir l'offre' valide -> OpenUrl navigateur par defaut, jamais WebView2",
+                    Bool(prOpenOk, "ok") && host.LastOpenedUrl == prValidLinks[0] && host.WebOpenCalls == prWebBefore && host.LastWebOpenedUrl == prLastWebBefore,
+                    $"url={host.LastOpenedUrl}");
+                string? prOpenAfterValid = host.LastOpenedUrl;
+                int prOpenFailures = 0;
+                string prLastOpenError = "";
+                foreach (var bad in prInvalidLinks)
+                {
+                    var err = await CallError("priceOpenOffer", new { url = bad, provider = "cheapshark" });
+                    if (err.Length == 0 || !err.Contains("refus", StringComparison.OrdinalIgnoreCase) || err.Contains("evil", StringComparison.OrdinalIgnoreCase)) prOpenFailures++;
+                    prLastOpenError = err;
+                }
+                var prWrongProviderErr = await CallError("priceOpenOffer", new { url = "https://www.gog.com/game/test", provider = "cheapshark" });
+                Check(sb, ref errors, "prix : 'Voir l'offre' refuse http, hote usurpe, port, userinfo et mauvais fournisseur ; hote jamais appele, erreur generique",
+                    prOpenFailures == 0 && prWrongProviderErr.Length > 0 && host.LastOpenedUrl == prOpenAfterValid && host.WebOpenCalls == prWebBefore,
+                    $"echecs={prOpenFailures} dernier={prLastOpenError}");
+
+                var prClear = await Call("priceClearCache");
+                Check(sb, ref errors, "prix : vider le cache supprime uniquement les fichiers du cache des prix",
+                    Bool(prClear, "ok") && Int(prClear, "count") > 0 && Directory.GetFiles(PriceService.CacheDirectory, "prix-*.json").Length == 0
+                    && File.Exists(AppPaths.SettingsFile) && Directory.Exists(Path.Combine(AppPaths.Root, "price-cache")),
+                    $"supprimes={Int(prClear, "count")}");
+
+                // Nettoyage : cle ITAD supprimee, prix desactives, service reel restaure.
+                await Call("saveSettings", new { priceEnabled = false, priceCountry = "FR", priceProviderOrder = new[] { "cheapshark", "steam", "itad" }, priceSteamEnabled = true, itadKey = "" });
+                bool prCleanup = ItadKeyStore.GetKey() == null && !File.Exists(prItadFile) && !copy.PriceEnabled && copy.PriceCountry == "FR";
+                Check(sb, ref errors, "prix : nettoyage final (cle ITAD supprimee, prix desactives, pays FR)", prCleanup,
+                    $"fichier={File.Exists(prItadFile)} enabled={copy.PriceEnabled}");
+                bridge.Prices = new PriceService();
             }
 
             // Restauration injection dossier jeu factice
