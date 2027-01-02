@@ -6,41 +6,33 @@ public static class ReleaseNotes
     public const string Current = """
 ## Nouveautés
 
-- Page Promotions (0.22.1) : nouvel onglet, visible seulement quand les prix sont activés, pour parcourir les offres du moment et chercher n'importe quel jeu. Désactivé par défaut, comme depuis la 0.22.0.
-- Offres du moment : grille avec vignette, titre, prix actuel, prix normal, pourcentage de réduction, boutique et note lorsqu'elle est fournie. Recherche par titre avec anti-rebond, filtres (boutique, prix maximum, réduction minimale, note minimale), tris (popularité, prix, réduction, récence) et pagination par lots de 24.
-- Fiche d'offre d'un jeu : toutes les boutiques triées par prix, plus bas historique lorsqu'il est fourni et bouton « Voir l'offre ». Marque « Dans ma bibliothèque » si le jeu correspond à un jeu détecté (identifiant Steam ou titre exact), sans lire de compte.
-- Liste de suivi : ajouter ou retirer un jeu, avec un prix cible facultatif. Elle est enregistrée dans `price-watchlist.json` du dossier des données KiwiHub, jamais dans settings.json. Vérification au démarrage et à l'ouverture de la page uniquement, au plus une fois par 6 h et par lots limités ; badge sur l'entrée Promotions si un prix passe sous la cible. Aucune tâche en arrière-plan ni notification système.
+- Bibliothèque (refonte visuelle ciblée) : panneau du jeu sélectionné en haut à gauche avec illustration entière, titre, plateforme, état et actions. Le bouton primaire « Lancer » est placé près du jeu ; lorsqu'il est indisponible, une raison explicite est affichée et les actions secondaires existantes restent adaptées (Installer, Ouvrir dans le lanceur, dossier, favori, prix). Choisir un jeu ne lance rien.
+- Bibliothèque : cartes simplifiées pour la sélection, avec un état sélectionné qui ne repose pas uniquement sur la couleur ; recherche, filtres par plateforme et tri regroupés. L'accès aux prix passe des cartes au panneau du jeu sélectionné. Les états chargement, vide, erreur et filtre sans résultat sont harmonisés.
+- Promotions (refonte visuelle ciblée) : cartes centrées sur l'offre (illustration entière, titre, boutique, prix en USD, prix normal barré, réduction et note), badge « Dans ma bibliothèque » pour les jeux détenus et accès « Détails » explicite. « Voir l'offre » reste l'action externe (navigateur par défaut) et aucun bouton « Lancer » n'est affiché sur les cartes.
+- Promotions : à 1280×720, la recherche, la boutique et le tri restent visibles et les filtres supplémentaires (prix maximum, réduction minimale, note minimale) sont repliables ; la longue mention explicative est déplacée hors du bloc principal. Les onglets sont accessibles au clavier et la liste de suivi est harmonisée. La fiche d'offre détaille les boutiques, le plus bas historique, le suivi et l'appartenance à la bibliothèque ; elle ne propose pas de lancement, faute de correspondance fiable et non ambiguë avec un jeu lançable.
+- Coque et composants communs : barre latérale, barre supérieure et zone de contenu harmonisées dans l'identité sombre et verte ; focus clavier visible, états désactivés, boutons primaires et états vides (EmptyState) harmonisés. Le sélecteur global jeu/profil est masqué sur Promotions, où il ne filtre pas le catalogue.
+- Illustrations : les jaquettes et vignettes de la Bibliothèque et de Promotions sont affichées en entier, proportions conservées, avec un fond de remplissage cohérent. Les cas de jaquette verticale, carrée ou absente, de titre long et de métadonnée manquante ont été vérifiés. Aucun asset de mascotte n'a été modifié.
 
-## Modifications
+## Périmètre de la version
 
-- CheapShark : diagnostic du 404 de la 0.22.0 (`games?steamAppID=730` absent du catalogue, jeu gratuit) ; les offres du moment utilisent l'endpoint documenté `/deals` et la fiche `/games?id=`. Prix affichés en USD, sans conversion ni paramètre d'affiliation ajouté. Attribution « Prix fournis par CheapShark » visible sur la page et dans le Guide.
-- La page Promotions n'apparaît que si « Activer les prix et promotions » est coché dans Réglages > Prix et promotions ; les réglages existants (pays, priorité des fournisseurs, Steam, clé IsThereAnyDeal) restent inchangés.
-- Cache local de 6 h dans `price-cache\` (offres et fiches), file d'attente et espacement des requêtes par fournisseur, cooldown après HTTP 429, erreurs silencieuses avec message discret. Réseau indisponible : état vide avec mascotte.
-- Guide, LISEZ-MOI, IDEAS.md et notes de version mis à jour ; version 0.22.1 dans l'application, le module Web et l'exécutable.
+- Refonte visuelle ciblée : Bibliothèque et Promotions.
+- Harmonisation commune : coque de l'application et quelques composants partagés (focus visible, états désactivés, boutons primaires, EmptyState).
+- Reportés : intérieurs des autres pages (Découvrir, Catalogue de jeux, Mods installés, Profils, Mods locaux, Java, Réglages, Guide, Web) et refonte dédiée des dialogues et modales. Seule la fiche d'offre de Promotions a été adaptée dans le cadre de la page. Les autres pages et dialogues héritent uniquement de la coque et des styles communs, sans refonte visuelle dédiée.
+- Aucun changement fonctionnel des systèmes de détection, d'installation, de lancement, des fournisseurs de prix, du cache ou du comportement réseau ; aucune nouvelle dépendance. Le module Web conserve son fonctionnement et son intérieur actuels.
 
-## Sécurité et confidentialité
+## Limites connues et validation
 
-- Aucun compte, mot de passe, coffre-fort ou clé obligatoire ; aucune donnée de paiement. La clé IsThereAnyDeal reste chiffrée par DPAPI, jamais dans settings.json, l'état, le cache, la liste de suivi ou les journaux.
-- Liens d'offre validés en égalité exacte d'hôte (jamais EndsWith/Contains) : HTTPS uniquement, hôte en liste blanche, port 443, sans identifiants. « Voir l'offre » ouvre le navigateur par défaut, jamais le WebView2. Un lien invalide masque le bouton.
-- Vignettes limitées à une liste blanche HTTPS d'hôtes d'images Steam ; toute autre URL est ignorée. Les revendeurs de clés sont filtrés des offres et de la liste des boutiques. Aucun scraping.
-
-## Corrections
-
-- Diagnostic CheapShark : le 404 `[]` de `games?steamAppID=730` signifie « jeu absent du catalogue » (CS2 est gratuit et non référencé) et non une erreur d'endpoint ou de paramètre ; `games?steamAppID=400` (Portal) répond 200. Le 404 reste mappé sur « Jeu non trouvé ».
-- Aucune régression connue des fonctions existantes ; les lancements, profils et catalogues restent inchangés lorsque les prix sont désactivés.
-
-## Limites connues
-
-- CheapShark publie ses prix en USD, sans conversion ; la devise renvoyée est affichée telle quelle et la mention « Prix en USD » figure sur la page. L'API ne couvre pas tous les jeux (jeux gratuits ou absents du catalogue) et les paramètres avancés (âge maximal, etc.) ne sont pas exposés dans l'interface.
-- Les offres du moment proviennent de CheapShark ; Steam et IsThereAnyDeal restent disponibles pour les prix des jeux de la bibliothèque, selon les réglages.
-- La liste de suivi est vérifiée au démarrage et à l'ouverture de la page, au plus une fois par 6 h, sans tâche en arrière-plan ni notification système ; le prix cible n'est pas une alerte instantanée.
-- Exécutable non signé : SmartScreen peut afficher un avertissement.
+- Mise à l'échelle système Windows 125 % et 150 % : non exécutée ; validation limitée à 96 DPI (100 %). Un zoom navigateur n'a pas été utilisé comme substitut. Point à arbitrer avant publication.
+- Parcours 0.23 : exécutés dans l'exécutable portable avec un pont simulé (fixtures fictives de jeux et d'offres), pas sur une instance réelle.
+- L'autotest hérité `--selftest-minecraft` lit en lecture seule les installations Minecraft/Java locales.
+- Promotions : prix indicatifs en USD sans conversion, aucune tâche d'arrière-plan ni notification système, liste de suivi vérifiée au démarrage et à l'ouverture de la page au plus une fois par 6 h ; aucun achat dans KiwiHub. Exécutable non signé : SmartScreen peut afficher un avertissement.
 
 ## Tests
 
-- `npm run build` et `dotnet build -c Release` : 0 erreur.
-- `--selftest-bridge` : 407 OK, 0 KO (dont promotions : serveurs simulés, offres, recherche, filtres, tris, pagination, cache 6 h, débit et 429, fiche, liste de suivi et badge, revendeurs filtrés, validation des liens, fonction désactivée, aucune fuite).
-- 9 auto-tests portables, E2E existants et parcours Promotions : validés.
-- Requêtes réelles CheapShark : `deals?storeID=1&pageSize=2&sortBy=Recent&desc=1` HTTP 200 ; `games?steamAppID=400` HTTP 200 ; `games?steamAppID=730` HTTP 404 `[]` (jeu absent).
+- `npm run build` (interface) et publication Release dans un dossier temporaire : 0 erreur (1 avertissement préexistant `AppBridgeMore.cs(432,92) CS8602`).
+- 9 auto-tests portables : SUCCES, 685 OK / 0 KO, dont `--selftest-bridge` 407 OK / 0 KO.
+- Parcours E2E existants et parcours 0.23 adapté sur l'exécutable portable avec pont simulé : OK, 0 erreur JavaScript, aucun jeton sensible dans les réglages ou journaux portables. Écritures vérifiées dans le dossier portable uniquement : réglages, suivi, cache et journaux.
+- Contrôle des autres pages (Découvrir, Catalogue de jeux, Web, Mods installés, Profils, Mods locaux, Java, Guide, Réglages) : 9 pages OK, sans erreur JavaScript ni débordement horizontal ; aucune régression visuelle constatée de la coque, des états vides ou du focus.
+- Appels réseau hérités des tests (Thunderstore, Modrinth, CheapShark sur données fictives, Nexus Web) : réussis, aucun échec observé. Aucun jeu réel lancé ; réglages réels non lus ni modifiés.
 """;
 }
