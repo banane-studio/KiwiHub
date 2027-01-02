@@ -100,6 +100,88 @@ export interface PriceResult {
   fetchedAtUtc: string;
 }
 
+export interface PromoStore {
+  id: string;
+  name: string;
+}
+
+export interface PromoDeal {
+  gameId: string;
+  title: string;
+  steamAppId: number | null;
+  storeId: string;
+  store: string;
+  price: number;
+  regularPrice: number;
+  currency: string;
+  discountPercent: number;
+  rating: number | null;
+  thumb: string;
+  url: string;
+  inLibrary: boolean;
+}
+
+export interface PromoCatalogResult {
+  status: string;
+  message: string;
+  provider: string;
+  providerLabel: string;
+  attribution: string;
+  currency: string;
+  deals: PromoDeal[];
+  stores: PromoStore[];
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasMore: boolean;
+  fromCache: boolean;
+  fetchedAtUtc: string;
+}
+
+export interface PromoGameDetail {
+  status: string;
+  message: string;
+  provider: string;
+  providerLabel: string;
+  attribution: string;
+  gameId: string;
+  title: string;
+  steamAppId: number | null;
+  thumb: string;
+  currency: string;
+  historicalLow: number | null;
+  historicalLowCurrency: string;
+  offers: PriceOffer[];
+  inLibrary: boolean;
+  fromCache: boolean;
+  fetchedAtUtc: string;
+}
+
+export interface PriceWatchItem {
+  gameId: string;
+  title: string;
+  steamAppId: number | null;
+  thumb: string;
+  targetPrice: number | null;
+  lastPrice: number | null;
+  regularPrice: number | null;
+  discountPercent: number | null;
+  store: string;
+  belowTarget: boolean;
+  addedAtUtc: string | null;
+  lastCheckedUtc: string | null;
+}
+
+export interface PriceWatchState {
+  status: string;
+  message: string;
+  items: PriceWatchItem[];
+  badgeCount: number;
+  checkedNow: boolean;
+  checkedCount: number;
+  lastCheckUtc: string | null;
+}
+
 export interface ModuleMenu {
   id: string;
   label: string;
@@ -1058,4 +1140,4 @@ export interface LibraryActionResult {
   command: string;
 }
 
-export type PageId = "discover" | "library" | "games" | "installed" | "profiles" | "local" | "java" | "guides" | "settings" | "web";
+export type PageId = "discover" | "promotions" | "library" | "games" | "installed" | "profiles" | "local" | "java" | "guides" | "settings" | "web";
