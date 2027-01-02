@@ -46,6 +46,12 @@ public sealed class AppSettings
     public bool WebAdBlockEnabled { get; set; } = true;
     public bool KeepWebPageInBackground { get; set; } = true;
     public List<string> WebFavoriteGames { get; set; } = new();
+
+    // v0.22+ : prix et promotions (desactives par defaut ; la cle ITAD reste uniquement en DPAPI)
+    public bool PriceEnabled { get; set; } = false;
+    public string PriceCountry { get; set; } = "FR";
+    public List<string> PriceProviderOrder { get; set; } = new() { "cheapshark", "steam", "itad" };
+    public bool PriceSteamEnabled { get; set; } = true;
 }
 
 public sealed class ModCollection

@@ -657,7 +657,7 @@ public sealed class LibraryEntryDto
     internal string LaunchUri { get; set; } = "";
     internal string LaunchExe { get; set; } = "";
     internal string LaunchWorkDir { get; set; } = "";
-    internal int? SteamAppId { get; set; }
+    public int? SteamAppId { get; set; }
 }
 
 public sealed class LibraryLauncherDto
@@ -1079,11 +1079,9 @@ public static class GameLibrary
 
         // --- Installation Steam (uniquement si liste locale des jeux possedes fournie) ---
         int? steamId = null;
-        if (launcher == LauncherProtocol.Steam)
-        {
-            if (det != null && LauncherProtocol.IsSteamAppId(det.Id) && int.TryParse(det.Id, out var parsedDet)) steamId = parsedDet;
-            else if (cfg?.SteamAppId is int cfgSteam && cfgSteam > 0) steamId = cfgSteam;
-        }
+        if (det != null && LauncherProtocol.IsSteamAppId(det.Id) && int.TryParse(det.Id, out var parsedDet)) steamId = parsedDet;
+        else if (cfg?.SteamAppId is int cfgSteam && cfgSteam > 0) steamId = cfgSteam;
+        // Expose l'identifiant Steam pour la recherche de prix (jeux configures et detectes, tous lanceurs).
         dto.SteamAppId = steamId;
         if (launcher == LauncherProtocol.Steam && steamId is int ownedId && LauncherProtocol.TrySteamInstall(ownedId.ToString(), out var installUri)
             && LauncherProtocol.IsWhitelistedProtocolUri(installUri, out _)

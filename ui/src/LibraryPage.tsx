@@ -13,6 +13,7 @@ import {
   Star
 } from "lucide-react";
 import { call } from "./bridge";
+import { PricePanel } from "./PricePanel";
 import type { AppState, LibraryActionResult, LibraryEntry, LibraryPayload } from "./types";
 import charSalut from "./assets/mascot/char-salut.png";
 import charQuestion from "./assets/mascot/char-question.png";
@@ -323,6 +324,12 @@ export default function LibraryPage({ state, onToast, onSetFavorite }: Props) {
                   {!entry.canLaunch && (
                     <div className="text-[10.5px] text-warn mt-1.5 leading-snug" data-testid="library-reason">{entry.launchReason}</div>
                   )}
+                  <PricePanel
+                    settings={state.settings}
+                    target={{ key: entry.key, name: entry.name, steamAppId: entry.steamAppId ?? null }}
+                    variant="compact"
+                    onToast={onToast}
+                  />
                 </div>
                 <div className="flex flex-col gap-2 mt-auto">
                   <div className="flex items-center gap-2 flex-wrap">
