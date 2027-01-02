@@ -1515,9 +1515,9 @@ export default function App() {
         ? `${game.name} · ${game.isMinecraft ? `Minecraft ${game.minecraftLoader}` : "Thunderstore " + (game.community || "—")}`
         : "Aucun jeu sélectionné"
       : page === "promotions"
-        ? "Offres du moment et suivi de prix (CheapShark, prix en USD)."
+        ? "Offres du moment, recherche par titre et suivi de prix."
       : page === "library"
-        ? "Grille unifiée Steam, Epic Games, Ubisoft Connect, Rockstar Games et EA : lancement, installation et dossier d'installation."
+        ? "Vos jeux détectés, sélectionnés et lancés depuis un seul endroit."
       : page === "installed"
         ? game
           ? `Profil « ${activeProfile ?? "aucun"} » · ${game.name}`
@@ -1556,13 +1556,13 @@ export default function App() {
   return (
     <div className="h-full w-full flex bg-bg text-ink overflow-hidden">
       {/* Barre laterale */}
-      <aside className="w-[228px] shrink-0 border-r border-line bg-[#0b0e14] flex flex-col relative overflow-hidden">
+      <aside className="w-[236px] shrink-0 border-r border-line bg-[#0b0e14] flex flex-col relative overflow-hidden kh-sidebar">
         <div className="absolute -top-24 -left-16 w-[260px] h-[260px] rounded-full bg-kiwi/[0.07] blur-[70px] pointer-events-none" />
-        <div className="relative px-4 pt-5 pb-4 flex items-center gap-2.5">
-          <img src="mascot/badge.png" alt="" className="w-[40px] h-[40px] rounded-[12px] shadow-lg shadow-black/40 shrink-0" draggable={false} />
+        <div className="relative px-4 pt-4 pb-3 flex items-center gap-2.5">
+          <img src="mascot/badge.png" alt="" className="w-[38px] h-[38px] rounded-[11px] shadow-lg shadow-black/40 shrink-0 object-contain" draggable={false} />
           <div className="min-w-0">
             <div className="text-[17px] font-extrabold tracking-tight leading-none">KiwiHub</div>
-            <div className="text-[10px] text-faint mt-1.5 font-medium whitespace-nowrap">Mods · profils · jeux</div>
+            <div className="text-[10.5px] text-faint mt-1.5 font-medium whitespace-nowrap">Mods · profils · jeux</div>
           </div>
         </div>
 
@@ -1613,12 +1613,14 @@ export default function App() {
 
       {/* Zone principale */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-[72px] shrink-0 px-7 flex items-center gap-3 border-b border-line bg-bg/70 backdrop-blur relative z-30">
+        <header className="h-[66px] shrink-0 px-6 flex items-center gap-3 border-b border-line bg-bg/70 backdrop-blur relative z-30 kh-topbar">
           <div className="min-w-0 flex-1">
-            <div className="text-[20px] font-extrabold tracking-tight leading-tight truncate">{pageTitle}</div>
-            <div className="text-[12px] text-muted truncate mt-0.5">{pageSubtitle}</div>
+            <div className="kh-topbar-title text-[19px] font-extrabold tracking-tight leading-tight truncate">{pageTitle}</div>
+            <div className="kh-topbar-sub text-[12px] text-muted truncate mt-0.5">{pageSubtitle}</div>
           </div>
 
+          {/* Les sélecteurs jeu/profil ne s'appliquent pas au catalogue Promotions : masqués sur cette page. */}
+          {page !== "promotions" && (<>
           {/* Selecteur de jeu */}
           <Menu
             width={310}
@@ -1728,6 +1730,7 @@ export default function App() {
               )}
             </Menu>
           )}
+          </>)}
 
           <button className="btn h-10 !px-2.5" onClick={() => setGlobalOpen(true)} title="Recherche universelle (tous les catalogues)">
             <Radar size={16} className="text-muted" />
@@ -1747,7 +1750,7 @@ export default function App() {
           </button>
         </header>
 
-        <main className="flex-1 min-h-0 overflow-y-auto px-7 py-5">
+        <main className="kh-content flex-1 min-h-0 overflow-y-auto px-6 py-[18px]">
           {appUpdate?.available && (
             <div data-update-banner className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-card px-4 py-2.5 text-[12.5px]">
               <img src={banane.badgeEclair} alt="" draggable={false} data-asset="update-badge" className="w-[24px] h-[24px] object-contain shrink-0 select-none" />

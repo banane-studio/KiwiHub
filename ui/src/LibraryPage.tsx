@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  CircleAlert,
   Download,
   ExternalLink,
   FolderOpen,
@@ -10,6 +15,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Star
 } from "lucide-react";
 import { call } from "./bridge";
@@ -36,6 +42,26 @@ const FALLBACK_COLORS: [string, string][] = [
   ["#6f8f45", "#29381b"]
 ];
 
+const LAUNCHER_COLORS: Record<string, string> = {
+  steam: "#66c0f4",
+  epic: "#c3c7d4",
+  gog: "#c07ff2",
+  ubisoft: "#6cb6ff",
+  ea: "#ff9166",
+  rockstar: "#f5b955",
+  itch: "#fa6b6b",
+  xbox: "#7ed957"
+};
+
+type SortId = "name" | "platform" | "state" | "mods";
+
+const SORTS: { id: SortId; label: string }[] = [
+  { id: "name", label: "Trier : Nom (A–Z)" },
+  { id: "platform", label: "Trier : Plateforme" },
+  { id: "state", label: "Trier : État" },
+  { id: "mods", label: "Trier : Mods décroissants" }
+];
+
 function stableIndex(key: string, size: number): number {
   let hash = 0;
   for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) | 0;
@@ -47,22 +73,34 @@ function EntryArtwork({ entry }: { entry: LibraryEntry }) {
   useEffect(() => setBroken(false), [entry.artworkDataUrl]);
   if (entry.artworkDataUrl && !broken) {
     return (
-      <div className="w-full aspect-[16/10] rounded-[14px] overflow-hidden bg-white/[0.04] border border-line shrink-0">
-        <img src={entry.artworkDataUrl} alt={`Illustration de ${entry.name}`} className="w-full h-full object-cover" onError={() => setBroken(true)} />
-      </div>
+      <img
+        src={entry.artworkDataUrl}
+        alt={`Illustration de ${entry.name}`}
+        className="w-full h-full object-contain"
+        onError={() => setBroken(true)}
+      />
     );
   }
   const [from, to] = FALLBACK_COLORS[stableIndex(entry.key || entry.name, FALLBACK_COLORS.length)];
   const avatar = AVATAR_FALLBACKS[stableIndex(entry.key || entry.name, AVATAR_FALLBACKS.length)];
   return (
     <div
-      className="w-full aspect-[16/10] rounded-[14px] border border-white/10 shrink-0 flex items-center justify-center relative overflow-hidden select-none"
+      className="kh-fallback-art"
       style={{ background: `linear-gradient(140deg, ${from}, ${to})` }}
       aria-hidden="true"
     >
-      <img src={avatar} alt="" className="w-[68px] h-[68px] object-contain drop-shadow-lg" draggable={false} />
+      <img src={avatar} alt="" className="object-contain select-none" draggable={false} />
     </div>
   );
+}
+
+function stateOf(entry: LibraryEntry): { label: string; cls: string; danger: boolean; Icon: typeof CheckCircle2 } {
+  if (entry.canLaunch) return { label: "Prêt", cls: "is-ready", danger: false, Icon: CheckCircle2 };
+  if (entry.canInstall || /install/i.test(entry.launchReason || "")) {
+    return { label: "Non installé", cls: "is-warn", danger: false, Icon: AlertTriangle };
+  }
+  if (!entry.isConfigured) return { label: "Non configuré", cls: "is-warn", danger: false, Icon: AlertTriangle };
+  return { label: "Non pris en charge", cls: "is-danger", danger: true, Icon: CircleAlert };
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -90,10 +128,15 @@ export default function LibraryPage({ state, onToast, onSetFavorite }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<SortId>("name");
+  const [selectedKey, setSelectedKey] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<Record<string, { status: string; message: string }>>({});
 
-  const favoriteSet = useMemo(() => new Set((state.webPrefs?.favoriteGames ?? []).map((k) => k.toLowerCase())), [state.webPrefs?.favoriteGames]);
+  const favoriteSet = useMemo(
+    () => new Set((state.webPrefs?.favoriteGames ?? []).map((k) => k.toLowerCase())),
+    [state.webPrefs?.favoriteGames]
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -115,6 +158,17 @@ export default function LibraryPage({ state, onToast, onSetFavorite }: Props) {
   const entries = payload?.entries ?? [];
   const launchers = payload?.launchers ?? [];
 
+  // La sélection initiale est purement visuelle : elle ne déclenche jamais de lancement.
+  useEffect(() => {
+    if (!payload) return;
+    const list = payload.entries ?? [];
+    if (list.length === 0) {
+      setSelectedKey("");
+      return;
+    }
+    setSelectedKey((prev) => (prev && list.some((e) => e.key === prev) ? prev : list[0].key));
+  }, [payload]);
+
   const counts = useMemo(() => {
     const map: Record<string, number> = { all: entries.length };
     for (const e of entries) map[e.launcher] = (map[e.launcher] ?? 0) + 1;
@@ -123,15 +177,26 @@ export default function LibraryPage({ state, onToast, onSetFavorite }: Props) {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return entries.filter((e) => {
+    const list = entries.filter((e) => {
       if (filter !== "all" && e.launcher.toLowerCase() !== filter.toLowerCase()) return false;
       if (q.length === 0) return true;
       return e.name.toLowerCase().includes(q) || e.launcherLabel.toLowerCase().includes(q);
     });
-  }, [entries, filter, query]);
+    const stateRank = (e: LibraryEntry) => (e.canLaunch ? 0 : e.canInstall ? 1 : e.isConfigured ? 2 : 3);
+    return [...list].sort((a, b) => {
+      if (sort === "platform") return a.launcherLabel.localeCompare(b.launcherLabel, "fr") || a.name.localeCompare(b.name, "fr");
+      if (sort === "state") return stateRank(a) - stateRank(b) || a.name.localeCompare(b.name, "fr");
+      if (sort === "mods") return b.mods - a.mods || a.name.localeCompare(b.name, "fr");
+      return a.name.localeCompare(b.name, "fr");
+    });
+  }, [entries, filter, query, sort]);
 
-  const configuredCount = entries.filter((e) => e.isConfigured).length;
-  const detectedCount = entries.length - configuredCount;
+  const selected = useMemo(() => entries.find((e) => e.key === selectedKey) ?? null, [entries, selectedKey]);
+  const selectedState = selected ? stateOf(selected) : null;
+  const selectedFav = selected ? favoriteSet.has(selected.key.toLowerCase()) : false;
+  const knownLauncherSelected = selected
+    ? launchers.some((l) => l.id === selected.launcher.toLowerCase() && l.supported)
+    : false;
 
   const runAction = useCallback(
     async (entry: LibraryEntry, cmd: string, extra?: Record<string, unknown>) => {
@@ -173,241 +238,345 @@ export default function LibraryPage({ state, onToast, onSetFavorite }: Props) {
     [favoriteSet, onSetFavorite]
   );
 
+  const selectedStatus = selected ? statuses[selected.key] : undefined;
+  const selectedStatusText = selectedStatus
+    ? STATUS_LABEL[selectedStatus.status] ?? (selectedStatus.status === "launched" ? "Lancé" : selectedStatus.status)
+    : "";
+  const selectedStatusRedundant = selectedStatus
+    ? selectedStatus.message.toLowerCase().startsWith(selectedStatusText.toLowerCase())
+    : false;
+
   return (
-    <div className="space-y-4" data-testid="library-page">
-      <div className="rounded-[22px] border border-kiwi/20 bg-gradient-to-br from-kiwi/[0.10] via-panel to-panel p-5 flex items-start gap-4">
-        <div className="w-11 h-11 rounded-[15px] bg-kiwi/15 border border-kiwi/30 text-kiwi flex items-center justify-center shrink-0">
-          <Gamepad2 size={22} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-[16px] font-extrabold tracking-tight">Bibliothèque multi-lanceurs</div>
-          <div className="text-[12px] text-muted mt-1 leading-relaxed">
-            Tous tes jeux Steam, Epic Games, Ubisoft Connect, Rockstar Games et EA réunis dans une seule grille. La détection est en lecture seule : KiwiHub ne modifie jamais les dossiers des lanceurs et ne lit aucun compte ni identifiant.
-          </div>
-          <div className="text-[11.5px] text-faint mt-2 flex items-center gap-2 flex-wrap">
-            <span className="inline-flex items-center gap-1.5"><Layers size={12} className="text-kiwi" /> {payload?.total ?? 0} jeu{((payload?.total ?? 0) > 1) ? "x" : ""} · {configuredCount} configuré{configuredCount > 1 ? "s" : ""} · {detectedCount} détecté{detectedCount > 1 ? "s" : ""}</span>
-            <span>•</span>
-            <span className="inline-flex items-center gap-1.5"><ShieldCheck size={12} className="text-kiwi" /> Aucune interaction avec les sites des lanceurs</span>
-          </div>
-        </div>
-        <img src={charSalut} alt="" className="hidden sm:block w-[98px] h-[98px] object-contain shrink-0 self-center -my-2 -mr-1 drop-shadow-lg" draggable={false} />
-      </div>
-
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-2 flex-wrap" data-testid="library-filters">
-          <button
-            type="button"
-            data-testid="library-filter-all"
-            aria-pressed={filter === "all"}
-            onClick={() => setFilter("all")}
-            className={`rounded-full border px-3 py-1.5 text-[11px] font-semibold transition-colors focus-ring ${filter === "all" ? "border-kiwi/40 bg-kiwi/15 text-kiwi" : "border-line bg-white/[0.03] text-muted hover:text-ink hover:border-line-strong"}`}
-          >
-            Tous <span className="opacity-70">{counts.all ?? 0}</span>
-          </button>
-          {launchers.map((l) => (
-            <button
-              key={l.id}
-              type="button"
-              data-testid={`library-filter-${l.id}`}
-              aria-pressed={filter === l.id}
-              title={l.note}
-              onClick={() => setFilter(l.id)}
-              className={`rounded-full border px-3 py-1.5 text-[11px] font-semibold transition-colors focus-ring inline-flex items-center gap-1.5 ${filter === l.id ? "border-kiwi/40 bg-kiwi/15 text-kiwi" : "border-line bg-white/[0.03] text-muted hover:text-ink hover:border-line-strong"}`}
-            >
-              {l.label} <span className="opacity-70">{counts[l.id] ?? 0}</span>
-              {l.detected && <span className="w-1.5 h-1.5 rounded-full bg-kiwi" aria-hidden="true" />}
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="relative w-full sm:w-[260px]">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-faint pointer-events-none">
-              <Search size={14} />
-            </span>
-            <input
-              className="input h-9 pl-9 text-[12.5px]"
-              type="search"
-              placeholder="Rechercher un jeu…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              data-testid="library-search"
-              aria-label="Rechercher un jeu dans la bibliothèque"
-              spellCheck={false}
-              autoComplete="off"
-            />
-          </div>
-          <button type="button" className="btn h-9" onClick={() => void load()} disabled={loading} data-testid="library-refresh" title="Relire les lanceurs et actualiser la bibliothèque">
-            {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} Rafraîchir
-          </button>
-        </div>
-      </div>
-
+    <div className="kh-library-view" data-testid="library-page">
       {loading && !payload ? (
-        <div className="rounded-[18px] border border-line bg-white/[0.02] p-10 flex flex-col items-center justify-center gap-3 text-[12px] text-muted" data-testid="library-loading">
-          <Loader2 size={22} className="animate-spin text-kiwi" />
-          Lecture de la bibliothèque…
+        <div className="kh-state-panel" role="status" aria-live="polite" data-testid="library-loading">
+          <Loader2 size={30} className="animate-spin text-kiwi mb-3.5" />
+          <h2 className="kh-state-title">Lecture de la bibliothèque…</h2>
+          <p className="kh-state-text">
+            Détection en lecture seule des jeux installés sur ce PC. Aucune sauvegarde ni configuration n’est modifiée.
+          </p>
         </div>
       ) : error ? (
-        <div className="rounded-[18px] border border-danger/40 bg-danger/10 p-6 text-center" data-testid="library-error">
-          <img src={charQuestion} alt="" className="w-[72px] h-[72px] mx-auto mb-2 object-contain" draggable={false} />
-          <div className="text-[13px] font-semibold text-ink-soft">Bibliothèque indisponible</div>
-          <div className="text-[11.5px] text-muted mt-1">{error}</div>
-          <button type="button" className="btn btn-sm mt-4" onClick={() => void load()}>
-            <RefreshCw size={13} /> Réessayer
-          </button>
-        </div>
-      ) : entries.length === 0 ? (
-        <div className="rounded-[18px] border border-dashed border-line bg-white/[0.02] p-8 text-center" data-testid="library-empty">
-          <img src={charQuestion} alt="" className="w-[88px] h-[88px] mx-auto mb-2 object-contain" draggable={false} />
-          <div className="text-[13px] font-semibold text-ink-soft">Aucun jeu trouvé</div>
-          <div className="text-[11.5px] text-muted mt-1">
-            Ajoute un jeu dans KiwiHub ou installe un jeu dans un lanceur pris en charge (Steam, Epic Games, Ubisoft Connect, Rockstar Games, EA), puis rafraîchis la bibliothèque.
+        <div className="kh-state-panel" role="alert" data-testid="library-error">
+          <div className="kh-state-art"><img src={charQuestion} alt="" draggable={false} /></div>
+          <h2 className="kh-state-title">Bibliothèque indisponible</h2>
+          <p className="kh-state-text">{error}. Vos jeux, profils et sauvegardes ne sont pas modifiés.</p>
+          <div className="kh-state-actions">
+            <button type="button" className="kh-btn kh-btn-primary" onClick={() => void load()}>
+              <RefreshCw /> Réessayer
+            </button>
           </div>
         </div>
-      ) : filtered.length === 0 ? (
-        <div className="rounded-[18px] border border-dashed border-line bg-white/[0.02] p-8 text-center" data-testid="library-filter-empty">
-          <img src={emoteReflexion} alt="" className="w-[64px] h-[64px] mx-auto mb-1 object-contain" draggable={false} />
-          <div className="text-[13px] font-semibold text-ink-soft">Aucun jeu ne correspond à ce filtre</div>
-          <div className="text-[11.5px] text-muted mt-1">Change de lanceur ou efface la recherche.</div>
+      ) : entries.length === 0 ? (
+        <div className="kh-state-panel" data-testid="library-empty">
+          <div className="kh-state-art"><img src={charSalut} alt="" draggable={false} /></div>
+          <h2 className="kh-state-title">Aucun jeu détecté</h2>
+          <p className="kh-state-text">
+            Ajoute un jeu dans KiwiHub ou installe un jeu dans un lanceur pris en charge (Steam, Epic Games, Ubisoft Connect, Rockstar Games, EA), puis rafraîchis la bibliothèque.
+          </p>
+          <div className="kh-state-actions">
+            <button type="button" className="kh-btn kh-btn-primary" onClick={() => void load()}>
+              <RefreshCw /> Actualiser
+            </button>
+          </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5" data-testid="library-grid">
-          {filtered.map((entry) => {
-            const fav = favoriteSet.has(entry.key.toLowerCase());
-            const busy = busyKey === entry.key;
-            const status = statuses[entry.key];
-            const statusText = status ? STATUS_LABEL[status.status] ?? (status.status === "launched" ? "Lancé" : status.status) : "";
-            const redundant = status ? status.message.toLowerCase().startsWith(statusText.toLowerCase()) : false;
-            const knownLauncher = launchers.some((l) => l.id === entry.launcher.toLowerCase() && l.supported);
-            return (
-              <div
-                key={entry.key}
-                data-testid="library-card"
-                data-library-key={entry.key}
-                data-launcher={entry.launcher}
-                data-configured={entry.isConfigured ? "true" : "false"}
-                data-can-launch={entry.canLaunch ? "true" : "false"}
-                className={`card card-hover rounded-[18px] p-3.5 flex flex-col gap-3 group ${entry.isConfigured ? "!border-kiwi/25" : ""}`}
-              >
-                <div className="relative">
-                  <EntryArtwork entry={entry} />
+        <>
+          {selected && selectedState && (
+            <section className="kh-selected-panel" data-testid="library-selected" data-library-key={selected.key} aria-live="polite" aria-label="Jeu sélectionné">
+              <div className="kh-selected-media">
+                <EntryArtwork entry={selected} />
+              </div>
+              <div className="kh-selected-info">
+                <div className="kh-selected-eyebrow"><Gamepad2 size={13} /> Jeu sélectionné</div>
+                <h2 className="kh-selected-title">{selected.name}</h2>
+                <div className="kh-selected-chips">
+                  <span className="kh-chip">
+                    <span className="kh-platform-dot" style={{ background: LAUNCHER_COLORS[selected.launcher.toLowerCase()] || "var(--kh-muted)" }} aria-hidden="true" />
+                    {selected.launcherLabel || "Hors lanceur"}
+                  </span>
+                  <span className={`kh-chip ${selected.canLaunch ? "kh-chip-ready" : selectedState.danger ? "kh-chip-danger" : "kh-chip-warn"}`}>
+                    <selectedState.Icon size={13} /> {selectedState.label}
+                  </span>
+                  {selected.isConfigured && <span className="kh-chip">KiwiHub</span>}
+                  <span className="kh-chip"><Layers size={13} /> {selected.mods} mod{selected.mods > 1 ? "s" : ""}</span>
+                  {selected.isMinecraft && <span className="kh-chip">Minecraft</span>}
+                </div>
+                <div className="kh-selected-meta">
+                  <span>Profil actif : <strong>{selected.activeProfile || "aucun"}</strong></span>
+                  <span className="kh-dot-sep" aria-hidden="true" />
+                  <span>{selected.isConfigured ? "Configuré dans KiwiHub" : "Détecté sur ce PC"}</span>
+                  {selected.steamAppId != null && (
+                    <>
+                      <span className="kh-dot-sep" aria-hidden="true" />
+                      <span>Steam <strong>{selected.steamAppId}</strong></span>
+                    </>
+                  )}
+                </div>
+                {!selected.canLaunch && (
+                  <div
+                    id="library-launch-reason"
+                    className={`kh-launch-reason${selectedState.danger ? " is-danger" : ""}`}
+                    data-testid="library-reason"
+                  >
+                    <AlertTriangle />
+                    <span>{selected.launchReason || "Lancement non pris en charge."}</span>
+                  </div>
+                )}
+                <div className="kh-selected-actions">
                   <button
                     type="button"
-                    data-testid="library-favorite"
-                    aria-label={fav ? `Retirer ${entry.name} des favoris` : `Ajouter ${entry.name} aux favoris`}
-                    aria-pressed={fav}
-                    title={fav ? "Retirer des favoris" : "Ajouter aux favoris"}
-                    disabled={busyKey !== null}
-                    onClick={() => toggleFavorite(entry)}
-                    className={`absolute top-2 right-2 w-8 h-8 rounded-[10px] border backdrop-blur flex items-center justify-center transition-colors focus-ring ${fav ? "bg-banana/20 border-banana/50 text-banana" : "bg-black/45 border-white/15 text-white/75 hover:text-banana hover:border-banana/40"}`}
+                    data-testid="library-launch"
+                    className="kh-btn kh-btn-primary kh-btn-launch"
+                    disabled={!selected.canLaunch || busyKey !== null}
+                    title={selected.canLaunch ? selected.launchReason : "Non pris en charge : " + selected.launchReason}
+                    aria-describedby={!selected.canLaunch ? "library-launch-reason" : undefined}
+                    onClick={() => launch(selected)}
                   >
-                    <Star size={15} fill={fav ? "currentColor" : "none"} />
+                    {busyKey === selected.key ? <Loader2 className="animate-spin" /> : <Play />} Lancer
                   </button>
-                  <div className="absolute top-2 left-2 flex flex-wrap gap-1 items-start max-w-[75%]">
-                    <span className="badge bg-black/60 text-ink-soft border border-white/15 text-[9.5px] backdrop-blur" data-testid="library-launcher-badge">{entry.launcherLabel || "Hors launcher"}</span>
-                    {entry.isConfigured && <span className="badge bg-kiwi/90 text-kiwi-ink border border-kiwi text-[9.5px] shadow">KiwiHub</span>}
-                    {!entry.canLaunch && <span className="badge bg-danger/80 text-white border border-danger text-[9.5px] shadow" data-testid="library-unsupported-badge">Non pris en charge</span>}
-                  </div>
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[13.5px] font-bold leading-tight truncate group-hover:text-kiwi transition-colors" title={entry.name}>{entry.name}</div>
-                  <div className="flex items-center gap-2 flex-wrap mt-2 text-[10.5px]">
-                    <span className="inline-flex items-center gap-1 rounded-full border border-line bg-white/[0.04] px-2 py-0.5 text-ink-soft">
-                      <Layers size={10.5} className="text-kiwi" /> {entry.mods} mod{entry.mods > 1 ? "s" : ""}
-                    </span>
-                    {entry.isMinecraft && <span className="inline-flex items-center rounded-full border border-line bg-white/[0.04] px-2 py-0.5 text-muted">Minecraft</span>}
-                    {entry.isConfigured && <span className="inline-flex items-center rounded-full border border-line bg-white/[0.04] px-2 py-0.5 text-muted">Configuré</span>}
-                  </div>
-                  <div className="text-[10.5px] text-faint mt-2 truncate">
-                    Profil actif : <span className="text-ink-soft font-semibold">{entry.activeProfile || "aucun"}</span>
-                  </div>
-                  {!entry.canLaunch && (
-                    <div className="text-[10.5px] text-warn mt-1.5 leading-snug" data-testid="library-reason">{entry.launchReason}</div>
-                  )}
-                  <PricePanel
-                    settings={state.settings}
-                    target={{ key: entry.key, name: entry.name, steamAppId: entry.steamAppId ?? null }}
-                    variant="compact"
-                    onToast={onToast}
-                  />
-                </div>
-                <div className="flex flex-col gap-2 mt-auto">
-                  <div className="flex items-center gap-2 flex-wrap">
+                  {selected.canInstall ? (
                     <button
                       type="button"
-                      data-testid="library-launch"
-                      className="btn btn-primary btn-sm flex-1 min-w-[86px]"
-                      disabled={!entry.canLaunch || busyKey !== null}
-                      title={entry.canLaunch ? entry.launchReason : "Non pris en charge : " + entry.launchReason}
-                      onClick={() => launch(entry)}
+                      data-testid="library-install"
+                      className="kh-btn"
+                      disabled={busyKey !== null}
+                      title={selected.installReason}
+                      onClick={() => void runAction(selected, "libraryInstall")}
                     >
-                      {busy ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />} Lancer
+                      <Download /> Installer
                     </button>
-                    {entry.canInstall ? (
-                      <button
-                        type="button"
-                        data-testid="library-install"
-                        className="btn btn-sm"
-                        disabled={busyKey !== null}
-                        title={entry.installReason}
-                        onClick={() => void runAction(entry, "libraryInstall")}
-                      >
-                        <Download size={13} /> Installer
-                      </button>
-                    ) : knownLauncher ? (
-                      <button
-                        type="button"
-                        data-testid="library-open-launcher"
-                        className="btn btn-sm"
-                        disabled={!entry.canOpenInLauncher || busyKey !== null}
-                        title={entry.canOpenInLauncher ? entry.openInLauncherReason : entry.openInLauncherReason}
-                        onClick={() => void runAction(entry, "libraryOpenInLauncher")}
-                      >
-                        <ExternalLink size={13} /> Ouvrir dans le lanceur
-                      </button>
-                    ) : null}
+                  ) : knownLauncherSelected ? (
                     <button
                       type="button"
-                      data-testid="library-open-folder"
-                      className="btn btn-sm !px-2.5"
-                      disabled={!entry.canOpenFolder || busyKey !== null}
-                      title={entry.canOpenFolder ? entry.openFolderReason : entry.openFolderReason}
-                      aria-label={`Ouvrir le dossier d'installation de ${entry.name}`}
-                      onClick={() => void runAction(entry, "libraryOpenFolder")}
+                      data-testid="library-open-launcher"
+                      className="kh-btn"
+                      disabled={!selected.canOpenInLauncher || busyKey !== null}
+                      title={selected.openInLauncherReason}
+                      onClick={() => void runAction(selected, "libraryOpenInLauncher")}
                     >
-                      <FolderOpen size={14} />
+                      <ExternalLink /> Ouvrir dans le lanceur
                     </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    data-testid="library-open-folder"
+                    className="kh-btn kh-btn-icon"
+                    disabled={!selected.canOpenFolder || busyKey !== null}
+                    title={selected.openFolderReason}
+                    aria-label={`Ouvrir le dossier d'installation de ${selected.name}`}
+                    onClick={() => void runAction(selected, "libraryOpenFolder")}
+                  >
+                    <FolderOpen />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="library-favorite-selected"
+                    className="kh-btn kh-btn-ghost kh-btn-icon kh-btn-fav"
+                    aria-label={selectedFav ? `Retirer ${selected.name} des favoris` : `Ajouter ${selected.name} aux favoris`}
+                    aria-pressed={selectedFav}
+                    title={selectedFav ? "Retirer des favoris" : "Ajouter aux favoris"}
+                    disabled={busyKey !== null}
+                    onClick={() => toggleFavorite(selected)}
+                  >
+                    <Star fill={selectedFav ? "currentColor" : "none"} />
+                  </button>
+                  <div className="kh-selected-price">
+                    <PricePanel
+                      settings={state.settings}
+                      target={{ key: selected.key, name: selected.name, steamAppId: selected.steamAppId ?? null }}
+                      variant="compact"
+                      onToast={onToast}
+                    />
                   </div>
-                  {status && (
-                    <div
-                      data-testid="library-status"
-                      data-status={status.status}
-                      aria-live="polite"
-                      className={`rounded-[10px] border px-2.5 py-1.5 text-[10.5px] leading-snug ${
-                        status.status === "launched" || status.status === "opened"
-                          ? "border-kiwi/30 bg-kiwi/10 text-kiwi"
-                          : status.status === "unsupported"
-                            ? "border-warn/30 bg-warn/10 text-warn"
-                            : "border-danger/30 bg-danger/10 text-danger"
-                      }`}
-                    >
-                      <span className="font-bold">{statusText}</span>
-                      {!redundant && status.message ? <span> — {status.message}</span> : null}
-                    </div>
-                  )}
                 </div>
+                {selectedStatus && (
+                  <div
+                    data-testid="library-status"
+                    data-status={selectedStatus.status}
+                    aria-live="polite"
+                    className={`kh-selected-status ${
+                      selectedStatus.status === "launched" || selectedStatus.status === "opened"
+                        ? "is-ok"
+                        : selectedStatus.status === "unsupported"
+                          ? "is-warn"
+                          : "is-error"
+                    }`}
+                  >
+                    <strong>{selectedStatusText}</strong>
+                    {!selectedStatusRedundant && selectedStatus.message ? <span> — {selectedStatus.message}</span> : null}
+                  </div>
+                )}
               </div>
-            );
-          })}
-        </div>
-      )}
+            </section>
+          )}
 
-      <div className="rounded-[15px] border border-line bg-white/[0.02] px-4 py-3 text-[11px] text-faint leading-relaxed flex items-start gap-2.5">
-        <ShieldCheck size={15} className="text-kiwi shrink-0 mt-0.5" />
-        <span>
-          Détection en lecture seule : Steam (manifestes et bibliothèques), Epic Games (manifestes locaux), Ubisoft Connect, Rockstar Games et EA (clés d'installation standard). Aucun compte, cookie ou site de lanceur n'est consulté. Les protocoles EA et Rockstar ne sont pas activés faute de format vérifié : ces jeux utilisent l'exécutable direct lorsqu'il est trouvé. L'installation Steam n'apparaît que si la liste locale des jeux possédés est disponible.
-        </span>
-      </div>
+          <section className="kh-library-toolbar" aria-label="Recherche, filtres et tri de la bibliothèque">
+            <div className="kh-toolbar-top">
+              <label className="kh-search-field kh-toolbar-search">
+                <Search />
+                <span className="sr-only">Rechercher un jeu</span>
+                <input
+                  type="search"
+                  maxLength={80}
+                  placeholder="Rechercher un jeu…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  data-testid="library-search"
+                  aria-label="Rechercher un jeu dans la bibliothèque"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+              </label>
+              <div className="kh-select-wrap kh-toolbar-sort">
+                <SlidersHorizontal className="kh-ico-leading" aria-hidden="true" />
+                <select
+                  className="kh-select"
+                  value={sort}
+                  onChange={(e) => setSort(e.target.value as SortId)}
+                  data-testid="library-sort"
+                  aria-label="Trier les jeux"
+                >
+                  {SORTS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+                <ChevronDown className="kh-ico-chevron" aria-hidden="true" />
+              </div>
+              <button
+                type="button"
+                className="kh-btn kh-btn-soft kh-btn-icon"
+                onClick={() => void load()}
+                disabled={loading}
+                data-testid="library-refresh"
+                aria-label="Relire les lanceurs et actualiser la bibliothèque"
+                title="Relire les lanceurs et actualiser la bibliothèque"
+              >
+                {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+              </button>
+            </div>
+            <div className="kh-filter-row">
+              <div className="kh-filter-pills" data-testid="library-filters" role="group" aria-label="Filtrer par plateforme">
+                <button
+                  type="button"
+                  data-testid="library-filter-all"
+                  aria-pressed={filter === "all"}
+                  onClick={() => setFilter("all")}
+                  className="kh-filter-pill"
+                >
+                  Tous <span className="kh-pill-count">{counts.all ?? 0}</span>
+                </button>
+                {launchers.map((l) => (
+                  <button
+                    key={l.id}
+                    type="button"
+                    data-testid={`library-filter-${l.id}`}
+                    aria-pressed={filter === l.id}
+                    title={l.note}
+                    onClick={() => setFilter(l.id)}
+                    className="kh-filter-pill"
+                  >
+                    <span className="kh-platform-dot" style={{ background: LAUNCHER_COLORS[l.id.toLowerCase()] || "var(--kh-muted)" }} aria-hidden="true" />
+                    {l.label} <span className="kh-pill-count">{counts[l.id] ?? 0}</span>
+                    {l.detected && <span className="kh-pill-detected" aria-hidden="true" title="Lanceur détecté" />}
+                  </button>
+                ))}
+              </div>
+              <span className="kh-result-count" aria-live="polite">
+                {filtered.length} jeu{filtered.length > 1 ? "x" : ""}{filtered.length !== entries.length ? ` sur ${entries.length}` : ""}
+              </span>
+            </div>
+          </section>
+
+          {filtered.length === 0 ? (
+            <div className="kh-state-panel" data-testid="library-filter-empty">
+              <div className="kh-state-art is-small"><img src={emoteReflexion} alt="" draggable={false} /></div>
+              <h2 className="kh-state-title">Aucun jeu ne correspond à ce filtre</h2>
+              <p className="kh-state-text">Change de lanceur ou efface la recherche.</p>
+            </div>
+          ) : (
+            <div className="kh-games-grid" data-testid="library-grid" aria-label="Jeux de la bibliothèque">
+              {filtered.map((entry) => {
+                const fav = favoriteSet.has(entry.key.toLowerCase());
+                const st = stateOf(entry);
+                const StateIcon = st.Icon;
+                const isSelected = entry.key === selectedKey;
+                const busy = busyKey === entry.key;
+                return (
+                  <div
+                    key={entry.key}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isSelected}
+                    aria-label={`Sélectionner ${entry.name}${isSelected ? " (jeu sélectionné)" : ""}`}
+                    data-testid="library-card"
+                    data-library-key={entry.key}
+                    data-launcher={entry.launcher}
+                    data-configured={entry.isConfigured ? "true" : "false"}
+                    data-can-launch={entry.canLaunch ? "true" : "false"}
+                    className={`kh-game-card${isSelected ? " is-selected" : ""}`}
+                    onClick={() => setSelectedKey(entry.key)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedKey(entry.key);
+                      }
+                    }}
+                  >
+                    <div className="kh-game-card-media">
+                      <EntryArtwork entry={entry} />
+                      {isSelected && (
+                        <span className="kh-selected-flag"><Check /> Sélectionné</span>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="library-favorite"
+                        aria-label={fav ? `Retirer ${entry.name} des favoris` : `Ajouter ${entry.name} aux favoris`}
+                        aria-pressed={fav}
+                        title={fav ? "Retirer des favoris" : "Ajouter aux favoris"}
+                        disabled={busyKey !== null}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFavorite(entry);
+                        }}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        className="kh-fav-flag"
+                      >
+                        <Star fill={fav ? "currentColor" : "none"} />
+                      </button>
+                    </div>
+                    <div className="kh-game-card-body">
+                      <div className="kh-game-card-title" title={entry.name}>{entry.name}</div>
+                      <div className="kh-game-card-meta">
+                        <span className="kh-platform-tag" data-testid="library-launcher-badge">
+                          <span className="kh-platform-dot" style={{ background: LAUNCHER_COLORS[entry.launcher.toLowerCase()] || "var(--kh-muted)" }} aria-hidden="true" />
+                          {entry.launcherLabel || "Hors lanceur"}
+                        </span>
+                        <span
+                          className={`kh-state-tag ${st.cls}`}
+                          data-testid={!entry.canLaunch ? "library-unsupported-badge" : undefined}
+                          title={!entry.canLaunch ? entry.launchReason : entry.launchReason || st.label}
+                        >
+                          <StateIcon /> {st.label}
+                        </span>
+                      </div>
+                      <div className="kh-game-card-sub">
+                        <span>{entry.mods} mod{entry.mods > 1 ? "s" : ""} · Profil : {entry.activeProfile || "aucun"}</span>
+                        {busy && <Loader2 size={12} className="animate-spin shrink-0" />}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <p className="kh-library-footnote">
+            <ShieldCheck />
+            <span>
+              Détection en lecture seule : Steam (manifestes et bibliothèques), Epic Games (manifestes locaux), Ubisoft Connect, Rockstar Games et EA (clés d'installation standard). Aucun compte, cookie ou site de lanceur n'est consulté. Les protocoles EA et Rockstar ne sont pas activés faute de format vérifié : ces jeux utilisent l'exécutable direct lorsqu'il est trouvé. L'installation Steam n'apparaît que si la liste locale des jeux possédés est disponible.
+            </span>
+          </p>
+        </>
+      )}
     </div>
   );
 }

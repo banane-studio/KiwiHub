@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>KiwiHub — Maquette Promotions (0.23.0)</title>
+  <link rel="icon" href="./assets/badge.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" aria-label="Navigation principale">
+      <a class="brand" href="./bibliotheque.html" aria-label="KiwiHub — accueil maquette">
+        <img src="./assets/badge.png" alt="">
+        <div>
+          <div class="brand-name">KiwiHub</div>
+          <div class="brand-sub">Mods · profils · jeux</div>
+        </div>
+      </a>
+
+      <nav class="nav" aria-label="Pages">
+        <button class="nav-item" type="button" data-demo="Page Découvrir">
+          <svg class="ico" aria-hidden="true"><use href="#i-compass"></use></svg>
+          <span>Découvrir</span>
+        </button>
+        <a class="nav-item is-active" href="./promotions.html" aria-current="page">
+          <svg class="ico" aria-hidden="true"><use href="#i-tag"></use></svg>
+          <span>Promotions</span>
+          <span class="nav-badge" data-watch-nav-badge>3</span>
+        </a>
+        <a class="nav-item" href="./bibliotheque.html">
+          <svg class="ico" aria-hidden="true"><use href="#i-gamepad"></use></svg>
+          <span>Bibliothèque</span>
+        </a>
+        <button class="nav-item" type="button" data-demo="Page Catalogue de jeux">
+          <svg class="ico" aria-hidden="true"><use href="#i-library"></use></svg>
+          <span>Catalogue de jeux</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Mods installés">
+          <svg class="ico" aria-hidden="true"><use href="#i-package"></use></svg>
+          <span>Mods installés</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Profils">
+          <svg class="ico" aria-hidden="true"><use href="#i-layers"></use></svg>
+          <span>Profils</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Mods locaux">
+          <svg class="ico" aria-hidden="true"><use href="#i-folder"></use></svg>
+          <span>Mods locaux</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Java">
+          <svg class="ico" aria-hidden="true"><use href="#i-coffee"></use></svg>
+          <span>Java</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Guide">
+          <svg class="ico" aria-hidden="true"><use href="#i-book-open"></use></svg>
+          <span>Guide</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Web">
+          <svg class="ico" aria-hidden="true"><use href="#i-globe"></use></svg>
+          <span>Web</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Réglages">
+          <svg class="ico" aria-hidden="true"><use href="#i-settings"></use></svg>
+          <span>Réglages</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="mascot-card">
+          <img src="./assets/pose-07.png" alt="">
+          <div>
+            <div class="mascot-title">10 jeux détectés</div>
+            <div class="mascot-text">Les sauvegardes du jeu ne sont jamais touchées.</div>
+            <div class="mascot-safe">
+              <svg class="ico" aria-hidden="true"><use href="#i-shield-check"></use></svg>
+              <span>Lecture seule</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1>Promotions</h1>
+          <div class="topbar-sub">Offres du moment, recherche par titre et suivi de prix.</div>
+        </div>
+        <div class="topbar-actions" aria-label="Actions globales">
+          <button class="selector" type="button" data-demo="Sélecteur de jeu" title="Jeu actif KiwiHub">
+            <svg class="ico" aria-hidden="true"><use href="#i-gamepad"></use></svg>
+            <span>Aube Sauvage</span>
+            <svg class="ico selector-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+          </button>
+          <button class="selector" type="button" data-demo="Sélecteur de profil" title="Profil actif">
+            <svg class="ico" aria-hidden="true"><use href="#i-layers"></use></svg>
+            <span>Survie</span>
+            <svg class="ico selector-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+          </button>
+          <span class="topbar-divider" aria-hidden="true"></span>
+          <button class="btn btn-ghost btn-icon" type="button" data-demo="Recherche universelle" aria-label="Recherche universelle" title="Recherche universelle">
+            <svg class="ico ico-lg" aria-hidden="true"><use href="#i-search"></use></svg>
+          </button>
+          <button class="btn btn-ghost btn-icon" type="button" data-demo="Guide" aria-label="Ouvrir le guide" title="Guide">
+            <svg class="ico ico-lg" aria-hidden="true"><use href="#i-book-open"></use></svg>
+          </button>
+          <button class="btn btn-soft palette-btn" type="button" data-demo="Palette de commandes" aria-label="Palette de commandes (Ctrl K)">
+            <svg class="ico" aria-hidden="true"><use href="#i-command"></use></svg>
+            <span class="kbd">Ctrl K</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content" id="promo-content">
+        <div class="page-wrap promo-view" id="promo-view">
+          <div class="promo-state" id="promo-state" hidden></div>
+
+          <div class="promo-topline" id="promo-topline">
+            <div class="tabs" role="tablist" aria-label="Vues des promotions">
+              <button class="tab" id="tab-deals" type="button" role="tab" aria-selected="true" aria-controls="panel-deals" tabindex="0">
+                <svg class="ico" aria-hidden="true"><use href="#i-tag"></use></svg>
+                <span>Offres du moment</span>
+              </button>
+              <button class="tab" id="tab-watch" type="button" role="tab" aria-selected="false" aria-controls="panel-watch" tabindex="-1">
+                <svg class="ico" aria-hidden="true"><use href="#i-bookmark"></use></svg>
+                <span>Ma liste de suivi</span>
+                <span class="count-badge" data-watch-count data-watch-count-wrap>3</span>
+                <span class="below-badge" data-below-count><svg class="ico" aria-hidden="true"><use href="#i-trending-down"></use></svg><span data-below-text>2 sous cible</span></span>
+              </button>
+            </div>
+            <div class="attribution-group">
+              <span class="attribution-pill">
+                <svg class="ico" aria-hidden="true"><use href="#i-info"></use></svg>
+                <span>Prix fournis par CheapShark</span>
+              </span>
+              <span class="currency-pill">
+                <svg class="ico" aria-hidden="true"><use href="#i-tag"></use></svg>
+                <span>Prix en USD, sans conversion</span>
+              </span>
+            </div>
+          </div>
+
+          <section id="panel-deals" role="tabpanel" aria-labelledby="tab-deals">
+            <section class="filter-panel" aria-label="Recherche et filtres des promotions">
+              <div class="filter-main">
+                <label class="search-field filter-search">
+                  <svg class="ico" aria-hidden="true"><use href="#i-search"></use></svg>
+                  <span class="sr-only">Rechercher une promotion par titre</span>
+                  <input id="promo-search" type="search" maxlength="80" autocomplete="off" placeholder="Rechercher une promotion par titre…">
+                </label>
+                <div class="select-wrap filter-store">
+                  <svg class="ico ico-leading" aria-hidden="true"><use href="#i-store"></use></svg>
+                  <select class="select" id="promo-store" aria-label="Filtrer par boutique">
+                    <option value="">Toutes les boutiques</option>
+                  </select>
+                  <svg class="ico ico-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                </div>
+                <div class="select-wrap filter-sort">
+                  <svg class="ico ico-leading" aria-hidden="true"><use href="#i-sliders"></use></svg>
+                  <select class="select" id="promo-sort" aria-label="Trier les offres">
+                    <option value="popularity">Tri : Popularité</option>
+                    <option value="price">Tri : Prix croissant</option>
+                    <option value="discount">Tri : Réduction</option>
+                    <option value="recent">Tri : Récents</option>
+                  </select>
+                  <svg class="ico ico-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                </div>
+                <button class="btn btn-ghost filter-reset" id="promo-reset" type="button" title="Réinitialiser la recherche et les filtres">
+                  <svg class="ico" aria-hidden="true"><use href="#i-x"></use></svg>
+                  <span>Réinitialiser</span>
+                </button>
+              </div>
+              <div class="filter-sub">
+                <span class="filter-sub-label">
+                  <svg class="ico" aria-hidden="true"><use href="#i-sliders"></use></svg>
+                  Filtres
+                </span>
+                <label class="mini-field">
+                  <span>Prix maximum <em>USD</em></span>
+                  <span class="affix-input">
+                    <span class="affix">$</span>
+                    <input id="promo-max" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Tous">
+                    <span class="suffix">USD</span>
+                  </span>
+                </label>
+                <label class="mini-field">
+                  <span>Réduction minimale <em>%</em></span>
+                  <span class="affix-input">
+                    <input id="promo-min-discount" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="0" aria-label="Réduction minimale en pourcentage">
+                    <span class="suffix">%</span>
+                  </span>
+                </label>
+                <label class="mini-field">
+                  <span>Note minimale <em>sur 10</em></span>
+                  <span class="affix-input">
+                    <input id="promo-min-rating" type="number" inputmode="decimal" min="0" max="10" step="0.1" placeholder="0" aria-label="Note minimale sur 10">
+                    <span class="suffix">/ 10</span>
+                  </span>
+                </label>
+                <span class="promo-disclaimer">
+                  <svg class="ico" aria-hidden="true"><use href="#i-shield-check"></use></svg>
+                  <span>Aucun achat dans KiwiHub, aucune recommandation de boutique.</span>
+                </span>
+              </div>
+            </section>
+
+            <div class="offers-status" id="offers-status">
+              <div class="status-left">
+                <strong id="deals-count" aria-live="polite">10 offres</strong>
+                <span class="dot-sep" aria-hidden="true"></span>
+                <span>Page 1 sur 1</span>
+              </div>
+              <div class="status-right">
+                <span class="cache-note">
+                  <svg class="ico" aria-hidden="true"><use href="#i-clock"></use></svg>
+                  <span>Cache 6 h · actualisé à 14:32</span>
+                </span>
+                <button class="btn btn-ghost btn-sm" id="promo-refresh" type="button" title="Actualiser les offres">
+                  <svg class="ico" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                  <span>Actualiser</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="deals-grid-wrap">
+              <div class="offers-grid" id="deals-grid" aria-label="Offres du moment"></div>
+              <div id="deals-empty" hidden></div>
+            </div>
+
+            <nav class="pagination" id="deals-pagination" aria-label="Pagination des offres">
+              <button class="btn btn-soft btn-sm" type="button" disabled>
+                <svg class="ico" aria-hidden="true"><use href="#i-chevron-left"></use></svg>
+                <span>Précédent</span>
+              </button>
+              <span class="page-info">Page <strong>1</strong> sur 1</span>
+              <button class="btn btn-soft btn-sm" type="button" disabled>
+                <span>Suivant</span>
+                <svg class="ico" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+              </button>
+            </nav>
+          </section>
+
+          <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" hidden>
+            <div id="watch-list-view">
+              <div class="watch-intro" id="watch-intro">
+                <div class="watch-intro-copy">
+                  <span class="watch-intro-icon" aria-hidden="true">
+                    <svg class="ico" aria-hidden="true"><use href="#i-bookmark"></use></svg>
+                  </span>
+                  <div>
+                    <h2 class="watch-intro-title">Suivi des prix cibles</h2>
+                    <p class="watch-intro-text">Vérification à l’ouverture de KiwiHub et de cette page, au maximum une fois toutes les 6 h. Aucune vérification en arrière-plan, aucune notification système.</p>
+                  </div>
+                </div>
+                <button class="btn btn-soft btn-sm" id="watch-check" type="button">
+                  <svg class="ico" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                  <span>Vérifier maintenant</span>
+                </button>
+              </div>
+              <div class="watch-list" id="watch-list" aria-label="Jeux suivis"></div>
+            </div>
+            <div id="watch-empty" hidden></div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script src="./mockup.js"></script>
+</body>
+</html>

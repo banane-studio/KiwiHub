@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>KiwiHub — Maquette Bibliothèque (0.23.0)</title>
+  <link rel="icon" href="./assets/badge.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" aria-label="Navigation principale">
+      <a class="brand" href="./bibliotheque.html" aria-label="KiwiHub — accueil maquette">
+        <img src="./assets/badge.png" alt="">
+        <div>
+          <div class="brand-name">KiwiHub</div>
+          <div class="brand-sub">Mods · profils · jeux</div>
+        </div>
+      </a>
+
+      <nav class="nav" aria-label="Pages">
+        <button class="nav-item" type="button" data-demo="Page Découvrir">
+          <svg class="ico" aria-hidden="true"><use href="#i-compass"></use></svg>
+          <span>Découvrir</span>
+        </button>
+        <a class="nav-item" href="./promotions.html">
+          <svg class="ico" aria-hidden="true"><use href="#i-tag"></use></svg>
+          <span>Promotions</span>
+          <span class="nav-badge" data-watch-nav-badge>3</span>
+        </a>
+        <a class="nav-item is-active" href="./bibliotheque.html" aria-current="page">
+          <svg class="ico" aria-hidden="true"><use href="#i-gamepad"></use></svg>
+          <span>Bibliothèque</span>
+        </a>
+        <button class="nav-item" type="button" data-demo="Page Catalogue de jeux">
+          <svg class="ico" aria-hidden="true"><use href="#i-library"></use></svg>
+          <span>Catalogue de jeux</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Mods installés">
+          <svg class="ico" aria-hidden="true"><use href="#i-package"></use></svg>
+          <span>Mods installés</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Profils">
+          <svg class="ico" aria-hidden="true"><use href="#i-layers"></use></svg>
+          <span>Profils</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Mods locaux">
+          <svg class="ico" aria-hidden="true"><use href="#i-folder"></use></svg>
+          <span>Mods locaux</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Java">
+          <svg class="ico" aria-hidden="true"><use href="#i-coffee"></use></svg>
+          <span>Java</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Guide">
+          <svg class="ico" aria-hidden="true"><use href="#i-book-open"></use></svg>
+          <span>Guide</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Web">
+          <svg class="ico" aria-hidden="true"><use href="#i-globe"></use></svg>
+          <span>Web</span>
+        </button>
+        <button class="nav-item" type="button" data-demo="Page Réglages">
+          <svg class="ico" aria-hidden="true"><use href="#i-settings"></use></svg>
+          <span>Réglages</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="mascot-card">
+          <img src="./assets/pose-07.png" alt="">
+          <div>
+            <div class="mascot-title">10 jeux détectés</div>
+            <div class="mascot-text">Les sauvegardes du jeu ne sont jamais touchées.</div>
+            <div class="mascot-safe">
+              <svg class="ico" aria-hidden="true"><use href="#i-shield-check"></use></svg>
+              <span>Lecture seule</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1>Bibliothèque</h1>
+          <div class="topbar-sub">Vos jeux détectés, sélectionnés et lancés depuis un seul endroit.</div>
+        </div>
+        <div class="topbar-actions" aria-label="Actions globales">
+          <button class="selector" type="button" data-demo="Sélecteur de jeu" title="Jeu actif KiwiHub">
+            <svg class="ico" aria-hidden="true"><use href="#i-gamepad"></use></svg>
+            <span>Aube Sauvage</span>
+            <svg class="ico selector-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+          </button>
+          <button class="selector" type="button" data-demo="Sélecteur de profil" title="Profil actif">
+            <svg class="ico" aria-hidden="true"><use href="#i-layers"></use></svg>
+            <span>Survie</span>
+            <svg class="ico selector-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+          </button>
+          <span class="topbar-divider" aria-hidden="true"></span>
+          <button class="btn btn-ghost btn-icon" type="button" data-demo="Recherche universelle" aria-label="Recherche universelle" title="Recherche universelle">
+            <svg class="ico ico-lg" aria-hidden="true"><use href="#i-search"></use></svg>
+          </button>
+          <button class="btn btn-ghost btn-icon" type="button" data-demo="Guide" aria-label="Ouvrir le guide" title="Guide">
+            <svg class="ico ico-lg" aria-hidden="true"><use href="#i-book-open"></use></svg>
+          </button>
+          <button class="btn btn-soft palette-btn" type="button" data-demo="Palette de commandes" aria-label="Palette de commandes (Ctrl K)">
+            <svg class="ico" aria-hidden="true"><use href="#i-command"></use></svg>
+            <span class="kbd">Ctrl K</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content" id="library-content">
+        <div class="page-wrap library-view" id="library-view">
+          <div id="library-state" hidden></div>
+
+          <section class="selected-panel" id="selected-panel" aria-live="polite" aria-label="Jeu sélectionné"></section>
+
+          <section class="library-toolbar" id="library-toolbar" aria-label="Recherche, filtres et tri de la bibliothèque">
+            <div class="toolbar-top">
+              <label class="search-field toolbar-search">
+                <svg class="ico" aria-hidden="true"><use href="#i-search"></use></svg>
+                <span class="sr-only">Rechercher un jeu</span>
+                <input id="library-search" type="search" maxlength="80" autocomplete="off" placeholder="Rechercher un jeu…">
+              </label>
+              <div class="select-wrap toolbar-sort">
+                <svg class="ico ico-leading" aria-hidden="true"><use href="#i-sliders"></use></svg>
+                <select class="select" id="library-sort" aria-label="Trier les jeux">
+                  <option value="name">Trier : Nom (A–Z)</option>
+                  <option value="platform">Trier : Plateforme</option>
+                  <option value="state">Trier : État</option>
+                  <option value="mods">Trier : Mods décroissants</option>
+                </select>
+                <svg class="ico ico-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+              </div>
+              <button class="btn btn-soft btn-icon" id="library-refresh" type="button" aria-label="Actualiser la bibliothèque" title="Actualiser la bibliothèque">
+                <svg class="ico" aria-hidden="true"><use href="#i-refresh"></use></svg>
+              </button>
+            </div>
+            <div class="filter-row">
+              <div class="filter-pills" id="library-pills" role="group" aria-label="Filtrer par plateforme"></div>
+              <span class="result-count" id="library-count" aria-live="polite"></span>
+            </div>
+          </section>
+
+          <div class="games-grid" id="library-grid" aria-label="Jeux de la bibliothèque"></div>
+          <div id="library-grid-empty" hidden></div>
+
+          <p class="library-footnote" id="library-footnote">
+            <svg class="ico" aria-hidden="true"><use href="#i-shield-check"></use></svg>
+            <span>Détection en lecture seule : KiwiHub ne touche ni aux sauvegardes ni aux fichiers des jeux. Le lancement utilise les mécanismes et protocoles déjà configurés.</span>
+          </p>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script src="./mockup.js"></script>
+</body>
+</html>

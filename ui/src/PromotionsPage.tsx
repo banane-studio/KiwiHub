@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
-  BadgePercent, Bookmark, ChevronLeft, ChevronRight, ExternalLink, Library,
-  RefreshCw, Search, Star, Tag, Target, Trash2
+  Bookmark, ChevronDown, ChevronLeft, ChevronRight, Clock, ExternalLink,
+  Info, Library, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Star, Store, Tag,
+  Target, Trash2, TrendingDown
 } from "lucide-react";
 import { call } from "./bridge";
-import { EmptyState, Modal, Spinner, cn } from "./lib";
+import { Modal, PoseImg, Spinner, cn } from "./lib";
 import { formatPrice } from "./PricePanel";
 import type {
   AppState, PriceOffer, PriceWatchItem, PriceWatchState, PromoCatalogResult,
@@ -53,6 +54,10 @@ export function PromotionsPage({ state, onToast, initialWatchState, onWatchState
   const [minDiscount, setMinDiscount] = useState("");
   const [minRating, setMinRating] = useState("");
   const [sort, setSort] = useState("popularity");
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return true;
+    return window.matchMedia("(min-width: 1400px)").matches;
+  });
   const [page, setPage] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
   const [catalog, setCatalog] = useState<PromoCatalogResult | null>(null);
@@ -188,14 +193,21 @@ export function PromotionsPage({ state, onToast, initialWatchState, onWatchState
     setDetailLoading(false);
   };
 
-  const viewOffer = async (offer: PriceOffer) => {
-    if (!offer.url) return;
+  const openOffer = useCallback(async (url: string, onError?: (message: string) => void) => {
+    if (!url) return;
     setOfferError("");
     try {
-      await call("priceOpenOffer", { url: offer.url, provider: "cheapshark" });
+      await call("priceOpenOffer", { url, provider: "cheapshark" });
     } catch (e) {
-      setOfferError(errorText(e) || "Lien d'offre refusé.");
+      const message = errorText(e) || "Lien d'offre refusé.";
+      if (onError) onError(message);
+      else onToast("error", "Lien d’offre refusé", message);
     }
+  }, [onToast]);
+
+  const viewOffer = async (offer: PriceOffer) => {
+    if (!offer.url) return;
+    await openOffer(offer.url, setOfferError);
   };
 
   const refreshWatch = async (showToast = false) => {
@@ -255,6 +267,7 @@ export function PromotionsPage({ state, onToast, initialWatchState, onWatchState
 
   const watched = watch?.items ?? [];
   const watchedIds = useMemo(() => new Set(watched.map((it) => it.gameId)), [watched]);
+  const belowCount = watched.filter((it) => it.belowTarget).length;
   const currentWatchItem = detail ? watched.find((it) => it.gameId === detail.gameId) : undefined;
   const deals = catalog?.deals ?? [];
   const attribution = catalog?.attribution || "Prix fournis par CheapShark";
@@ -262,255 +275,427 @@ export function PromotionsPage({ state, onToast, initialWatchState, onWatchState
   const totalPages = catalog?.totalPages ?? 0;
   const currentPage = catalog?.page ?? page;
   const hasMore = !!catalog?.hasMore;
+  const activeFilterCount = [maxPrice.trim(), minDiscount.trim(), minRating.trim()].filter(Boolean).length;
+
+  const resetFilters = () => {
+    setQueryInput("");
+    setStoreId("");
+    setMaxPrice("");
+    setMinDiscount("");
+    setMinRating("");
+    setSort("popularity");
+    setPage(0);
+  };
+
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, current: "deals" | "watch") => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next = current === "deals" ? "watch" : "deals";
+    setTab(next);
+    window.setTimeout(() => {
+      document.querySelector<HTMLButtonElement>(`[data-testid="promo-tab-${next}"]`)?.focus();
+    }, 0);
+  };
 
   if (!priceEnabled) {
     return (
-      <div data-testid="promotions-page" className="space-y-4">
-        <EmptyState pose={3} title="Prix et promotions désactivés" text="Active les prix et promotions dans Réglages > Prix et promotions pour afficher les offres du moment." />
+      <div data-testid="promotions-page" className="kh-promo-view">
+        <div className="kh-state-panel">
+          <div className="kh-state-art"><PoseImg pose={3} size={78} /></div>
+          <h2 className="kh-state-title">Prix et promotions désactivés</h2>
+          <p className="kh-state-text">Active les prix et promotions dans Réglages &gt; Prix et promotions pour afficher les offres du moment.</p>
+        </div>
       </div>
     );
   }
 
   return (
-    <div data-testid="promotions-page" className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-[10px] bg-kiwi/12 text-kiwi"><BadgePercent size={18} /></span>
-            <h2 className="text-[20px] font-semibold text-ink">Promotions</h2>
-          </div>
-          <p className="mt-1 text-[12.5px] text-muted">Offres du moment, recherche par titre et suivi de prix. Aucun achat dans KiwiHub, aucune recommandation de boutique.</p>
+    <div data-testid="promotions-page" className="kh-promo-view">
+      <div className="kh-promo-topline">
+        <div className="kh-tabs" role="tablist" aria-label="Vues des promotions">
+          <button
+            type="button"
+            role="tab"
+            id="promo-tab-deals"
+            aria-selected={tab === "deals"}
+            aria-controls="promo-panel-deals"
+            tabIndex={tab === "deals" ? 0 : -1}
+            className="kh-tab"
+            onClick={() => setTab("deals")}
+            onKeyDown={(e) => onTabKeyDown(e, "deals")}
+            data-testid="promo-tab-deals"
+          >
+            <Tag /> Offres du moment
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="promo-tab-watch"
+            aria-selected={tab === "watch"}
+            aria-controls="promo-panel-watch"
+            tabIndex={tab === "watch" ? 0 : -1}
+            className="kh-tab"
+            onClick={() => setTab("watch")}
+            onKeyDown={(e) => onTabKeyDown(e, "watch")}
+            data-testid="promo-tab-watch"
+          >
+            <Bookmark /> Ma liste de suivi
+            {watched.length > 0 && <span className="kh-count-badge">{watched.length}</span>}
+            {(watch?.badgeCount ?? 0) > 0 && (
+              <span className="kh-below-badge" data-promo-badge>
+                <TrendingDown /> {belowCount > 0 ? `${belowCount} sous cible` : watch?.badgeCount}
+              </span>
+            )}
+          </button>
         </div>
-        <div className="rounded-[12px] border border-kiwi/20 bg-kiwi/[0.06] px-3 py-2 text-[11.5px] text-ink-soft" data-testid="promo-attribution">
-          <span className="text-kiwi font-medium">{attribution}</span>
-          <span className="mx-1.5 text-faint">·</span>
-          <span>Prix en {currency} (CheapShark)</span>
+        <div className="kh-attribution-group" data-testid="promo-attribution">
+          <span className="kh-attribution-pill"><Info /> {attribution}</span>
+          <span className="kh-currency-pill"><Tag /> Prix en {currency}, sans conversion</span>
         </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <button className={cn("btn btn-sm", tab === "deals" ? "btn-primary" : "btn-ghost")} onClick={() => setTab("deals")} data-testid="promo-tab-deals">
-          <Tag size={14} /> Offres du moment
-        </button>
-        <button className={cn("btn btn-sm", tab === "watch" ? "btn-primary" : "btn-ghost")} onClick={() => setTab("watch")} data-testid="promo-tab-watch">
-          <Bookmark size={14} /> Ma liste de suivi
-          {watched.length > 0 && <span className="badge ml-1">{watched.length}</span>}
-          {(watch?.badgeCount ?? 0) > 0 && <span className="badge border border-kiwi/30 bg-kiwi/15 text-kiwi" data-promo-badge>{watch?.badgeCount}</span>}
-        </button>
       </div>
 
       {tab === "deals" && (
-        <>
-          <div className="card space-y-3 p-4">
-            <div className="flex flex-col gap-2 md:flex-row md:items-center">
-              <div className="relative flex-1">
-                <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+        <div className="kh-promo-panel" id="promo-panel-deals" role="tabpanel" aria-labelledby="promo-tab-deals">
+          <section className="kh-filter-panel" aria-label="Recherche et filtres des promotions">
+            <div className="kh-filter-main">
+              <label className="kh-search-field kh-filter-search">
+                <Search />
+                <span className="sr-only">Rechercher une promotion par titre</span>
                 <input
-                  className="input h-9 w-full pl-9 text-[13px]"
+                  type="search"
+                  maxLength={80}
                   placeholder="Rechercher un jeu (titre)…"
                   value={queryInput}
                   onChange={(e) => setQueryInput(e.target.value)}
                   data-testid="promotions-search"
                   aria-label="Rechercher un jeu"
+                  autoComplete="off"
                 />
+              </label>
+              <div className="kh-select-wrap kh-filter-store">
+                <Store className="kh-ico-leading" aria-hidden="true" />
+                <select
+                  className="kh-select"
+                  value={storeId}
+                  onChange={(e) => { setStoreId(e.target.value); setPage(0); }}
+                  data-testid="promotions-store"
+                  aria-label="Boutique"
+                >
+                  <option value="">Toutes les boutiques</option>
+                  {stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+                <ChevronDown className="kh-ico-chevron" aria-hidden="true" />
               </div>
-              <select className="input h-9 text-[12.5px] md:w-[190px]" value={storeId} onChange={(e) => { setStoreId(e.target.value); setPage(0); }} data-testid="promotions-store" aria-label="Boutique">
-                <option value="">Toutes les boutiques</option>
-                {stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
-              <select className="input h-9 text-[12.5px] md:w-[165px]" value={sort} onChange={(e) => { setSort(e.target.value); setPage(0); }} data-testid="promotions-sort" aria-label="Tri">
-                {SORTS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-              </select>
-            </div>
-            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-              <label className="text-[11.5px] text-muted">
-                Prix maximum (USD)
-                <input type="number" min="0" step="0.01" className="input mt-1 h-8 w-full text-[12px]" placeholder="Sans limite" value={maxPrice} onChange={(e) => { setMaxPrice(e.target.value); setPage(0); }} data-testid="promotions-max-price" />
-              </label>
-              <label className="text-[11.5px] text-muted">
-                Réduction minimale (%)
-                <input type="number" min="0" max="100" step="5" className="input mt-1 h-8 w-full text-[12px]" placeholder="0" value={minDiscount} onChange={(e) => { setMinDiscount(e.target.value); setPage(0); }} data-testid="promotions-min-discount" />
-              </label>
-              <label className="text-[11.5px] text-muted">
-                Note minimale (sur 10)
-                <input type="number" min="0" max="10" step="0.5" className="input mt-1 h-8 w-full text-[12px]" placeholder="0" value={minRating} onChange={(e) => { setMinRating(e.target.value); setPage(0); }} data-testid="promotions-min-rating" />
-              </label>
-              <div className="flex items-end">
-                <button className="btn btn-ghost btn-sm w-full" onClick={() => { setQueryInput(""); setStoreId(""); setMaxPrice(""); setMinDiscount(""); setMinRating(""); setSort("popularity"); setPage(0); }} data-testid="promotions-reset">
-                  Réinitialiser
-                </button>
+              <div className="kh-select-wrap kh-filter-sort">
+                <SlidersHorizontal className="kh-ico-leading" aria-hidden="true" />
+                <select
+                  className="kh-select"
+                  value={sort}
+                  onChange={(e) => { setSort(e.target.value); setPage(0); }}
+                  data-testid="promotions-sort"
+                  aria-label="Tri"
+                >
+                  {SORTS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+                <ChevronDown className="kh-ico-chevron" aria-hidden="true" />
               </div>
+              <button type="button" className="kh-btn kh-btn-soft kh-btn-sm kh-filter-toggle" aria-expanded={filtersOpen} aria-controls="promo-extra-filters" onClick={() => setFiltersOpen((v) => !v)} data-testid="promotions-filter-toggle">
+                <SlidersHorizontal /> Filtres
+                {activeFilterCount > 0 && <span className="kh-active-count">{activeFilterCount}</span>}
+                <ChevronDown className="kh-chevron" aria-hidden="true" />
+              </button>
+              <button type="button" className="kh-btn kh-btn-ghost kh-filter-reset" onClick={resetFilters} data-testid="promotions-reset">
+                <RefreshCw /> Réinitialiser
+              </button>
             </div>
-          </div>
+            <div className="kh-filter-sub" id="promo-extra-filters" hidden={!filtersOpen}>
+              <label className="kh-mini-field">
+                <span>Prix maximum <em>USD</em></span>
+                <span className="kh-affix-input">
+                  <span className="kh-affix">$</span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.01"
+                    placeholder="Tous"
+                    value={maxPrice}
+                    onChange={(e) => { setMaxPrice(e.target.value); setPage(0); }}
+                    data-testid="promotions-max-price"
+                    aria-label="Prix maximum en USD"
+                  />
+                  <span className="kh-suffix">USD</span>
+                </span>
+              </label>
+              <label className="kh-mini-field">
+                <span>Réduction minimale <em>%</em></span>
+                <span className="kh-affix-input">
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    max="100"
+                    step="5"
+                    placeholder="0"
+                    value={minDiscount}
+                    onChange={(e) => { setMinDiscount(e.target.value); setPage(0); }}
+                    data-testid="promotions-min-discount"
+                    aria-label="Réduction minimale en pourcentage"
+                  />
+                  <span className="kh-suffix">%</span>
+                </span>
+              </label>
+              <label className="kh-mini-field">
+                <span>Note minimale <em>sur 10</em></span>
+                <span className="kh-affix-input">
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    max="10"
+                    step="0.5"
+                    placeholder="0"
+                    value={minRating}
+                    onChange={(e) => { setMinRating(e.target.value); setPage(0); }}
+                    data-testid="promotions-min-rating"
+                    aria-label="Note minimale sur 10"
+                  />
+                  <span className="kh-suffix">/ 10</span>
+                </span>
+              </label>
+            </div>
+          </section>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted">
-            <span>
-              {loading ? "Chargement des offres…" : error ? "Offres indisponibles" : `${deals.length} offre${deals.length > 1 ? "s" : ""} affichée${deals.length > 1 ? "s" : ""}${totalPages > 0 ? ` · page ${currentPage + 1} / ${totalPages}` : ""}`}
-              {catalog?.fromCache && !loading && !error && <span className="ml-2 text-faint">· cache 6 h</span>}
-            </span>
-            <button className="btn btn-ghost btn-sm" onClick={() => setReloadTick((n) => n + 1)} disabled={loading} data-testid="promotions-refresh">
-              <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Rafraîchir
-            </button>
+          <div className="kh-offers-status">
+            <div className="kh-status-left">
+              <strong aria-live="polite">
+                {loading
+                  ? "Chargement des offres…"
+                  : error
+                    ? "Offres indisponibles"
+                    : `${deals.length} offre${deals.length > 1 ? "s" : ""} affichée${deals.length > 1 ? "s" : ""}`}
+              </strong>
+              {!loading && !error && totalPages > 0 && (
+                <>
+                  <span className="kh-dot-sep" aria-hidden="true" />
+                  <span>Page {currentPage + 1} sur {totalPages}</span>
+                </>
+              )}
+            </div>
+            <div className="kh-status-right">
+              {catalog?.fromCache && !loading && !error && (
+                <span className="kh-cache-note"><Clock /> Cache 6 h</span>
+              )}
+              <button type="button" className="kh-btn kh-btn-ghost kh-btn-sm" onClick={() => setReloadTick((n) => n + 1)} disabled={loading} data-testid="promotions-refresh" title="Actualiser les offres">
+                <RefreshCw className={loading ? "animate-spin" : ""} /> Rafraîchir
+              </button>
+            </div>
           </div>
 
           {error ? (
-            <div data-testid="promotions-error">
-              <EmptyState pose={6} title="Promotions indisponibles" text={error}>
-                <button className="btn btn-primary btn-sm" onClick={() => setReloadTick((n) => n + 1)}><RefreshCw size={14} /> Réessayer</button>
-              </EmptyState>
+            <div className="kh-state-panel" role="alert" data-testid="promotions-error">
+              <div className="kh-state-art"><PoseImg pose={6} size={78} /></div>
+              <h2 className="kh-state-title">Promotions indisponibles</h2>
+              <p className="kh-state-text">{error}</p>
+              <div className="kh-state-actions">
+                <button type="button" className="kh-btn kh-btn-primary kh-btn-sm" onClick={() => setReloadTick((n) => n + 1)}>
+                  <RefreshCw /> Réessayer
+                </button>
+              </div>
             </div>
           ) : loading && !catalog ? (
-            <div className="card flex items-center justify-center gap-2 p-10 text-[13px] text-muted" data-testid="promotions-loading">
-              <Spinner size={18} /> Chargement des promotions…
+            <div className="kh-state-panel" role="status" aria-live="polite" data-testid="promotions-loading">
+              <Spinner size={30} className="text-kiwi mb-3.5" />
+              <h2 className="kh-state-title">Chargement des promotions…</h2>
+              <p className="kh-state-text">Lecture des offres en cache ou auprès de CheapShark, sans achat dans KiwiHub.</p>
             </div>
           ) : deals.length === 0 ? (
-            <div data-testid="promotions-empty">
-              <EmptyState pose={4} title="Aucune promotion trouvée" text={query || storeId || maxPrice || minDiscount || minRating ? "Essaie d'élargir la recherche ou de retirer un filtre." : "Aucune offre n'est disponible pour le moment. Réessaie plus tard."} />
+            <div className="kh-state-panel" data-testid="promotions-empty">
+              <div className="kh-state-art"><PoseImg pose={4} size={78} /></div>
+              <h2 className="kh-state-title">Aucune promotion trouvée</h2>
+              <p className="kh-state-text">
+                {query || storeId || maxPrice || minDiscount || minRating ? "Essaie d'élargir la recherche ou de retirer un filtre." : "Aucune offre n'est disponible pour le moment. Réessaie plus tard."}
+              </p>
             </div>
           ) : (
-            <div className={cn("grid gap-4 sm:grid-cols-2 xl:grid-cols-3", loading && "opacity-60")} data-testid="promotions-grid">
+            <div className={cn("kh-offers-grid", loading && "opacity-60")} data-testid="promotions-grid" aria-label="Offres du moment">
               {deals.map((deal) => (
                 <DealCard
                   key={`${deal.gameId}-${deal.storeId}`}
                   deal={deal}
                   watched={watchedIds.has(deal.gameId)}
                   onOpen={() => openDetail(deal.gameId)}
+                  onViewOffer={() => void openOffer(deal.url)}
                 />
               ))}
             </div>
           )}
 
           {!error && (currentPage > 0 || hasMore) && (
-            <div className="flex items-center justify-center gap-3">
-              <button className="btn btn-ghost btn-sm" disabled={page <= 0 || loading} onClick={() => setPage((p) => Math.max(0, p - 1))} data-testid="promo-prev">
-                <ChevronLeft size={15} /> Précédent
+            <nav className="kh-pagination" aria-label="Pagination des offres">
+              <button type="button" className="kh-btn kh-btn-soft kh-btn-sm" disabled={page <= 0 || loading} onClick={() => setPage((p) => Math.max(0, p - 1))} data-testid="promo-prev">
+                <ChevronLeft /> Précédent
               </button>
-              <span className="text-[12px] text-muted">Page {currentPage + 1}{totalPages > 0 ? ` / ${totalPages}` : ""}</span>
-              <button className="btn btn-ghost btn-sm" disabled={!hasMore || loading} onClick={() => setPage((p) => p + 1)} data-testid="promo-next">
-                Suivant <ChevronRight size={15} />
+              <span className="kh-page-info">Page <strong>{currentPage + 1}</strong>{totalPages > 0 ? ` sur ${totalPages}` : ""}</span>
+              <button type="button" className="kh-btn kh-btn-soft kh-btn-sm" disabled={!hasMore || loading} onClick={() => setPage((p) => p + 1)} data-testid="promo-next">
+                Suivant <ChevronRight />
               </button>
-            </div>
+            </nav>
           )}
-        </>
+        </div>
       )}
 
       {tab === "watch" && (
-        <div className="space-y-4" data-testid="promo-watch-panel">
-          <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
-            <div>
-              <h3 className="text-[14px] font-semibold text-ink">Ma liste de suivi</h3>
-              <p className="mt-1 text-[12px] text-muted">Vérifiée au démarrage et à l'ouverture de la page, au plus une fois par 6 h. Aucune tâche en arrière-plan, aucune notification système.</p>
+        <div className="kh-promo-panel" id="promo-panel-watch" role="tabpanel" aria-labelledby="promo-tab-watch">
+          <div className="kh-watch-panel" data-testid="promo-watch-panel">
+            <div className="kh-watch-intro">
+              <div className="kh-watch-intro-copy">
+                <span className="kh-watch-intro-icon"><Bookmark size={16} /></span>
+                <div>
+                  <h2 className="kh-watch-intro-title">Suivi des prix cibles</h2>
+                  <p className="kh-watch-intro-text">
+                    Vérifié au démarrage et à l'ouverture de la page, au plus une fois par 6 h. Aucune tâche en arrière-plan, aucune notification système.
+                  </p>
+                </div>
+              </div>
+              <button type="button" className="kh-btn kh-btn-soft kh-btn-sm" onClick={() => refreshWatch(true)} disabled={watchBusy === "check"} data-testid="promo-watch-refresh">
+                <RefreshCw className={watchBusy === "check" ? "animate-spin" : ""} /> Vérifier maintenant
+              </button>
             </div>
-            <button className="btn btn-ghost btn-sm" onClick={() => refreshWatch(true)} disabled={watchBusy === "check"} data-testid="promo-watch-refresh">
-              <RefreshCw size={13} className={watchBusy === "check" ? "animate-spin" : ""} /> Vérifier maintenant
-            </button>
+            {watched.length === 0 ? (
+              <div className="kh-state-panel" data-testid="promo-watch-empty">
+                <div className="kh-state-art"><PoseImg pose={4} size={78} /></div>
+                <h2 className="kh-state-title">Liste de suivi vide</h2>
+                <p className="kh-state-text">Ouvre les détails d'une offre et ajoute un jeu pour suivre son prix, avec un prix cible facultatif.</p>
+              </div>
+            ) : (
+              <div className="kh-watch-list">
+                {watched.map((item) => (
+                  <WatchRow
+                    key={item.gameId}
+                    item={item}
+                    busy={watchBusy === "remove:" + item.gameId}
+                    onOpen={() => openDetail(item.gameId, item)}
+                    onRemove={() => removeWatch(item.gameId)}
+                  />
+                ))}
+              </div>
+            )}
           </div>
-          {watched.length === 0 ? (
-            <div data-testid="promo-watch-empty">
-              <EmptyState pose={4} title="Liste de suivi vide" text="Ouvre la fiche d'une offre et ajoute un jeu pour suivre son prix, avec un prix cible facultatif." />
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {watched.map((item) => (
-                <WatchRow
-                  key={item.gameId}
-                  item={item}
-                  busy={watchBusy === "remove:" + item.gameId}
-                  onOpen={() => openDetail(item.gameId, item)}
-                  onRemove={() => removeWatch(item.gameId)}
-                />
-              ))}
-            </div>
-          )}
         </div>
       )}
 
       {detailId && (
         <Modal
-          title={detail?.title || "Détail de l'offre"}
-          subtitle={`Toutes les boutiques · prix en ${detail?.currency || "USD"}`}
+          title="Détail de l’offre"
           icon={<Tag size={18} />}
-          width={760}
+          width={820}
           onClose={closeDetail}
         >
           <div data-testid="promo-detail">
             {detailLoading ? (
-              <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-muted"><Spinner size={18} /> Chargement de la fiche…</div>
+              <div className="kh-state-panel is-compact" role="status" aria-live="polite">
+                <Spinner size={24} className="text-kiwi mb-3" />
+                <h2 className="kh-state-title">Chargement de la fiche…</h2>
+              </div>
             ) : detailError ? (
-              <EmptyState pose={6} title="Fiche indisponible" text={detailError} />
+              <div className="kh-state-panel is-compact" role="alert">
+                <div className="kh-state-art is-small"><PoseImg pose={6} size={64} /></div>
+                <h2 className="kh-state-title">Fiche indisponible</h2>
+                <p className="kh-state-text">{detailError}</p>
+              </div>
             ) : detail ? (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-start gap-3">
-                  {thumbUrl(detail.thumb) ? (
-                    <img src={thumbUrl(detail.thumb)} alt="" className="h-20 w-[136px] rounded-[10px] border border-line object-cover" referrerPolicy="no-referrer" />
-                  ) : (
-                    <div className="flex h-20 w-[136px] items-center justify-center rounded-[10px] border border-line bg-white/[0.04] text-[26px] font-semibold text-faint">{(detail.title || "?").slice(0, 1).toUpperCase()}</div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-[17px] font-semibold text-ink">{detail.title || "Jeu"}</h3>
-                      {detail.inLibrary && <span className="badge border border-kiwi/30 bg-kiwi/12 text-kiwi" data-testid="promo-in-library"><Library size={11} /> Dans ma bibliothèque</span>}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-muted">
-                      <span>{detail.attribution || "Prix fournis par CheapShark"}</span>
-                      <span className="text-faint">·</span>
-                      <span>Prix en {detail.currency || "USD"}</span>
-                      {detail.fromCache && <><span className="text-faint">·</span><span>cache 6 h</span></>}
+                <div className="kh-detail-hero">
+                  <div className="kh-detail-media">
+                    <DetailThumb detail={detail} />
+                  </div>
+                  <div className="kh-detail-heading">
+                    <h3 className="kh-detail-title">{detail.title || "Jeu"}</h3>
+                    <div className="kh-detail-pills">
+                      <span className="kh-attribution-pill">{detail.attribution || "Prix fournis par CheapShark"}</span>
+                      <span className="kh-currency-pill">Prix en {detail.currency || "USD"}, sans conversion</span>
+                      {detail.fromCache && <span className="kh-cache-note"><Clock /> Cache 6 h</span>}
                     </div>
                     {detail.historicalLow != null && Number.isFinite(detail.historicalLow) && (
-                      <p className="mt-2 text-[12.5px] text-ink-soft" data-testid="promo-historical-low">
-                        Plus bas historique : <span className="font-semibold text-kiwi">{formatPrice(detail.historicalLow, detail.historicalLowCurrency || detail.currency || "USD")}</span>
+                      <p className="kh-detail-low" data-testid="promo-historical-low">
+                        Plus bas historique : <strong>{formatPrice(detail.historicalLow, detail.historicalLowCurrency || detail.currency || "USD")}</strong>
                       </p>
                     )}
                   </div>
                 </div>
 
-                <div className="rounded-[14px] border border-line bg-white/[0.02] p-3" data-testid="promo-watch-box">
-                  <div className="flex flex-wrap items-end gap-2">
-                    <label className="text-[11.5px] text-muted">
-                      Prix cible (USD, optionnel)
-                      <input type="number" min="0" step="0.01" className="input mt-1 h-8 w-[150px] text-[12px]" placeholder="Ex. 9.99" value={targetInput} onChange={(e) => setTargetInput(e.target.value)} data-testid="promo-watch-target" />
+                {detail.inLibrary && (
+                  <div className="kh-owned-callout" data-testid="promo-in-library">
+                    <Library />
+                    <div>
+                      <strong>Dans votre bibliothèque</strong>
+                      Vous possédez déjà ce jeu. L’offre ci-dessous reste une offre commerciale d’une boutique externe ; elle ne remplace pas votre jeu installé.
+                    </div>
+                  </div>
+                )}
+
+                <div className="kh-watch-box" data-testid="promo-watch-box">
+                  <div className="kh-watch-box-title"><Target /> Suivi du prix</div>
+                  <div className="kh-watch-box-row">
+                    <label className="kh-mini-field">
+                      <span>Prix cible <em>USD, optionnel</em></span>
+                      <span className="kh-affix-input">
+                        <span className="kh-affix">$</span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          step="0.01"
+                          placeholder="Ex. 9.99"
+                          value={targetInput}
+                          onChange={(e) => setTargetInput(e.target.value)}
+                          data-testid="promo-watch-target"
+                          aria-label="Prix cible en USD, optionnel"
+                        />
+                        <span className="kh-suffix">USD</span>
+                      </span>
                     </label>
-                    <button className="btn btn-primary btn-sm" onClick={addWatch} disabled={!!watchBusy} data-testid="promo-watch-add">
-                      <Bookmark size={13} /> {currentWatchItem ? "Mettre à jour le suivi" : "Ajouter à ma liste de suivi"}
+                    <button type="button" className="kh-btn kh-btn-primary kh-btn-sm" onClick={addWatch} disabled={!!watchBusy} data-testid="promo-watch-add">
+                      <Bookmark /> {currentWatchItem ? "Mettre à jour le suivi" : "Ajouter à ma liste de suivi"}
                     </button>
                     {currentWatchItem && (
-                      <button className="btn btn-ghost btn-sm text-red-300" onClick={() => removeWatch(detail.gameId)} disabled={!!watchBusy} data-testid="promo-watch-remove">
-                        <Trash2 size={13} /> Retirer
+                      <button type="button" className="kh-btn kh-btn-danger kh-btn-sm" onClick={() => removeWatch(detail.gameId)} disabled={!!watchBusy} data-testid="promo-watch-remove">
+                        <Trash2 /> Retirer
                       </button>
                     )}
                   </div>
                   {currentWatchItem?.belowTarget && (
-                    <p className="mt-2 text-[11.5px] font-medium text-kiwi" data-testid="promo-watch-below">
-                      <Target size={12} className="inline" /> Prix actuel sous la cible : {currentWatchItem.lastPrice != null ? formatPrice(currentWatchItem.lastPrice, detail.currency || "USD") : "—"}
+                    <p className="mt-2 text-[12px] font-medium text-kiwi" data-testid="promo-watch-below">
+                      <Target size={13} className="inline mr-1" /> Prix actuel sous la cible : {currentWatchItem.lastPrice != null ? formatPrice(currentWatchItem.lastPrice, detail.currency || "USD") : "—"}
                     </p>
                   )}
                 </div>
 
                 <div>
-                  <h4 className="mb-2 text-[12.5px] font-semibold uppercase tracking-wide text-muted">Toutes les boutiques</h4>
+                  <h4 className="kh-detail-section-title">Toutes les boutiques</h4>
                   {detail.status === "no_offer" || detail.offers.length === 0 ? (
                     <div className="rounded-[12px] border border-line bg-white/[0.02] p-5 text-center text-[12.5px] text-muted" data-testid="promo-no-offer">
                       {detail.message || "Aucune offre disponible pour ce jeu."}
                     </div>
                   ) : (
-                    <div className="space-y-2" data-testid="promo-offer-list">
+                    <div className="kh-offer-list" data-testid="promo-offer-list">
                       {detail.offers.map((offer, idx) => (
-                        <div key={`${offer.store}-${idx}`} className="flex flex-wrap items-center gap-3 rounded-[12px] border border-line bg-white/[0.02] px-3 py-2.5">
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[13px] font-medium text-ink">{offer.store}</div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11.5px] text-muted">
-                              <span>{formatPrice(offer.price, offer.currency || "USD")}</span>
-                              {offer.regularPrice > offer.price && <span className="line-through text-faint">{formatPrice(offer.regularPrice, offer.currency || "USD")}</span>}
-                              {offer.discountPercent > 0 && <span className="badge border border-kiwi/25 bg-kiwi/10 text-kiwi">-{offer.discountPercent} %</span>}
+                        <div key={`${offer.store}-${idx}`} className="kh-offer-row">
+                          <div className="kh-offer-main">
+                            <div className="kh-offer-store">{offer.store}</div>
+                            <div className="kh-offer-price">
+                              <strong>{formatPrice(offer.price, offer.currency || "USD")}</strong>
+                              {offer.regularPrice > offer.price && <span className="kh-offer-old">{formatPrice(offer.regularPrice, offer.currency || "USD")}</span>}
+                              {offer.discountPercent > 0 && <span className="kh-offer-discount">−{offer.discountPercent} %</span>}
                             </div>
                           </div>
                           {offer.url ? (
-                            <button className="btn btn-primary btn-sm" onClick={() => viewOffer(offer)} data-testid="promo-view-offer">
-                              Voir l'offre <ExternalLink size={13} />
+                            <button type="button" className="kh-btn kh-btn-offer kh-btn-sm" onClick={() => void viewOffer(offer)} data-testid="promo-view-offer" title="Ouvre le navigateur par défaut">
+                              Voir l’offre <ExternalLink />
                             </button>
                           ) : (
-                            <span className="text-[11px] text-faint">Lien indisponible</span>
+                            <span className="text-[11.5px] text-faint">Lien indisponible</span>
                           )}
                         </div>
                       ))}
@@ -518,66 +703,99 @@ export function PromotionsPage({ state, onToast, initialWatchState, onWatchState
                   )}
                   {offerError && <p className="mt-2 text-[12px] text-red-300" data-testid="promo-offer-error">{offerError}</p>}
                 </div>
-                <p className="text-[11px] text-faint">Prix indicatifs susceptibles de changer. « Voir l'offre » ouvre le navigateur par défaut après validation stricte du lien CheapShark.</p>
               </div>
             ) : null}
           </div>
         </Modal>
       )}
+
+      <p className="kh-promo-footnote">
+        <ShieldCheck />
+        <span>
+          Aucun achat dans KiwiHub, aucune recommandation de boutique. Prix indicatifs susceptibles de changer ; « Voir l’offre » ouvre exclusivement le navigateur par défaut après validation stricte du lien CheapShark, sans lancer de jeu.
+        </span>
+      </p>
     </div>
   );
 }
 
-function DealCard({ deal, watched, onOpen }: { deal: PromoDeal; watched: boolean; onOpen: () => void }) {
+function DetailThumb({ detail }: { detail: PromoGameDetail }) {
+  const thumb = thumbUrl(detail.thumb);
+  const [failed, setFailed] = useState(false);
+  if (thumb && !failed) {
+    return <img src={thumb} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+  }
+  const initial = (detail.title || "?").trim().slice(0, 1).toUpperCase() || "?";
+  return <div className="kh-deal-media-initial">{initial}</div>;
+}
+
+function DealCard({ deal, watched, onOpen, onViewOffer }: { deal: PromoDeal; watched: boolean; onOpen: () => void; onViewOffer: () => void }) {
   const thumb = thumbUrl(deal.thumb);
   const [imgFailed, setImgFailed] = useState(false);
   const initial = (deal.title || "?").trim().slice(0, 1).toUpperCase() || "?";
+  const title = deal.title || "Jeu";
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="card group flex flex-col overflow-hidden rounded-[18px] border border-line bg-panel p-0 text-left transition hover:border-kiwi/35 hover:bg-white/[0.035]"
+    <article
+      className={cn("kh-deal-card", deal.inLibrary && "is-owned")}
       data-testid="promo-deal"
       data-game-id={deal.gameId}
       data-store-id={deal.storeId}
       data-price={deal.price}
       data-discount={deal.discountPercent}
     >
-      <div className="relative h-[124px] w-full overflow-hidden border-b border-line bg-white/[0.03]">
+      <div className="kh-deal-media">
         {thumb && !imgFailed ? (
-          <img src={thumb} alt="" className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]" loading="lazy" referrerPolicy="no-referrer" onError={() => setImgFailed(true)} />
+          <div className="kh-deal-media-btn">
+            <img src={thumb} alt={`Illustration de ${title}`} loading="lazy" referrerPolicy="no-referrer" onError={() => setImgFailed(true)} />
+          </div>
         ) : (
-          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-kiwi/15 to-transparent text-[34px] font-bold text-kiwi/70">{initial}</div>
+          <div className="kh-deal-media-initial" aria-hidden="true">{initial}</div>
         )}
         {deal.discountPercent > 0 && (
-          <span className="absolute left-2 top-2 rounded-[8px] border border-kiwi/30 bg-[#10150f]/90 px-2 py-0.5 text-[11.5px] font-bold text-kiwi">-{deal.discountPercent} %</span>
+          <span className="kh-discount-badge" aria-label={`Réduction de ${deal.discountPercent} pour cent`}>−{deal.discountPercent} %</span>
         )}
         {deal.inLibrary && (
-          <span className="absolute right-2 top-2 badge border border-kiwi/30 bg-[#10150f]/90 text-kiwi" data-testid="promo-in-library"><Library size={11} /> Dans ma bibliothèque</span>
+          <span className="kh-owned-chip" data-testid="promo-in-library"><Library /> Dans ma bibliothèque</span>
         )}
       </div>
-      <div className="flex flex-1 flex-col gap-2 p-3.5">
-        <div className="flex items-start justify-between gap-2">
-          <h3 className="line-clamp-2 text-[13.5px] font-semibold leading-snug text-ink" title={deal.title}>{deal.title || "Jeu"}</h3>
-          {watched && <Bookmark size={14} className="mt-0.5 shrink-0 text-kiwi" aria-label="Dans ma liste de suivi" />}
+      <div className="kh-deal-body">
+        <div className="kh-deal-title-row">
+          <button type="button" className="kh-deal-title" onClick={onOpen} title={`Voir les détails de ${title}`}>{title}</button>
+          {watched && <Bookmark className="kh-watched-mark" aria-label="Dans ma liste de suivi" fill="currentColor" />}
         </div>
-        <div className="mt-auto flex flex-wrap items-end justify-between gap-2">
-          <div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-[17px] font-bold text-kiwi">{formatPrice(deal.price, deal.currency || "USD")}</span>
-              {deal.regularPrice > deal.price && <span className="text-[11.5px] line-through text-faint">{formatPrice(deal.regularPrice, deal.currency || "USD")}</span>}
-            </div>
-            <div className="mt-0.5 text-[11.5px] text-muted">{deal.store}</div>
-          </div>
-          <div className="flex flex-col items-end gap-1">
-            {deal.rating != null && Number.isFinite(deal.rating) && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted" data-testid="promo-rating"><Star size={11} className="text-amber-300" /> {ratingLabel(deal.rating)}/10</span>
-            )}
-            <span className="text-[11px] font-medium text-kiwi/80">Voir la fiche →</span>
-          </div>
+        <div className="kh-deal-meta">
+          <span className="kh-store-tag"><Store /> {deal.store}</span>
+          {deal.rating != null && Number.isFinite(deal.rating) && (
+            <span className="kh-rating-tag" data-testid="promo-rating"><Star fill="currentColor" /> {ratingLabel(deal.rating)}<small>/10</small></span>
+          )}
+        </div>
+        <div className="kh-deal-price-row">
+          <span className="kh-price-now">{formatPrice(deal.price, deal.currency || "USD")}</span>
+          {deal.regularPrice > deal.price && (
+            <span className="kh-price-old">{formatPrice(deal.regularPrice, deal.currency || "USD")}</span>
+          )}
+        </div>
+        <div className="kh-deal-actions">
+          <button type="button" className="kh-btn kh-btn-ghost kh-btn-sm kh-btn-details" onClick={onOpen} data-testid="promo-details">
+            Détails
+          </button>
+          {deal.url ? (
+            <button
+              type="button"
+              className="kh-btn kh-btn-offer kh-btn-sm kh-btn-grow"
+              onClick={onViewOffer}
+              data-testid="promo-card-offer"
+              title={`Voir l’offre sur ${deal.store} dans le navigateur par défaut`}
+              aria-label={`Voir l’offre pour ${title} sur ${deal.store} (ouvre le navigateur)`}
+            >
+              Voir l’offre <ExternalLink />
+            </button>
+          ) : (
+            <span className="kh-btn kh-btn-sm kh-btn-grow" aria-disabled="true">Lien indisponible</span>
+          )}
         </div>
       </div>
-    </button>
+    </article>
   );
 }
 
@@ -586,26 +804,32 @@ function WatchRow({ item, busy, onOpen, onRemove }: { item: PriceWatchItem; busy
   const [imgFailed, setImgFailed] = useState(false);
   const initial = (item.title || "?").trim().slice(0, 1).toUpperCase() || "?";
   return (
-    <div className={cn("card flex flex-wrap items-center gap-3 rounded-[15px] border p-3", item.belowTarget ? "border-kiwi/35 bg-kiwi/[0.05]" : "border-line bg-white/[0.02]")} data-testid="promo-watch-item" data-game-id={item.gameId} data-below-target={item.belowTarget ? "true" : "false"}>
-      <div className="h-[54px] w-[92px] shrink-0 overflow-hidden rounded-[9px] border border-line bg-white/[0.03]">
-        {thumb && !imgFailed ? <img src={thumb} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" onError={() => setImgFailed(true)} /> : <div className="flex h-full w-full items-center justify-center text-[20px] font-bold text-kiwi/70">{initial}</div>}
+    <div className={cn("kh-watch-row", item.belowTarget && "is-below")} data-testid="promo-watch-item" data-game-id={item.gameId} data-below-target={item.belowTarget ? "true" : "false"}>
+      <div className="kh-watch-thumb">
+        {thumb && !imgFailed ? (
+          <img src={thumb} alt={`Illustration de ${item.title || "Jeu"}`} referrerPolicy="no-referrer" onError={() => setImgFailed(true)} />
+        ) : (
+          <div className="kh-deal-media-initial" aria-hidden="true">{initial}</div>
+        )}
       </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <button className="truncate text-left text-[13.5px] font-semibold text-ink hover:text-kiwi" onClick={onOpen}>{item.title || "Jeu"}</button>
-          {item.belowTarget && <span className="badge border border-kiwi/30 bg-kiwi/12 text-kiwi" data-testid="promo-watch-below"><Target size={11} /> Sous la cible</span>}
+      <div className="kh-watch-main">
+        <div className="kh-watch-title-line">
+          <button type="button" className="kh-watch-title-btn" onClick={onOpen} title={`Voir les détails de ${item.title || "ce jeu"}`}>{item.title || "Jeu"}</button>
+          {item.belowTarget && <span className="kh-watch-chip is-below" data-testid="promo-watch-below"><Target /> Sous la cible</span>}
         </div>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-muted">
-          <span>Prix actuel : <span className="font-semibold text-ink-soft">{item.lastPrice != null ? formatPrice(item.lastPrice, "USD") : "—"}</span></span>
+        <div className="kh-watch-line">
+          <span>Prix actuel : <strong>{item.lastPrice != null ? formatPrice(item.lastPrice, "USD") : "—"}</strong></span>
           <span>Cible : <span className="text-ink-soft">{item.targetPrice != null ? formatPrice(item.targetPrice, "USD") : "libre"}</span></span>
-          {item.store && <span>{item.store}</span>}
-          {item.discountPercent != null && item.discountPercent > 0 && <span className="text-kiwi">-{item.discountPercent} %</span>}
+          {item.store && <span className="kh-watch-store">{item.store}</span>}
+          {item.discountPercent != null && item.discountPercent > 0 && <span className="text-kiwi">−{item.discountPercent} %</span>}
           {item.lastCheckedUtc && <span className="text-faint">vérifié {new Date(item.lastCheckedUtc).toLocaleDateString("fr-FR")}</span>}
         </div>
       </div>
-      <div className="flex items-center gap-2">
-        <button className="btn btn-ghost btn-sm" onClick={onOpen}>Fiche</button>
-        <button className="btn btn-ghost btn-sm text-red-300" onClick={onRemove} disabled={busy} data-testid="promo-watch-remove"><Trash2 size={13} /> Retirer</button>
+      <div className="kh-watch-actions">
+        <button type="button" className="kh-btn kh-btn-soft kh-btn-sm" onClick={onOpen}>Détails</button>
+        <button type="button" className="kh-btn kh-btn-danger kh-btn-sm" onClick={onRemove} disabled={busy} data-testid="promo-watch-remove" aria-label={`Retirer ${item.title || "ce jeu"} de la liste de suivi`}>
+          <Trash2 /> Retirer
+        </button>
       </div>
     </div>
   );
