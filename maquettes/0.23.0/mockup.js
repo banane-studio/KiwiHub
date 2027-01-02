@@ -951,10 +951,7 @@ ${motif}
         '<span class="price-old" aria-label="Prix habituel ' + formatUsd(deal.regular) + '">' + formatUsd(deal.regular) + "</span>" +
         "</div>" +
         '<div class="deal-actions">' +
-        (owned
-          ? '<button class="btn btn-primary btn-grow" type="button" data-launch="' + deal.id + '" aria-label="Lancer ' + escapeHtml(deal.title) + ' depuis la bibliothèque">' + icon("play") + "Lancer</button>" +
-            '<button class="btn btn-offer btn-grow" type="button" data-offer="' + deal.id + '" aria-label="Voir l’offre externe pour ' + escapeHtml(deal.title) + '">' + icon("external") + "Voir l’offre</button>"
-          : '<button class="btn btn-offer btn-grow" type="button" data-offer="' + deal.id + '" aria-label="Voir l’offre externe pour ' + escapeHtml(deal.title) + '">' + icon("external") + "Voir l’offre</button>") +
+        '<button class="btn btn-offer btn-grow" type="button" data-offer="' + deal.id + '" aria-label="Voir l’offre externe pour ' + escapeHtml(deal.title) + '">' + icon("external") + "Voir l’offre</button>" +
         '<button class="btn btn-ghost btn-icon" type="button" data-detail="' + deal.id + '" aria-label="Voir la fiche de ' + escapeHtml(deal.title) + '" title="Voir la fiche">' + icon("file-text") + "</button>" +
         "</div></div></article>"
       );
@@ -1230,8 +1227,14 @@ ${motif}
         (owned
           ? '<div class="ownership-callout">' +
             '<div class="ownership-callout-copy">' + icon("library") +
-            '<div><strong>Vous possédez ce jeu</strong><span>Présent dans votre bibliothèque locale. L’offre ci-dessous reste une offre commerciale.</span></div></div>' +
-            '<button class="btn btn-primary" type="button" data-launch="' + deal.id + '">' + icon("play") + "Lancer</button>" +
+            '<div><strong>Vous possédez ce jeu</strong><span>' +
+            (deal.launchOk
+              ? "Correspondance vérifiée avec un jeu lançable de votre bibliothèque. L’offre ci-dessous reste une offre commerciale."
+              : "Présent dans votre bibliothèque, sans correspondance de lancement vérifiée. L’offre ci-dessous reste une offre commerciale.") +
+            "</span></div></div>" +
+            (deal.launchOk
+              ? '<button class="btn btn-primary" type="button" data-launch="' + deal.id + '" aria-label="Lancer ' + escapeHtml(deal.title) + ' depuis la bibliothèque">' + icon("play") + "Lancer</button>"
+              : "") +
             "</div>"
           : "") +
         "</div></div>" +
