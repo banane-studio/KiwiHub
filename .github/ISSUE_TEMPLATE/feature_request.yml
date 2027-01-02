@@ -1,0 +1,35 @@
+name: Demande de fonctionnalité
+description: Proposer une idée ou une amélioration
+title: "[Idée] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problème à résoudre
+      description: Décris le besoin, pas seulement la solution souhaitée.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Solution proposée
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives envisagées
+    validations:
+      required: false
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Portée estimée
+      options:
+        - Petite
+        - Moyenne
+        - Grande
+        - Je ne sais pas
+    validations:
+      required: true
