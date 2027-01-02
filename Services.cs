@@ -1839,7 +1839,7 @@ public static class SelfTest
             static int Len(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
 
             var st = await Call("init");
-            Check(sb, ref errors, "init : version 0.22.1, 1 jeu, aucun profil", Str(st, "version") == "0.22.1" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
+            Check(sb, ref errors, "init : version 0.23.0, 1 jeu, aucun profil", Str(st, "version") == "0.23.0" && Len(st, "games") == 1 && IsNull(st, "activeProfile"), $"version={Str(st, "version")} jeux={Len(st, "games")}");
             bool acuDefault = st.GetProperty("settings").TryGetProperty("autoCheckUpdates", out var acuEl) && acuEl.ValueKind == JsonValueKind.False;
             Check(sb, ref errors, "reglage autoCheckUpdates desactive par defaut", acuDefault);
 
@@ -1897,7 +1897,7 @@ public static class SelfTest
                 ? wpEl.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
             Check(sb, ref errors, "module Web livre, actif par defaut, menu et permissions",
                 webModule.ValueKind == JsonValueKind.Object && Bool(webModule, "enabled") && Bool(webModule, "builtIn") &&
-                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.22.1" && Str(webModule, "entry") == "web" &&
+                Str(webModule, "name") == "Web" && Str(webModule, "version") == "0.23.0" && Str(webModule, "entry") == "web" &&
                 webModule.TryGetProperty("menu", out var wmEl) && Str(wmEl, "label") == "Web" && Str(wmEl, "icon") == "globe" && Int(wmEl, "order") == 15 &&
                 webPerms.SequenceEqual(new[] { "browser", "external-open", "nxm-handoff" }),
                 webModule.ValueKind == JsonValueKind.Object ? $"{Str(webModule, "id")} enabled={Bool(webModule, "enabled")} perms={string.Join(",", webPerms)}" : "absent");
@@ -3743,7 +3743,7 @@ public static class SelfTest
                                 && nxDet.Markdown.Contains("**Gras**") && nxDet.Markdown.Contains("https://example.com/page")
                                 && nxDet.Markdown.Contains("staticdelivery.nexusmods.com") && !nxDet.Markdown.Contains("javascript:alert")
                                 && !nxDet.Markdown.Contains("evil.example") && !nxDet.Markdown.Contains("<script")
-                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.22.1" && (s.Ua ?? "").StartsWith("KiwiHub/0.22"));
+                                && seen.Any(s => s.Url.Contains("/v3/mods/search") && s.Method == "POST" && s.Key == "cle-simulee" && s.AppName == "KiwiHub" && s.AppVersion == "0.23.0" && (s.Ua ?? "").StartsWith("KiwiHub/0.23"));
                 Check(sb, ref errors, "Nexus : catalogue/recherche, credits + page, versions, details BBCode sans script, images/liens limites a Nexus, en-tetes AUP", creditOk,
                     $"mods={nxCatRes.Mods.Count} author={nxCatMod?.Author} versions={nxVersions.Count} images={nxDet.Images.Count} md={nxDet.Markdown.Length}");
 
@@ -4660,7 +4660,7 @@ public static class SelfTest
                     await persistBridge.HandleMessageAsync(JsonSerializer.Serialize(new { id = "persist-1", cmd = "markAppNotesSeen", args = new { } }));
                     var upSeenReload = SettingsStore.Load();
                     Check(sb, ref errors, "MAJ notes : markAppNotesSeen mémorise la version vue dans les reglages (persistant)",
-                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.22.1" && copy.LastSeenAppNotesVersion == "0.22.1" && upSeenReload.LastSeenAppNotesVersion == "0.22.1",
+                        Str(upSeenSettings, "lastSeenAppNotesVersion") == "0.23.0" && copy.LastSeenAppNotesVersion == "0.23.0" && upSeenReload.LastSeenAppNotesVersion == "0.23.0",
                         $"etat={Str(upSeenSettings, "lastSeenAppNotesVersion")} disque={upSeenReload.LastSeenAppNotesVersion}");
 
                     string rawCheck = await RawCall("checkAppUpdate", new { auto = true });

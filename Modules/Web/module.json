@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "web",
   "name": "Web",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "description": "Navigateur integre pour les sites de mods (Nexus Mods, Thunderstore, Modrinth, CurseForge), grille et profils de jeux, favoris et confidentialite (anti-tracking, bloqueur de publicites).",
   "permissions": ["browser", "external-open", "nxm-handoff"],
   "entry": "web",

@@ -29,6 +29,7 @@ public static class ReleaseNotes
 
 ## Tests
 
+- Version 0.23.0 alignée dans le projet .NET (`Version` 0.23.0, `FileVersion` 0.23.0.0, `ProductVersion` 0.23.0), `AppVersion`, l'interface, le module Web et la documentation (Guide, LISEZ-MOI, IDEAS).
 - `npm run build` (interface) et publication Release dans un dossier temporaire : 0 erreur (1 avertissement préexistant `AppBridgeMore.cs(432,92) CS8602`).
 - 9 auto-tests portables : SUCCES, 685 OK / 0 KO, dont `--selftest-bridge` 407 OK / 0 KO.
 - Parcours E2E existants et parcours 0.23 adapté sur l'exécutable portable avec pont simulé : OK, 0 erreur JavaScript, aucun jeton sensible dans les réglages ou journaux portables. Écritures vérifiées dans le dossier portable uniquement : réglages, suivi, cache et journaux.
