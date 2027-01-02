@@ -218,13 +218,13 @@ export function PoseImg({ pose, size = 84, className }: { pose: number; size?: n
 
 export function EmptyState({ pose = 3, title, text, children }: { pose?: number; title: string; text?: string; children?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center justify-center text-center py-14 px-6 anim-fade">
-      <div className="w-[132px] h-[132px] rounded-[32px] bg-gradient-to-b from-white/[0.06] to-transparent border border-line flex items-center justify-center mb-5">
-        <PoseImg pose={pose} size={96} />
+    <div className="kh-state-panel is-inline anim-fade">
+      <div className="kh-state-art">
+        <PoseImg pose={pose} size={78} />
       </div>
-      <div className="text-[16px] font-bold tracking-tight">{title}</div>
-      {text && <div className="text-[13px] text-muted mt-1.5 max-w-[420px] leading-relaxed">{text}</div>}
-      {children && <div className="mt-5 flex items-center gap-2">{children}</div>}
+      <div className="kh-state-title text-center">{title}</div>
+      {text && <div className="kh-state-text">{text}</div>}
+      {children && <div className="kh-state-actions">{children}</div>}
     </div>
   );
 }
